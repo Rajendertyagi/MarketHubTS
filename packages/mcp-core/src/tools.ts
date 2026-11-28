@@ -3,14 +3,14 @@ import type { McpActivityResultRef } from "@markethub/contracts";
 import type { McpResult, McpServices } from "./services";
 import { withActivity, safeSummary, type ActivityTransport } from "./activity";
 import {
-  catalogSearchInput, healthInput, historicalCandlesInput, marketSnapshotInput,
-  onDemandRetrievalInput, optionChainSnapshotInput, parseRange, providerStatusInput,
+  catalogSearchInput, futuresChainInput, healthInput, historicalCandlesInput, marketSnapshotInput,
+  onDemandQuoteDepthInput, onDemandRetrievalInput, optionChainSnapshotInput, parseRange, providerStatusInput,
   unavailableToolInput
 } from "./schemas";
 import {
   healthDescriptor, catalogSearchDescriptor, providerStatusDescriptor, marketSnapshotDescriptor,
   historicalCandlesDescriptor, optionChainSnapshotDescriptor, onDemandRetrievalDescriptor,
-  futuresChainDescriptor, marketInformationDescriptor
+  onDemandQuoteDepthDescriptor, futuresChainDescriptor, marketInformationDescriptor
 } from "./operation-descriptors";
 
 const UNAVAILABLE_MESSAGE = "unavailable in M6 — no shared service";
@@ -47,7 +47,7 @@ function record<T>(
 }
 
 /**
- * Register the nine M6-B2 tools in normative order. Pure registration only —
+ * Register the shared MCP tools in normative order. Pure registration only —
  * no background work, timers or process state. Called once per request/connection
  * by createMcpServer. M6-C wraps each callback for durable activity recording.
  */
@@ -195,15 +195,36 @@ export function registerTools(server: McpServer, services: McpServices, transpor
     return { kind: "historical", canonicalId: args.canonicalId, interval: args.interval, fromMs: r.fromMs, toMs: r.toMs };
   }));
 
-  // 8. futures_chain — unavailable in M6
+  // 8. on_demand_quote_depth — dedicated non-live read path (WP5E/WP5F)
+  server.registerTool(onDemandQuoteDepthDescriptor.name, {
+    description: onDemandQuoteDepthDescriptor.description,
+    inputSchema: onDemandQuoteDepthInput,
+    annotations: { ...readOnly, idempotentHint: true }
+  }, async (args, ctx) => record(services, transport, onDemandQuoteDepthDescriptor.name, ctx, args as Record<string, unknown>, ["provider", "component"], async () => {
+    const result = await services.readOnDemandQuotes({
+      provider: args.provider,
+      component: args.component,
+      instruments: args.instruments.map((i) => ({ canonicalId: i.canonicalId, nativeIdentifier: i.nativeIdentifier }))
+    });
+    return result.ok ? success(result.value) : failure(result.error);
+  }));
+
+  // 9. futures_chain — read-only (WP5E/WP5G)
   server.registerTool(futuresChainDescriptor.name, {
     description: futuresChainDescriptor.description,
-    inputSchema: unavailableToolInput,
+    inputSchema: futuresChainInput,
     annotations: readOnly
-  }, async (_args, ctx) => record(services, transport, futuresChainDescriptor.name, ctx, {}, [], async () =>
-    failure({ category: "unavailable", message: UNAVAILABLE_MESSAGE })));
+  }, async (args, ctx) => record(services, transport, futuresChainDescriptor.name, ctx, args as Record<string, unknown>, ["provider", "underlying", "expiryDate"], async () => {
+    const result = await services.readFuturesChain({
+      provider: args.provider,
+      underlying: args.underlying,
+      ...(args.underlyingIsCanonicalId !== undefined ? { underlyingIsCanonicalId: args.underlyingIsCanonicalId } : {}),
+      ...(args.expiryDate !== undefined ? { expiryDate: args.expiryDate } : {})
+    });
+    return result.ok ? success(result.value) : failure(result.error);
+  }));
 
-  // 9. market_information — unavailable in M6
+  // 10. market_information — unavailable in M6
   server.registerTool(marketInformationDescriptor.name, {
     description: marketInformationDescriptor.description,
     inputSchema: unavailableToolInput,

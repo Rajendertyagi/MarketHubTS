@@ -1,0 +1,467 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type {
+  CandleInterval,
+  CandleRangeRequest,
+  CredentialStore,
+  CredentialStoreStatus,
+  HistoricalCandle,
+  ProviderId,
+  ProviderSettings
+} from "../../packages/contracts/src/index";
+import { AppSettings, CandleRepository, openDatabase } from "../../packages/database/src/index";
+import { HistoricalCandleService, type HistoricalFetchOutcome, type HistoricalProvider } from "../../packages/market-core/src/index";
+import {
+  createFyersRestCooldown,
+  FYERS_ACCESS_TOKEN_CREDENTIAL,
+  FYERS_APP_ID_SETTING,
+  FYERS_EXPIRY_SETTING,
+  FyersOptionChainAdapter,
+  markFyersAccountBlock,
+  type FyersRestCooldown
+} from "../../packages/broker-fyers/src/index";
+import { FyersHistoricalProvider } from "../../apps/api/src/fyers-historical-provider";
+import { closeDatabaseHandle, removeTempDirAsync } from "../helpers/fs-cleanup";
+
+const NOW = Date.parse("2026-01-10T00:00:00.000Z");
+const CANON = "v1|NSE|EQ|EQ|CODE:SBIN";
+const NATIVE_EQ = "NSE_EQ|INE848E01016";
+const NATIVE_FO = "NSE_FO|73507|24-04-2025";
+const APP_ID = "A1B2C3";
+const TOKEN_A = "token-a";
+const TOKEN_B = "token-b";
+
+/** Mutable fake credential store — the access token can be rotated between calls. */
+class FakeCredentials implements CredentialStore {
+  reads: Array<{ provider: ProviderId; name: string }> = [];
+  constructor(private token: string | null) {}
+  async get(provider: ProviderId, name: string): Promise<string | null> {
+    this.reads.push({ provider, name });
+    return this.token;
+  }
+  setToken(token: string | null): void { this.token = token; }
+  async set(_provider: ProviderId, _name: string, value: string): Promise<void> { this.token = value; }
+  async delete(): Promise<void> { this.token = null; }
+  status(): CredentialStoreStatus { return { state: "AVAILABLE" }; }
+  async reset(): Promise<void> { this.token = null; }
+}
+
+/** Mutable fake settings store — app id and expiry can change between calls. */
+class FakeSettings implements ProviderSettings {
+  reads: string[] = [];
+  private readonly values = new Map<string, string>();
+  constructor(seed: Record<string, string> = {}) {
+    for (const [k, v] of Object.entries(seed)) this.values.set(k, v);
+  }
+  async get(key: string): Promise<string | null> {
+    this.reads.push(key);
+    return this.values.get(key) ?? null;
+  }
+  async set(key: string, value: string): Promise<void> { this.values.set(key, value); }
+  async delete(key: string): Promise<void> { this.values.delete(key); }
+  async all(): Promise<Record<string, string>> { return Object.fromEntries(this.values); }
+}
+
+interface FetchCall { url: string; authorization: string | null; }
+
+/** Deterministic fake fetch — captures URL + Authorization, no network. */
+class FakeFetch {
+  calls: FetchCall[] = [];
+  constructor(private readonly responder: (url: string, index: number) => Response) {}
+  readonly handler = async (url: string, init?: RequestInit): Promise<Response> => {
+    const headers = init?.headers as Record<string, string> | undefined;
+    this.calls.push({ url: String(url), authorization: headers?.Authorization ?? null });
+    return this.responder(String(url), this.calls.length - 1);
+  };
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status, headers: { "Content-Type": "application/json", ...headers }
+  });
+}
+
+/** Regular history: OI is appended positionally after index 5 (oi_flag=1). */
+function regularResponse(): Response {
+  return json({ s: "ok", candles: [[1767225600, 10, 12, 9, 11, 1000, 50]] });
+}
+
+/** Expired F&O: OI is columns-driven, placed at a NON-positional index. */
+function expiredResponse(): Response {
+  return json({
+    s: "ok",
+    columns: ["timestamp", "open", "high", "low", "close", "volume", "ignored", "open_interest", "greeks"],
+    candles: [[1767225600, 10, 12, 9, 11, 1000, 999, 77, null]]
+  });
+}
+
+function request(overrides: Partial<CandleRangeRequest> = {}): CandleRangeRequest {
+  return {
+    canonicalId: CANON, interval: "1D",
+    fromMs: Date.parse("2026-01-01T00:00:00Z"), toMs: Date.parse("2026-01-05T00:00:00Z"),
+    nativeIdentifier: NATIVE_EQ, ...overrides
+  };
+}
+
+function paramsOf(url: string): URLSearchParams {
+  return new URL(url).searchParams;
+}
+
+function harness(opts: {
+  appId?: string | null;
+  token?: string | null;
+  expiry?: string | null;
+  responder?: (url: string, index: number) => Response;
+  now?: number;
+  cooldown?: FyersRestCooldown;
+} = {}) {
+  const clock = { now: opts.now ?? NOW };
+  const credentials = new FakeCredentials(opts.token === undefined ? TOKEN_A : opts.token);
+  const settings = new FakeSettings();
+  const appId = opts.appId === undefined ? APP_ID : opts.appId;
+  if (appId !== null) settings.values.set(FYERS_APP_ID_SETTING, appId);
+  if (opts.expiry !== undefined && opts.expiry !== null) settings.values.set(FYERS_EXPIRY_SETTING, opts.expiry);
+  const fetch = new FakeFetch(opts.responder ?? (() => regularResponse()));
+  const provider = new FyersHistoricalProvider({
+    credentials, settings, fetchImpl: fetch.handler, now: () => clock.now,
+    ...(opts.cooldown ? { cooldown: opts.cooldown } : {})
+  });
+  return { credentials, settings, fetch, provider, clock };
+}
+
+class FakeProvider implements HistoricalProvider {
+  constructor(readonly id: ProviderId, private readonly candles: HistoricalCandle[]) {}
+  async fetchCandles(req: CandleRangeRequest): Promise<HistoricalFetchOutcome> {
+    return { candles: this.candles.filter((c) => c.tsMs >= req.fromMs && c.tsMs <= req.toMs) };
+  }
+}
+
+describe("FyersHistoricalProvider (WP5B request-time credential wrapper)", () => {
+  test("implements HistoricalProvider with fixed id FYERS", () => {
+    const { provider } = harness();
+    expect(provider.id).toBe("FYERS");
+  });
+
+  test("reads app_id from settings and access_token from credentials at request time on every call", async () => {
+    const { credentials, settings, provider } = harness();
+    await provider.fetchCandles(request());
+    await provider.fetchCandles(request());
+    expect(credentials.reads).toEqual([
+      { provider: "FYERS", name: FYERS_ACCESS_TOKEN_CREDENTIAL },
+      { provider: "FYERS", name: FYERS_ACCESS_TOKEN_CREDENTIAL }
+    ]);
+    expect(settings.reads.filter((k) => k === FYERS_APP_ID_SETTING)).toHaveLength(2);
+    expect(settings.reads.filter((k) => k === FYERS_EXPIRY_SETTING)).toHaveLength(2);
+  });
+
+  test("regular history: interval mapping, date_format/range params, oi_flag/cont_flag, parsing and provenance", async () => {
+    const cases: Array<[CandleInterval, string]> = [
+      ["1m", "1"], ["2m", "2"], ["3m", "3"], ["5m", "5"], ["10m", "10"], ["15m", "15"],
+      ["20m", "20"], ["30m", "30"], ["45m", "45"], ["60m", "60"], ["120m", "120"],
+      ["240m", "240"], ["1D", "1D"], ["1W", "1W"], ["1M", "1M"]
+    ];
+    for (const [interval, resolution] of cases) {
+      const { fetch, provider } = harness();
+      const outcome = await provider.fetchCandles(request({ interval }));
+      const call = fetch.calls[0]!;
+      const p = paramsOf(call.url);
+      expect(call.url).toContain("/data/history?");
+      expect(call.url).not.toContain("/history/fno/expired");
+      expect(p.get("symbol")).toBe(NATIVE_EQ);
+      expect(p.get("resolution")).toBe(resolution);
+      expect(p.get("date_format")).toBe("0");
+      expect(p.get("range_from")).toBe(String(Math.floor(Date.parse("2026-01-01T00:00:00Z") / 1000)));
+      expect(p.get("range_to")).toBe(String(Math.floor(Date.parse("2026-01-05T00:00:00Z") / 1000)));
+      expect(p.get("cont_flag")).toBe("1");
+      expect(p.get("oi_flag")).toBe("1");
+      expect(call.authorization).toBe(`${APP_ID}:${TOKEN_A}`);
+      expect(outcome.candles.length).toBe(1);
+      const candle = outcome.candles[0]!;
+      expect(candle.interval).toBe(interval);
+      expect(candle.open).toBe(10);
+      expect(candle.high).toBe(12);
+      expect(candle.low).toBe(9);
+      expect(candle.close).toBe(11);
+      expect(candle.volume).toBe(1000);
+      expect(candle.oi).toBe(50);
+      expect(candle.provider).toBe("FYERS");
+      expect(candle.provenance.source).toBe("provider-feed");
+      expect(candle.provenance.provider).toBe("FYERS");
+      expect(candle.receivedAtMs).toBe(NOW);
+    }
+  });
+
+  test("regular history rejects a resolution outside the documented set before any network call", async () => {
+    // 180 minutes is supported ONLY by the expired F&O endpoint.
+    const { fetch, provider } = harness();
+    await expect(provider.fetchCandles(request({ interval: "180m" }))).rejects.toThrow("UNSUPPORTED_RESOLUTION");
+    expect(fetch.calls.length).toBe(0);
+  });
+
+  test("expired F&O history uses the distinct endpoint and columns-driven OI (not positional)", async () => {
+    const { fetch, provider } = harness({ responder: () => expiredResponse() });
+    const outcome = await provider.fetchCandles(request({
+      expired: true, interval: "5m", nativeIdentifier: NATIVE_FO
+    }));
+    const call = fetch.calls[0]!;
+    const p = paramsOf(call.url);
+    expect(call.url).toContain("/data/history/fno/expired/historical-data?");
+    expect(call.url).not.toContain("/data/history?");
+    expect(p.get("symbol")).toBe(NATIVE_FO);
+    expect(p.get("resolution")).toBe("5");
+    expect(p.get("date_format")).toBe("0");
+    expect(p.get("include_oi")).toBe("1");
+    expect(p.get("include_greeks")).toBe("0");
+    expect(p.get("cont_flag")).toBeNull();
+    expect(p.get("oi_flag")).toBeNull();
+    expect(call.authorization).toBe(`${APP_ID}:${TOKEN_A}`);
+    expect(outcome.candles.length).toBe(1);
+    // OI comes from the "open_interest" column (index 7), NOT the positional
+    // index 6 value (999). This proves columns-driven mapping.
+    expect(outcome.candles[0]!.oi).toBe(77);
+    expect(outcome.candles[0]!.close).toBe(11);
+    expect(outcome.candles[0]!.provider).toBe("FYERS");
+  });
+
+  test("expired F&O supports the 180-minute resolution and s=no_data is an honest empty result", async () => {
+    const { fetch, provider } = harness({ responder: () => expiredResponse() });
+    await provider.fetchCandles(request({ expired: true, interval: "180m", nativeIdentifier: NATIVE_FO }));
+    expect(paramsOf(fetch.calls[0]!.url).get("resolution")).toBe("180");
+
+    const empty = harness({ responder: () => json({ s: "no_data", candles: [] }) });
+    const outcome = await empty.provider.fetchCandles(request({ expired: true, interval: "1D", nativeIdentifier: NATIVE_FO }));
+    expect(outcome.candles.length).toBe(0);
+    expect(outcome.noData).toBe(true);
+  });
+
+  test("missing/empty app_id or access_token fails closed with a value-free error and no fetch", async () => {
+    for (const appId of [null, "", "   "]) {
+      const { fetch, provider } = harness({ appId });
+      let message = "";
+      try { await provider.fetchCandles(request()); } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toContain("FYERS_AUTH_REQUIRED");
+      expect(message).not.toContain(TOKEN_A);
+      expect(message).not.toContain(APP_ID);
+      expect(fetch.calls.length).toBe(0);
+    }
+    for (const token of [null, "", "   "]) {
+      const { fetch, provider } = harness({ token });
+      let message = "";
+      try { await provider.fetchCandles(request()); } catch (error) {
+        message = error instanceof Error ? error.message : String(error);
+      }
+      expect(message).toContain("FYERS_AUTH_REQUIRED");
+      expect(message).not.toContain(TOKEN_A);
+      expect(fetch.calls.length).toBe(0);
+    }
+  });
+
+  test("token rotation between calls is honored (new app_id:access_token used on next call)", async () => {
+    const { credentials, settings, fetch, provider } = harness({ token: TOKEN_A });
+    await provider.fetchCandles(request());
+    expect(fetch.calls[0]!.authorization).toBe(`${APP_ID}:${TOKEN_A}`);
+
+    credentials.setToken(TOKEN_B);
+    await provider.fetchCandles(request());
+    expect(fetch.calls[1]!.authorization).toBe(`${APP_ID}:${TOKEN_B}`);
+
+    settings.values.set(FYERS_APP_ID_SETTING, "NEWAPP");
+    await provider.fetchCandles(request());
+    expect(fetch.calls[2]!.authorization).toBe(`NEWAPP:${TOKEN_B}`);
+    expect(credentials.reads.length).toBe(3); // re-read on every call
+    expect(settings.reads.filter((k) => k === FYERS_APP_ID_SETTING).length).toBe(3);
+  });
+
+  test("shared cooldown is preserved with an injected instance across calls and token rotation", async () => {
+    const cooldown = createFyersRestCooldown();
+    const { credentials, fetch, provider, clock } = harness({
+      cooldown, responder: () => json({}, 429, { "retry-after": "5" })
+    });
+    await expect(provider.fetchCandles(request())).rejects.toThrow("TRANSIENT_THROTTLE_429");
+    expect(fetch.calls.length).toBe(1);
+    // The injected instance was mutated by the history adapter's throttle.
+    expect(cooldown.dataApi.notBeforeMs).toBe(clock.now + 5000);
+    expect(provider.getCooldown().dataApi.notBeforeMs).toBe(clock.now + 5000);
+
+    // A rotated token constructs a fresh adapter but reuses the SAME cooldown,
+    // so the account/category block is not bypassed.
+    credentials.setToken(TOKEN_B);
+    await expect(provider.fetchCandles(request())).rejects.toThrow("FYERS_DATA_API_COOLDOWN");
+    expect(fetch.calls.length).toBe(1); // no second network call while blocked
+
+    // After the reset time a fresh attempt is allowed and parses normally.
+    clock.now = NOW + 6000;
+    fetch.calls.length = 0;
+    (fetch as unknown as { responder: (u: string, i: number) => Response }).responder = () => regularResponse();
+    const outcome = await provider.fetchCandles(request());
+    expect(outcome.candles.length).toBe(1);
+  });
+
+  test("shared cooldown blocks the option-chain adapter too (cross-adapter account/category state)", async () => {
+    const cooldown = createFyersRestCooldown();
+    const { fetch, provider } = harness({
+      cooldown, responder: () => json({}, 429, { "retry-after": "5" })
+    });
+    await expect(provider.fetchCandles(request())).rejects.toThrow("TRANSIENT_THROTTLE_429");
+
+    const optionChain = new FyersOptionChainAdapter({
+      token: `${APP_ID}:${TOKEN_A}`, cooldown, fetchImpl: fetch.handler, now: () => NOW
+    });
+    await expect(optionChain.fetchOptionChain({
+      underlyingCanonicalId: CANON, expiryDate: "2026-01-15", nativeIdentifier: NATIVE_FO
+    })).rejects.toThrow("FYERS_DATA_API_COOLDOWN");
+    // The option-chain adapter was blocked before making any network call.
+    expect(fetch.calls.length).toBe(1);
+  });
+
+  test("cooldown and account-block errors are classified honestly by the service (no fabricated candles)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-wp5b-block-"));
+    const handle = openDatabase({ dbPath: join(dir, "h.sqlite"), migrate: true });
+    try {
+      const candles = new CandleRepository(handle.db, handle.sqlite);
+      const settings = new AppSettings(handle.db);
+      const cooldown = createFyersRestCooldown();
+      markFyersAccountBlock(cooldown, NOW + 60_000, "daily account block");
+      const provider = new FyersHistoricalProvider({
+        credentials: new FakeCredentials(TOKEN_A),
+        settings: new FakeSettings({ [FYERS_APP_ID_SETTING]: APP_ID }),
+        fetchImpl: new FakeFetch(() => regularResponse()).handler,
+        now: () => NOW, cooldown
+      });
+      const service = new HistoricalCandleService({ candles, settings, providers: [provider], now: () => NOW });
+      const result = await service.fetchOnDemand(request());
+      expect(result.candles.length).toBe(0);
+      expect(result.providersTried).toEqual(["FYERS"]);
+      expect(result.unavailable.length).toBe(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+      expect(result.unavailable[0]!.detail).toContain("FYERS_ACCOUNT_BLOCK");
+      expect(candles.getCandles(CANON, "1D", 0, 9999999999999).length).toBe(0);
+      // Transient/account blocks are reported, never negatively cached.
+      expect(candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  });
+
+  test("no fabricated candles on malformed 200, 403, 429, missing credential or expired-token paths", async () => {
+    const scenarios: Array<{
+      appId?: string | null; token?: string | null; expiry?: string | null; responder: () => Response;
+    }> = [
+      { responder: () => json({ unexpected: true }) },
+      { responder: () => json({}, 403) },
+      { responder: () => json({}, 429, { "retry-after": "5" }) },
+      { token: null, responder: () => regularResponse() },
+      { appId: null, responder: () => regularResponse() },
+      { expiry: new Date(NOW - 1000).toISOString(), responder: () => regularResponse() }
+    ];
+    for (const scenario of scenarios) {
+      const { provider } = harness(scenario);
+      let outcome: HistoricalFetchOutcome | null = null;
+      try { outcome = await provider.fetchCandles(request()); } catch {
+        // Thrown errors are the expected fail-closed path; no outcome is produced.
+      }
+      expect(outcome === null || outcome.candles.length === 0).toBe(true);
+    }
+  });
+
+  test("daily 06:30 IST expiry is handled honestly: known past expiry fails closed, future/unknown proceed", async () => {
+    const past = harness({ expiry: new Date(NOW - 1000).toISOString() });
+    let message = "";
+    try { await past.provider.fetchCandles(request()); } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("FYERS_TOKEN_EXPIRED");
+    expect(message).not.toContain(TOKEN_A);
+    expect(past.fetch.calls.length).toBe(0); // no network call, no silent retry
+
+    const future = harness({ expiry: new Date(NOW + 60 * 60 * 1000).toISOString() });
+    const futureOutcome = await future.provider.fetchCandles(request());
+    expect(futureOutcome.candles.length).toBe(1);
+    expect(future.fetch.calls.length).toBe(1);
+
+    // Unknown expiry is not invented — proceed honestly and let the adapter
+    // surface any provider-level auth error.
+    const unknown = harness();
+    const unknownOutcome = await unknown.provider.fetchCandles(request());
+    expect(unknownOutcome.candles.length).toBe(1);
+  });
+
+  test("candles persist via CandleRepository through HistoricalCandleService; first-write-wins and conflict notes intact", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-wp5b-"));
+    const handle = openDatabase({ dbPath: join(dir, "h.sqlite"), migrate: true });
+    try {
+      const candles = new CandleRepository(handle.db, handle.sqlite);
+      const settings = new AppSettings(handle.db);
+      const fetch = new FakeFetch(() => regularResponse());
+      const provider = new FyersHistoricalProvider({
+        credentials: new FakeCredentials(TOKEN_A),
+        settings: new FakeSettings({ [FYERS_APP_ID_SETTING]: APP_ID }),
+        fetchImpl: fetch.handler, now: () => NOW
+      });
+      const service = new HistoricalCandleService({ candles, settings, providers: [provider], now: () => NOW });
+
+      const req = request();
+      const first = await service.fetchOnDemand(req);
+      expect(first.providersTried).toEqual(["FYERS"]);
+      expect(first.conflicts).toBe(0);
+      expect(first.candles.length).toBe(1);
+      const stored = candles.getCandles(CANON, "1D", 0, 9999999999999);
+      expect(stored.length).toBe(1);
+      expect(stored[0]!.close).toBe(11);
+      expect(stored[0]!.oi).toBe(50);
+      expect(stored[0]!.provider).toBe("FYERS");
+      expect(stored[0]!.provenance.source).toBe("provider-feed");
+
+      // Repeated fetch is idempotent — no duplicate, no overwrite.
+      const second = await service.fetchOnDemand(req);
+      expect(second.conflicts).toBe(0);
+      expect(candles.getCandles(CANON, "1D", 0, 9999999999999).length).toBe(1);
+
+      // A conflicting value from another provider is recorded, never applied.
+      const conflicting: HistoricalCandle = { ...stored[0]!, close: 99, provider: "UPSTOX" };
+      const conflictService = new HistoricalCandleService({
+        candles, settings, providers: [new FakeProvider("UPSTOX", [conflicting])], now: () => NOW
+      });
+      const conflictResult = await conflictService.fetchOnDemand(req);
+      expect(conflictResult.conflicts).toBe(1);
+      expect(candles.getCandles(CANON, "1D", 0, 9999999999999)[0]!.close).toBe(11);
+      const notes = candles.getRangeNotes(CANON, "1D", 0, 9999999999999);
+      expect(notes.some((n) => n.kind === "CONFLICT" && n.provider === "UPSTOX")).toBe(true);
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  });
+
+  test("service reports missing app_id/token auth failure honestly and stores no candles", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-wp5b-auth-"));
+    const handle = openDatabase({ dbPath: join(dir, "h.sqlite"), migrate: true });
+    try {
+      const candles = new CandleRepository(handle.db, handle.sqlite);
+      const settings = new AppSettings(handle.db);
+      const provider = new FyersHistoricalProvider({
+        credentials: new FakeCredentials(null),
+        settings: new FakeSettings({ [FYERS_APP_ID_SETTING]: APP_ID }),
+        fetchImpl: new FakeFetch(() => regularResponse()).handler, now: () => NOW
+      });
+      const service = new HistoricalCandleService({ candles, settings, providers: [provider], now: () => NOW });
+      const result = await service.fetchOnDemand(request());
+      expect(result.candles.length).toBe(0);
+      expect(result.providersTried).toEqual(["FYERS"]);
+      expect(result.unavailable.length).toBe(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+      expect(result.unavailable[0]!.detail).toContain("FYERS_AUTH_REQUIRED");
+      expect(candles.getCandles(CANON, "1D", 0, 9999999999999).length).toBe(0);
+      // Auth-required is report-only, never negatively cached as a permanent note.
+      expect(candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  });
+});

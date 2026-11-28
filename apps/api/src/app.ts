@@ -22,7 +22,8 @@ import type { AppConfig } from "@markethub/config";
 import type { CredentialStore, ProviderConfig, ProviderId } from "@markethub/contracts";
 import {
   HistoricalCandleService, OptionChainSnapshotService,
-  type CatalogMasterRefresh, type CatalogRepository, type MarketDataService, type ProviderRegistry
+  type CatalogMasterRefresh, type CatalogRepository, type HistoricalProvider,
+  type MarketDataService, type OptionChainProvider, type ProviderRegistry
 } from "@markethub/market-core";
 import type { LiveEventHub } from "@markethub/realtime";
 import type { McpHttpHandler } from "@modelcontextprotocol/server";
@@ -71,6 +72,12 @@ export interface AppDependencies {
   catalogRefresh?: CatalogMasterRefresh;
   /** G0-C: injected write coordinator; absent = legacy behaviour (all writes allowed). */
   writeGuard?: ApiWriteGuard | undefined;
+  /** WP5E: provider seams. Defaults are empty (locked) so no live call is possible. */
+  historicalProviders?: HistoricalProvider[];
+  optionChainProviders?: OptionChainProvider[];
+  /** WP5E: dedicated non-live read paths. Null in the locked production composition. */
+  onDemandQuoteService?: OnDemandQuoteService | null;
+  futuresChainService?: FuturesChainService | null;
 }
 
 function dbCheckState(db: DatabaseHandle): CheckState {
@@ -108,6 +115,10 @@ import { registerHistoricalRoutes } from "./historical-routes";
 import { registerSnapshotRoutes } from "./snapshot-routes";
 import { registerMcpActivityRoutes } from "./mcp-activity-routes";
 import { registerMcpOperationsRoutes } from "./mcp-operation-routes";
+import { registerOnDemandRoutes } from "./on-demand-routes";
+import { createM5Services } from "./m5-composition";
+import type { OnDemandQuoteService } from "./on-demand-quote-service";
+import type { FuturesChainService } from "./futures-chain-service";
 export function isAllowedCorsOrigin(origin: string, config: Pick<AppConfig, "lan" | "port" | "webPort">): boolean {
   if (!origin) return false;
   const allowed = new Set<string>([
@@ -217,18 +228,25 @@ export function createApp(deps: AppDependencies) {
   // The composition root calls `startRefreshAfterListening` after Bun.serve()
   // succeeds; `catalogRefresh` remains injectable so tests never make calls.
 
-  // M5 canonical historical/snapshot services. No live providers are wired in
-  // M5 (Phase 4B/Stage G); empty provider lists keep on-demand operations
-  // honest. All consumers (API/WebUI) share these services and repositories.
+  // M5 canonical historical/snapshot services. The provider lists come from an
+  // injectable seam: production passes the locked/empty registration, while
+  // offline tests inject the reviewed REST wrappers with deterministic fakes.
+  // The G0 write guard is threaded into BOTH services (and their repositories)
+  // through the one shared construction helper used by both composition roots.
   const appSettings = deps.appSettings ?? new AppSettings(deps.db.db, deps.writeGuard);
   const candleRepo = deps.candleRepo ?? new CandleRepository(deps.db.db, deps.db.sqlite, deps.writeGuard);
   const snapshotRepo = deps.snapshotRepo ?? new SnapshotRepository(deps.db.db, deps.db.sqlite, deps.writeGuard);
-  const historicalService = deps.historicalService ?? new HistoricalCandleService({
-    candles: candleRepo, settings: appSettings, providers: []
-  });
-  const snapshotService = deps.snapshotService ?? new OptionChainSnapshotService({
-    snapshots: snapshotRepo, settings: appSettings, providers: []
-  });
+  let defaultM5Services: ReturnType<typeof createM5Services> | undefined;
+  const getDefaultM5Services = () => (defaultM5Services ??= createM5Services({
+    candles: candleRepo,
+    snapshots: snapshotRepo,
+    settings: appSettings,
+    historicalProviders: deps.historicalProviders ?? [],
+    optionChainProviders: deps.optionChainProviders ?? [],
+    ...(deps.writeGuard ? { writeGuard: deps.writeGuard } : {})
+  }));
+  const historicalService = deps.historicalService ?? getDefaultM5Services().historicalService;
+  const snapshotService = deps.snapshotService ?? getDefaultM5Services().snapshotService;
   // M6-C: construct the activity repository once, before any route that needs
   // it, so default composition and injected composition share the same instance.
   const activityRepo = deps.activityRepo ?? new McpActivityRepository(deps.db.db, deps.db.sqlite, deps.writeGuard);
@@ -237,6 +255,14 @@ export function createApp(deps: AppDependencies) {
     activities: activityRepo, writeGuard: deps.writeGuard
   });
   registerSnapshotRoutes(app, { service: snapshotService, snapshots: snapshotRepo, writeGuard: deps.writeGuard });
+
+  // WP5E: dedicated non-live read paths. All three routes delegate to shared
+  // services; no route-local provider parsing and no live-store mutation.
+  registerOnDemandRoutes(app, {
+    onDemand: deps.onDemandQuoteService ?? null,
+    futuresChain: deps.futuresChainService ?? null,
+    catalog: catalogRepo
+  });
 
   // M6-C: durable activity history. Write routes are local-owner-only, reads
   // follow the LAN model. Same repository instance as retention cleanup.

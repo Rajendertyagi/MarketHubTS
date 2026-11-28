@@ -45,17 +45,17 @@ describe("MCP operation discovery API route", () => {
     } finally { h.cleanup(); }
   });
 
-  test("returns all 19 descriptors with 9 tools, 7 resources and 3 prompts", async () => {
+  test("returns all 20 descriptors with 10 tools, 7 resources and 3 prompts", async () => {
     const h = harness();
     try {
       const body = await json(await h.app.request(OPERATIONS_PATH));
       const operations = body.operations as Array<{ type: string }>;
-      expect(operations).toHaveLength(19);
+      expect(operations).toHaveLength(20);
       const counts = operations.reduce<Record<string, number>>((acc, op) => {
         acc[op.type] = (acc[op.type] ?? 0) + 1;
         return acc;
       }, {});
-      expect(counts).toEqual({ tool: 9, resource: 7, prompt: 3 });
+      expect(counts).toEqual({ tool: 10, resource: 7, prompt: 3 });
     } finally { h.cleanup(); }
   });
 

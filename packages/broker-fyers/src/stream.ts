@@ -131,14 +131,18 @@ function safeInteger(value: unknown): number | undefined {
 }
 
 /**
- * FYERS `last_traded_time` / `exch_feed_time` units and precision are NOT
- * documented. Keep the raw value verbatim, mark the unit UNKNOWN and untrusted,
- * and let receipt ordering drive freshness until live verification (Stage G).
+ * FYERS `last_traded_time` is evidenced as epoch seconds by official FYERS
+ * samples (`1690953622`, depth `ltt: 1622184920`, quotes `tt: "1691020800"`).
+ * Label the unit SECONDS, but keep the raw value verbatim with `normalizedMs`
+ * null and `trusted: false` until a live sample confirms it (plan §G2 / §16 Q2).
+ * Do not promote to a canonical ms timestamp or guess milliseconds here; the
+ * receipt-time fallback remains the freshness basis for genuinely ambiguous
+ * frames.
  */
-function unverifiedTimestamp(value: unknown, meaning: string): SourceTimestamp | null {
+function evidencedSecondsTimestamp(value: unknown, meaning: string): SourceTimestamp | null {
   const raw = finiteNumber(value);
   if (raw === undefined) return null;
-  return { raw, unit: "UNKNOWN", meaning, normalizedMs: null, trusted: false };
+  return { raw, unit: "SECONDS", meaning, normalizedMs: null, trusted: false };
 }
 
 function provenanceOf(receivedAtMs: number) {
@@ -168,7 +172,7 @@ function sfQuoteUpdate(msg: DecodedMessage, canonicalId: string, receivedAtMs: n
     // Deprecated alias carried from the same source value during migration.
     set.close = field(prevClose, receivedAtMs);
   }
-  const ltt = unverifiedTimestamp(msg.last_traded_time, "FYERS last_traded_time (unit unverified)");
+  const ltt = evidencedSecondsTimestamp(msg.last_traded_time, "FYERS last_traded_time (evidenced epoch seconds; unconfirmed until live sample)");
   if (ltt) set.lastTradedTime = field(ltt, receivedAtMs, ltt);
   const ltq = safeInteger(msg.last_traded_qty);
   if (ltq !== undefined) set.lastTradedQuantity = field(ltq, receivedAtMs);
@@ -310,8 +314,8 @@ function observationFrom(msg: DecodedMessage, canonicalId: string, receivedAtMs:
     canonicalId,
     value,
     rawProviderTimestamp: raw ?? null,
-    providerTimestampUnit: "UNKNOWN",
-    providerTimestampMeaning: "FYERS last_traded_time / exch_feed_time (unit unverified)",
+    providerTimestampUnit: "SECONDS",
+    providerTimestampMeaning: "FYERS last_traded_time / exch_feed_time (evidenced epoch seconds; unconfirmed until live sample)",
     receivedAtMs,
     providerSequence: null,
     sourceVersion: "v3"

@@ -19,7 +19,7 @@ describe("WP4A provider master parsers", () => {
     expect(report.rowsSeen).toBe(upstoxRows.length);
     expect(report.inScopeUnderlyings).toBe(4); // NSE EQ/INDEX + BSE EQ/INDEX
     expect(report.inScopeOptions).toBe(4); // NSE CE/PE + BSE CE/PE
-    expect(report.skippedOutOfScope).toBe(3); // FUTSTK, currency, commodity
+    expect(report.skippedOutOfScope).toBe(2); // currency, commodity (FUTSTK is now in scope via WP5I)
     expect(report.unresolvedUnderlyings).toEqual([]);
     expect(batch.completeness).toBe("COMPLETE");
     expect(batch.provider).toBe("UPSTOX");
@@ -41,7 +41,8 @@ describe("WP4A provider master parsers", () => {
     expect(ceMap.segment).toBe("NSE_FO");
     expect(ceMap.status).toBe("ACTIVE");
     expect(reconciliation.activeNativeIdentifiers.has("NSE_FO|REL-CE-1")).toBe(true);
-    expect(reconciliation.activeNativeIdentifiers.has("NSE_FO|REL-FUT-1")).toBe(false);
+    // WP5I: the FUTSTK row is now imported and participates in reconciliation.
+    expect(reconciliation.activeNativeIdentifiers.has("NSE_FO|REL-FUT-1")).toBe(true);
 
     // BSE scopes are represented with the correct exchange, provider segment and category.
     const bseStock = batch.instruments.find((i) => i.canonicalSymbol === "TCS" && i.derivative?.optionType === "CE")!;
@@ -186,7 +187,7 @@ describe("WP4A provider master parsers", () => {
 
     expect(report.inScopeUnderlyings).toBe(4); // unchanged: only the four referenced underlyings
     expect(report.inScopeOptions).toBe(4);
-    expect(report.skippedOutOfScope).toBe(5); // original 3 + the two unrelated cash/index rows
+    expect(report.skippedOutOfScope).toBe(4); // original 2 + the two unrelated cash/index rows (FUTSTK now in scope)
     expect(report.unresolvedUnderlyings).toEqual([]);
 
     const nativeIds = batch.mappings.map((m) => m.nativeIdentifier);

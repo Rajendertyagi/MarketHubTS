@@ -138,6 +138,43 @@ describe("M6-B2 STDIO adapter", () => {
       }
     } finally { await server.stop(true); }
   });
+
+  test("readOnDemandQuotes and readFuturesChain map success and locked unavailable", async () => {
+    let mode: "ok" | "locked" = "ok";
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch: (req) => {
+        const path = new URL(req.url).pathname;
+        if (mode === "locked") return Response.json({ error: "unavailable", message: "locked" }, { status: 503 });
+        if (path === "/api/on-demand/quotes") return Response.json({
+          snapshots: [{ update: { provider: "UPSTOX", canonicalId: "A", component: "quote", set: {}, complete: true, provenance: { source: "provider-rest", provider: "UPSTOX", receivedAt: "2026-01-01T00:00:00.000Z", notes: "on-demand REST snapshot; not a streaming observation" }, availability: "AVAILABLE", receivedAtMs: 1 }, providerExtensions: {} }],
+          failures: []
+        });
+        if (path === "/api/futures-chain") return Response.json({
+          provider: "FYERS", underlyingSymbol: "NSE:NIFTY50-INDEX", derivation: "NATIVE_ENDPOINT",
+          notes: "test", underlying: null, contracts: [], expired: [], unmapped: [], receivedAtMs: 1
+        });
+        return Response.json({ error: "not_found" }, { status: 404 });
+      }
+    });
+    try {
+      const services = createStdioServices(`http://127.0.0.1:${server.port}`);
+      const quote = await services.readOnDemandQuotes({ provider: "UPSTOX", component: "quote", instruments: [{ canonicalId: "A", nativeIdentifier: "NSE_EQ|A" }] });
+      expect(quote.ok).toBe(true);
+      if (quote.ok) expect((quote.value.snapshots[0] as any).update.provenance.source).toBe("provider-rest");
+      const chain = await services.readFuturesChain({ provider: "FYERS", underlying: "NSE:NIFTY50-INDEX" });
+      expect(chain.ok).toBe(true);
+      if (chain.ok) expect(chain.value.derivation).toBe("NATIVE_ENDPOINT");
+
+      mode = "locked";
+      const lockedQuote = await services.readOnDemandQuotes({ provider: "UPSTOX", component: "quote", instruments: [{ canonicalId: "A", nativeIdentifier: "NSE_EQ|A" }] });
+      expect(lockedQuote.ok).toBe(false);
+      if (!lockedQuote.ok) expect(lockedQuote.error.category).toBe("unavailable");
+      const lockedChain = await services.readFuturesChain({ provider: "FYERS", underlying: "NSE:NIFTY50-INDEX" });
+      expect(lockedChain.ok).toBe(false);
+      if (!lockedChain.ok) expect(lockedChain.error.category).toBe("unavailable");
+    } finally { await server.stop(true); }
+  });
 });
 
 /** Fake injected services that record calls, for direct HTTP-adapter verification. */
@@ -219,6 +256,68 @@ describe("M6-B2 HTTP adapter (direct factory)", () => {
     const result = await services.getSnapshot("missing");
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.category).toBe("unavailable");
+  });
+
+  test("readOnDemandQuotes returns honest unavailable when locked (no service)", async () => {
+    const { services } = fakeDeps();
+    const result = await services.readOnDemandQuotes({
+      provider: "UPSTOX", component: "quote",
+      instruments: [{ canonicalId: A, nativeIdentifier: "NSE_EQ|A" }]
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.category).toBe("unavailable");
+  });
+
+  test("readFuturesChain returns honest unavailable when locked (no service)", async () => {
+    const { services } = fakeDeps();
+    const result = await services.readFuturesChain({ provider: "FYERS", underlying: "NSE:NIFTY50-INDEX" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.category).toBe("unavailable");
+  });
+
+  test("readOnDemandQuotes and readFuturesChain call injected services and return canonical results", async () => {
+    const calls: string[] = [];
+    const onDemand = {
+      read: async (req: any) => {
+        calls.push(`onDemand:${req.provider}:${req.component}`);
+        return {
+          snapshots: [{
+            update: {
+              provider: req.provider, canonicalId: req.instruments[0].canonicalId, component: req.component,
+              set: {}, complete: true,
+              provenance: { source: "provider-rest", provider: req.provider, receivedAt: "2026-01-01T00:00:00.000Z", notes: "on-demand REST snapshot; not a streaming observation" },
+              availability: "AVAILABLE", receivedAtMs: 1
+            },
+            providerExtensions: {}
+          }],
+          failures: []
+        };
+      }
+    } as any;
+    const futuresChain = {
+      read: async (req: any) => {
+        calls.push(`futures:${req.provider}:${req.underlying}`);
+        return {
+          provider: req.provider, underlyingSymbol: req.underlying, derivation: "NATIVE_ENDPOINT",
+          notes: "test", underlying: null, contracts: [], expired: [], unmapped: [], receivedAtMs: 1
+        };
+      }
+    } as any;
+    const config = { version: "0.1.0" } as never;
+    const services = createHttpMcpServices(
+      config, {} as never, {} as never, {} as never, { getStatuses: () => ({}) } as never,
+      { getSnapshot: () => ({ revision: 0, capturedAtMs: 0, items: [], connections: [] }), getConnectionStatus: () => ({ state: "NOT_STARTED" }) } as never,
+      { getCached: () => [], getCoverageStatus: () => ({ gaps: [], unavailableNotes: [] }), fetchOnDemand: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }) } as never,
+      { listSnapshots: () => [], listSnapshotsPage: () => ({ ok: true, snapshots: [], nextCursor: null }), getSnapshot: () => null, captureOnDemand: async () => ({ snapshot: null, error: "x" }) } as never,
+      {} as never, undefined, undefined, onDemand, futuresChain
+    );
+    const quote = await services.readOnDemandQuotes({ provider: "UPSTOX", component: "quote", instruments: [{ canonicalId: A, nativeIdentifier: "NSE_EQ|A" }] });
+    expect(quote.ok).toBe(true);
+    if (quote.ok) expect(quote.value.snapshots[0]!.update.provenance.source).toBe("provider-rest");
+    const chain = await services.readFuturesChain({ provider: "FYERS", underlying: "NSE:NIFTY50-INDEX" });
+    expect(chain.ok).toBe(true);
+    if (chain.ok) expect(chain.value.derivation).toBe("NATIVE_ENDPOINT");
+    expect(calls).toEqual(["onDemand:UPSTOX:quote", "futures:FYERS:NSE:NIFTY50-INDEX"]);
   });
 
   test("HTTP adapter shares the same instances as REST via AppDependencies overrides", async () => {

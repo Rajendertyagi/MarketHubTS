@@ -12,7 +12,7 @@ import type { McpOperationDescriptor } from "@markethub/contracts";
  * and prompts reuse the title their SDK registration already accepts.
  */
 
-// --- Tools (9) -------------------------------------------------------------
+// --- Tools (10) ------------------------------------------------------------
 
 export const healthDescriptor = {
   name: "markethub_health",
@@ -49,9 +49,14 @@ export const onDemandRetrievalDescriptor = {
   description: "Thin dispatch for on-demand data: historical retrieval may cache candles; option-chain capture persists a snapshot with configId = null. Never changes saved operational configuration."
 } as const;
 
+export const onDemandQuoteDepthDescriptor = {
+  name: "on_demand_quote_depth",
+  description: "Read-only on-demand quote or market-depth snapshot for explicit instruments through the dedicated non-live provider-rest path. Never mutates live selections, capture config or streaming state."
+} as const;
+
 export const futuresChainDescriptor = {
   name: "futures_chain",
-  description: "Unavailable in M6 — no shared futures-chain service exists."
+  description: "Read-only futures chain for an underlying. FYERS uses the native endpoint; Upstox is derived from the imported catalogue plus Full Market Quotes V3. No OI/Greeks/IV are fabricated."
 } as const;
 
 export const marketInformationDescriptor = {
@@ -133,6 +138,7 @@ export const TOOL_DESCRIPTORS = [
   historicalCandlesDescriptor,
   optionChainSnapshotDescriptor,
   onDemandRetrievalDescriptor,
+  onDemandQuoteDepthDescriptor,
   futuresChainDescriptor,
   marketInformationDescriptor
 ] as const;

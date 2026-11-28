@@ -23,6 +23,8 @@ const services: McpServices = {
   listSnapshotsPage: async () => { serviceCalls++; return { ok: true, value: { snapshots: [], nextCursor: null } }; },
   getSnapshot: async (id) => { serviceCalls++; return { ok: true, value: { id } as never }; },
   captureSnapshot: async () => { serviceCalls++; return { ok: true, value: { snapshot: null, error: "x" } }; },
+  readOnDemandQuotes: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } }),
+  readFuturesChain: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } }),
   startActivity: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } }),
   completeActivity: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } })
 };

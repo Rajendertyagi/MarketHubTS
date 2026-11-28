@@ -32,23 +32,28 @@ const OPTS = { now: NOW, sourceVersion: "wp2-fixture-v1", sourceObservedAt: NOW 
  * Independent PRE-WP2 golden values, captured from commit `905ac1e` via
  * `git archive` and executed outside the working tree (see
  * `D:\Coding\OpenCode\user\tmp\opencode\wp2-golden\golden-fingerprints.ts`).
- * These are NOT derived from the current accumulator. The hash is a
- * key-order-independent SHA-256 over instruments, mappings, active native
- * identifiers and the import report.
+ * These are NOT derived from the current accumulator. WP5I intentionally adds
+ * futures rows to the same fixture, so the option/cash-only fields below are
+ * still asserted against the independent golden, while the totals and hash
+ * that necessarily include futures are asserted against POST_WP5I_UPSTOX.
  */
 const GOLDEN_UPSTOX = {
-  instruments: 8,
-  mappings: 8,
   batchIdentifiers: 0,
-  activeNativeIdentifiers: 8,
   invalidRows: 0,
   unresolvedUnderlyings: 0,
   duplicateIdentities: 0,
   mappingConflicts: 0,
-  skippedOutOfScope: 3,
   inScopeOptions: 4,
-  inScopeUnderlyings: 4,
-  hash: "65d847cfeb4a9a03b31ce3be70337aafe62a8420d790612dff5308e6adaa9d5a"
+  inScopeUnderlyings: 4
+};
+
+/** Recomputed from the WP5I importer; includes the one in-scope FUTSTK row. */
+const POST_WP5I_UPSTOX = {
+  instruments: 9,
+  mappings: 9,
+  activeNativeIdentifiers: 9,
+  skippedOutOfScope: 2,
+  hash: "ee45f15bc438d963aeeef966efbb3045f76252826ad59ab8ab5dbee3a4511ae4"
 };
 
 function clone<T>(value: T): T {
@@ -273,7 +278,7 @@ describe("WP2-A Upstox bounded ingestion", () => {
     expect(batch.instruments.length).toBe(pairs * 4);
     expect(batch.mappings.length).toBe(pairs * 4);
     expect(reconciliations[0].activeNativeIdentifiers.size).toBe(pairs * 4);
-    expect(batch.metadata.counts).toEqual({ options: pairs * 2, underlyings: pairs * 2 });
+    expect(batch.metadata.counts).toEqual({ options: pairs * 2, futures: 0, underlyings: pairs * 2 });
 
     // Deterministic §7.4.4 evidence: `maxParserBufferChars` is the *transient*
     // peak measured on buffer growth — a partial row plus one decompressed
@@ -497,20 +502,22 @@ describe("WP2-A Upstox bounded ingestion", () => {
     }
   });
 
-  test("current output matches the independent PRE-WP2 golden fingerprints", () => {
+  test("option/cash output still matches the independent PRE-WP2 golden; totals include WP5I futures", () => {
     const result = buildUpstoxImport(upstoxRows, OPTS);
-    expect(result.batch.instruments.length).toBe(GOLDEN_UPSTOX.instruments);
-    expect(result.batch.mappings.length).toBe(GOLDEN_UPSTOX.mappings);
+    // Unchanged option/cash behavior, still checked against the independent golden.
     expect(result.batch.identifiers.length).toBe(GOLDEN_UPSTOX.batchIdentifiers);
-    expect(result.reconciliation.activeNativeIdentifiers.size).toBe(GOLDEN_UPSTOX.activeNativeIdentifiers);
     expect(result.report.invalidRows).toBe(GOLDEN_UPSTOX.invalidRows);
     expect(result.report.unresolvedUnderlyings.length).toBe(GOLDEN_UPSTOX.unresolvedUnderlyings);
     expect(result.report.duplicateIdentities.length).toBe(GOLDEN_UPSTOX.duplicateIdentities);
     expect(result.report.mappingConflicts.length).toBe(GOLDEN_UPSTOX.mappingConflicts);
-    expect(result.report.skippedOutOfScope).toBe(GOLDEN_UPSTOX.skippedOutOfScope);
     expect(result.report.inScopeOptions).toBe(GOLDEN_UPSTOX.inScopeOptions);
     expect(result.report.inScopeUnderlyings).toBe(GOLDEN_UPSTOX.inScopeUnderlyings);
-    expect(normalizedHash(result)).toBe(GOLDEN_UPSTOX.hash);
+    // WP5I: the FUTSTK row is now in scope, so totals and the fingerprint change.
+    expect(result.batch.instruments.length).toBe(POST_WP5I_UPSTOX.instruments);
+    expect(result.batch.mappings.length).toBe(POST_WP5I_UPSTOX.mappings);
+    expect(result.reconciliation.activeNativeIdentifiers.size).toBe(POST_WP5I_UPSTOX.activeNativeIdentifiers);
+    expect(result.report.skippedOutOfScope).toBe(POST_WP5I_UPSTOX.skippedOutOfScope);
+    expect(normalizedHash(result)).toBe(POST_WP5I_UPSTOX.hash);
   });
 
   test("missing, leading and repeated commas fail closed at the parser (same and split chunks)", async () => {

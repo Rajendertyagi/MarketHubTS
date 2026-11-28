@@ -2,7 +2,7 @@ import type { AppConfig } from "@markethub/config";
 import { checkDatabase, type DatabaseHandle, type McpActivityRepository } from "@markethub/database";
 import { healthStatusSchema, providerStatusMapSchema } from "@markethub/contracts";
 import { nowIso } from "@markethub/shared";
-import type { McpServices } from "@markethub/mcp-core";
+import type { McpResult, McpServices } from "@markethub/mcp-core";
 import type {
   CatalogRepository, MarketDataService, HistoricalCandleService, OptionChainSnapshotService
 } from "@markethub/market-core";
@@ -11,6 +11,15 @@ import { composeProviderStatuses } from "./provider-routes";
 import {
   CATALOG_WRITE_BUSY, CatalogWriteBusyError, writeBusyResponse, type ApiWriteGuard
 } from "./catalog-write-coordinator";
+import type { OnDemandQuoteService, OnDemandRequest, OnDemandResult } from "./on-demand-quote-service";
+import type { FuturesChainService } from "./futures-chain-service";
+
+/**
+ * App-owned MCP service seam. WP5E wires the dedicated non-live quote/depth and
+ * futures-chain read paths into the same shared MCP composition used by REST and
+ * WebUI. Both tools return honest `unavailable` in locked production composition.
+ */
+export interface HttpMcpServices extends McpServices {}
 
 /**
  * Build the HTTP-backed MCP services from the existing injected state.
@@ -29,8 +38,10 @@ export function createHttpMcpServices(
   snapshotService: OptionChainSnapshotService,
   activityRepo: McpActivityRepository,
   onActivityError?: (error: unknown) => void,
-  writeGuard?: ApiWriteGuard
-): McpServices {
+  writeGuard?: ApiWriteGuard,
+  onDemand?: OnDemandQuoteService | null,
+  futuresChain?: FuturesChainService | null
+): HttpMcpServices {
   /** G0-C §8.2: MCP tools report a retryable unavailable error, never success. */
   const busy = () => ({ ok: false as const, error: { category: "unavailable" as const, message: CATALOG_WRITE_BUSY } });
   return {
@@ -152,6 +163,38 @@ export function createHttpMcpServices(
           message: result.message
         }
       };
+    },
+    readOnDemandQuotes: async (req: OnDemandRequest): Promise<McpResult<OnDemandResult>> => {
+      if (!onDemand) {
+        return { ok: false, error: { category: "unavailable", message: "On-demand provider reads are locked in this composition" } };
+      }
+      try {
+        return { ok: true, value: await onDemand.read(req) };
+      } catch (error) {
+        return {
+          ok: false,
+          error: {
+            category: "provider",
+            message: error instanceof Error ? error.message.slice(0, 300) : "On-demand read failed"
+          }
+        };
+      }
+    },
+    readFuturesChain: async (req) => {
+      if (!futuresChain) {
+        return { ok: false, error: { category: "unavailable", message: "Futures-chain provider reads are locked in this composition" } };
+      }
+      try {
+        return { ok: true, value: await futuresChain.read(req) };
+      } catch (error) {
+        return {
+          ok: false,
+          error: {
+            category: "provider",
+            message: error instanceof Error ? error.message.slice(0, 300) : "Futures-chain read failed"
+          }
+        };
+      }
     }
   };
 }

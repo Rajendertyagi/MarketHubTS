@@ -199,15 +199,15 @@ describe("G0-B — child refresh pipeline", () => {
       expect(result.maxMessageBytes).toBeLessThanOrEqual(MAX_IPC_MESSAGE_BYTES);
       const terminal = resultOf(result);
       expect(terminal.status).toBe("COMPLETED");
-      expect(terminal.counts.instrumentsUpserted).toBe(8);
-      expect(terminal.counts.mappingsUpserted).toBe(8);
+      expect(terminal.counts.instrumentsUpserted).toBe(9); // WP5I: +1 FUTSTK
+      expect(terminal.counts.mappingsUpserted).toBe(9);
       expect(terminal.counts.conflicts).toBe(0);
       expect(terminal.sourceVersion).toBe(
         createHash("sha256").update(JSON.stringify(upstoxRows)).digest("hex")
       );
 
       const repo = new SqliteCatalogRepository(parent.db, parent.sqlite);
-      expect((await repo.listInstruments()).length).toBe(8);
+      expect((await repo.listInstruments()).length).toBe(9); // WP5I: +1 FUTSTK
       const runs = await repo.listSyncRuns({ provider: "UPSTOX", status: "COMPLETED" });
       expect(runs.length).toBe(1);
       // Run-ID threading: the parent-generated ID is the committed row's run_id.
@@ -236,8 +236,8 @@ describe("G0-B — child refresh pipeline", () => {
       expect(result.maxMessageBytes).toBeLessThanOrEqual(MAX_IPC_MESSAGE_BYTES);
       const terminal = resultOf(result);
       expect(terminal.status).toBe("COMPLETED");
-      expect(terminal.counts.instrumentsUpserted).toBe(9);
-      expect(terminal.counts.mappingsUpserted).toBe(9);
+      expect(terminal.counts.instrumentsUpserted).toBe(10); // WP5I: +1 FO XX future
+      expect(terminal.counts.mappingsUpserted).toBe(10);
       expect(terminal.counts.conflicts).toBe(0);
       // FYERS legacy source-version contract: sha256(JSON.stringify(files)) in
       // FYERS_MASTER_URLS order (NSE_FO, BSE_FO, NSE_CM, BSE_CM).
@@ -250,7 +250,7 @@ describe("G0-B — child refresh pipeline", () => {
       );
 
       const repo = new SqliteCatalogRepository(parent.db, parent.sqlite);
-      expect((await repo.listInstruments()).length).toBe(9);
+      expect((await repo.listInstruments()).length).toBe(10); // WP5I: +1 FO XX future
       const runs = await repo.listSyncRuns({ provider: "FYERS", status: "COMPLETED" });
       expect(runs.length).toBe(1);
       expect(runs[0]!.runId).toBe(runId);

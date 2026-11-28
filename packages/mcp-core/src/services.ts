@@ -1,6 +1,6 @@
 import type { z } from "zod/v4";
 import type {
-  CandleRangeRequest, CanonicalInstrument, DataUnavailableReport, HealthStatus, ProviderId
+  CandleRangeRequest, CanonicalInstrument, ComponentUpdate, DataUnavailableReport, HealthStatus, ProviderId
 } from "@markethub/contracts";
 import {
   candleGapSchema, candleRangeNoteSchema, historicalCandleSchema, liveSnapshotSchema,
@@ -90,6 +90,99 @@ export interface McpOptionChainRequest {
   nativeIdentifier?: string;
 }
 
+// --- WP5E: on-demand quote/depth and futures-chain (dedicated non-live reads) ---
+
+export interface McpOnDemandInstrument {
+  canonicalId: string;
+  nativeIdentifier: string;
+}
+
+export interface McpOnDemandQuoteRequest {
+  provider: ProviderId;
+  component: "quote" | "depth";
+  instruments: McpOnDemandInstrument[];
+}
+
+export interface McpOnDemandSnapshot {
+  update: ComponentUpdate;
+  providerExtensions: Record<string, unknown>;
+}
+
+export interface McpOnDemandFailure {
+  canonicalId: string;
+  nativeIdentifier: string;
+  reason: string;
+  status?: string;
+}
+
+export interface McpOnDemandQuoteResult {
+  snapshots: McpOnDemandSnapshot[];
+  failures: McpOnDemandFailure[];
+}
+
+export interface McpFuturesChainRequest {
+  provider: ProviderId;
+  underlying: string;
+  underlyingIsCanonicalId?: boolean;
+  expiryDate?: string;
+}
+
+export interface McpFuturesChainContract {
+  provider: ProviderId;
+  derivation: "NATIVE_ENDPOINT" | "DERIVED_FROM_CATALOGUE";
+  canonicalId: string | null;
+  nativeIdentifier: string;
+  fyToken: string | null;
+  expiryDate: string | null;
+  expiryEpoch: number | null;
+  ltp: number | null;
+  change: number | null;
+  changePercent: number | null;
+  volume: number | null;
+}
+
+export interface McpFuturesChainUnderlying {
+  provider: ProviderId;
+  derivation: "NATIVE_ENDPOINT" | "DERIVED_FROM_CATALOGUE";
+  canonicalId: string | null;
+  nativeIdentifier: string;
+  fyToken: string | null;
+  expiryDate: null;
+  ltp: number | null;
+  change: number | null;
+  changePercent: number | null;
+  volume: number | null;
+}
+
+export interface McpExpiredFuturesNotice {
+  provider: ProviderId;
+  canonicalId: string | null;
+  nativeIdentifier: string;
+  expiryDate: string | null;
+  reason: "EXPIRED_ROUTED_TO_EXPIRY_DATE_FLOW";
+  note: string;
+}
+
+export interface McpUnmappedFuturesNotice {
+  provider: ProviderId;
+  canonicalId: string;
+  expiryDate: string | null;
+  reason: "UPSTOX_FUTURE_UNMAPPED";
+  note: string;
+}
+
+export interface McpFuturesChainResult {
+  provider: ProviderId;
+  underlyingSymbol: string;
+  derivation: "NATIVE_ENDPOINT" | "DERIVED_FROM_CATALOGUE";
+  notes: string;
+  underlying: McpFuturesChainUnderlying | null;
+  contracts: McpFuturesChainContract[];
+  expired: McpExpiredFuturesNotice[];
+  unmapped: McpUnmappedFuturesNotice[];
+  receivedAtMs: number;
+}
+
 /**
  * The seam through which shared MCP registration reaches application capabilities.
  * M6-A exposed `getHealth()`; M6-B1 added catalog search and event-feed reads;
@@ -111,6 +204,10 @@ export interface McpServices {
   listSnapshotsPage(req: { selector: SnapshotPageSelector; limit: number; cursor?: string }): Promise<McpSnapshotPageResult>;
   getSnapshot(id: string): Promise<McpResult<McpOptionChainSnapshot>>;
   captureSnapshot(req: McpOptionChainRequest): Promise<McpResult<McpCaptureResult>>;
+  /** WP5E — dedicated non-live on-demand quote/depth read (no live-store mutation). */
+  readOnDemandQuotes(req: McpOnDemandQuoteRequest): Promise<McpResult<McpOnDemandQuoteResult>>;
+  /** WP5E — futures chain (native FYERS / derived Upstox), read-only. */
+  readFuturesChain(req: McpFuturesChainRequest): Promise<McpResult<McpFuturesChainResult>>;
   /** M6-C — durable activity recording (best-effort). */
   startActivity(req: McpActivityStartRequest): Promise<McpResult<McpActivityStartResult>>;
   completeActivity(req: McpActivityCompleteRequest): Promise<McpResult<McpActivityCompleteResult>>;

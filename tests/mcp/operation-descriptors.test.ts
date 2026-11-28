@@ -9,18 +9,18 @@ import {
 const SAFE_KEYS = ["name", "type", "title", "description"];
 
 describe("MCP operation descriptors", () => {
-  test("contains exactly 19 descriptors with unique stable names", () => {
+  test("contains exactly 20 descriptors with unique stable names", () => {
     const all = listMcpOperationDescriptors();
-    expect(all).toHaveLength(19);
-    expect(new Set(all.map((d) => d.name)).size).toBe(19);
+    expect(all).toHaveLength(20);
+    expect(new Set(all.map((d) => d.name)).size).toBe(20);
   });
 
-  test("has the expected type counts (9 tools, 7 resources, 3 prompts)", () => {
-    expect(TOOL_DESCRIPTORS).toHaveLength(9);
+  test("has the expected type counts (10 tools, 7 resources, 3 prompts)", () => {
+    expect(TOOL_DESCRIPTORS).toHaveLength(10);
     expect(RESOURCE_DESCRIPTORS).toHaveLength(7);
     expect(PROMPT_DESCRIPTORS).toHaveLength(3);
     const all = listMcpOperationDescriptors();
-    expect(all.filter((d) => d.type === "tool")).toHaveLength(9);
+    expect(all.filter((d) => d.type === "tool")).toHaveLength(10);
     expect(all.filter((d) => d.type === "resource")).toHaveLength(7);
     expect(all.filter((d) => d.type === "prompt")).toHaveLength(3);
   });
@@ -44,7 +44,7 @@ describe("MCP operation descriptors", () => {
     expect(listMcpOperationDescriptors().map((d) => d.name)).toEqual([
       "markethub_health", "catalog_search", "provider_status", "market_snapshot",
       "historical_candles", "option_chain_snapshot", "on_demand_retrieval",
-      "futures_chain", "market_information",
+      "on_demand_quote_depth", "futures_chain", "market_information",
       "catalog-instruments", "market-snapshot", "historical-candles",
       "snapshots-config", "snapshots-null-config", "events-live", "events-alerts",
       "explain_market_snapshot", "interpret_coverage_gaps", "how_to_capture_snapshot"

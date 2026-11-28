@@ -37,6 +37,36 @@ const services: McpServices = {
   listSnapshotsPage: async (req) => { calls.push(`page:${req.selector.kind}`); return { ok: true, value: { snapshots: [], nextCursor: null } }; },
   getSnapshot: async (id) => id === "missing" ? { ok: false, error: { category: "unavailable", message: "Snapshot not found" } } : { ok: true, value: { id, configId: null, capturedAt: "2026-01-01T00:00:00.000Z", provider: "UPSTOX", envelope: { strikes: [] }, provenance: {} } as never },
   captureSnapshot: async (req) => { calls.push(`capture:${req.underlyingCanonicalId}:${req.expiryDate}`); return { ok: true, value: { snapshot: null, error: "no provider available" } }; },
+  readOnDemandQuotes: async (req) => {
+    calls.push(`onDemand:${req.provider}:${req.component}:${req.instruments.length}`);
+    return {
+      ok: true,
+      value: {
+        snapshots: [{
+          update: {
+            provider: req.provider, canonicalId: req.instruments[0]!.canonicalId, component: req.component,
+            set: {}, complete: true,
+            provenance: { source: "provider-rest", provider: req.provider, receivedAt: "2026-01-01T00:00:00.000Z", notes: "on-demand REST snapshot; not a streaming observation" },
+            availability: "AVAILABLE", receivedAtMs: 1000
+          },
+          providerExtensions: {}
+        }],
+        failures: []
+      }
+    };
+  },
+  readFuturesChain: async (req) => {
+    calls.push(`futures:${req.provider}:${req.underlying}:${req.expiryDate ?? ""}`);
+    return {
+      ok: true,
+      value: {
+        provider: req.provider, underlyingSymbol: req.underlying,
+        derivation: req.provider === "FYERS" ? "NATIVE_ENDPOINT" : "DERIVED_FROM_CATALOGUE",
+        notes: req.provider === "FYERS" ? "FYERS native futures-chain endpoint" : "Derived from catalogue",
+        underlying: null, contracts: [], expired: [], unmapped: [], receivedAtMs: 1000
+      }
+    };
+  },
   startActivity: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } }),
   completeActivity: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } })
 };
@@ -66,21 +96,22 @@ describe("M6-B2 shared tools", () => {
     } finally { await client.close(); await handler.close(); }
   });
 
-  test("all nine tools are registered with correct annotations", async () => {
+  test("all ten tools are registered with correct annotations", async () => {
     const { client, handler } = await connect();
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual([
       "markethub_health", "catalog_search", "provider_status", "market_snapshot",
       "historical_candles", "option_chain_snapshot", "on_demand_retrieval",
-      "futures_chain", "market_information"
+      "on_demand_quote_depth", "futures_chain", "market_information"
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
-    for (const name of ["markethub_health", "catalog_search", "provider_status", "market_snapshot", "futures_chain", "market_information"]) {
+    for (const name of ["markethub_health", "catalog_search", "provider_status", "market_snapshot", "on_demand_quote_depth", "futures_chain", "market_information"]) {
       expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
     }
     for (const name of ["historical_candles", "option_chain_snapshot", "on_demand_retrieval"]) {
       expect(byName.get(name)?.annotations?.readOnlyHint).toBe(false);
     }
+    expect(byName.get("on_demand_quote_depth")?.annotations?.idempotentHint).toBe(true);
     for (const t of tools) {
       expect(t.annotations?.destructiveHint).toBe(false);
       expect(t.annotations?.openWorldHint).toBe(false);
@@ -181,9 +212,37 @@ describe("M6-B2 shared tools", () => {
     await client.close(); await handler.close();
   });
 
+  test("on_demand_quote_depth calls the dedicated service and returns canonical provider-rest result", async () => {
+    const { client, handler } = await connect();
+    const result = await client.callTool({ name: "on_demand_quote_depth", arguments: {
+      provider: "UPSTOX", component: "quote",
+      instruments: [{ canonicalId: "A", nativeIdentifier: "NSE_EQ|A" }]
+    } });
+    expect(result.isError).not.toBe(true);
+    expect(calls.some((c) => c === "onDemand:UPSTOX:quote:1")).toBe(true);
+    const value = result.structuredContent as { snapshots: Array<{ update: { provenance: { source: string; notes: string } } }>; failures: unknown[] };
+    expect(value.snapshots[0]!.update.provenance.source).toBe("provider-rest");
+    expect(value.snapshots[0]!.update.provenance.notes).toContain("not a streaming observation");
+    expect(value.failures).toEqual([]);
+    await client.close(); await handler.close();
+  });
+
+  test("futures_chain calls the dedicated service and returns canonical result", async () => {
+    const { client, handler } = await connect();
+    const result = await client.callTool({ name: "futures_chain", arguments: {
+      provider: "FYERS", underlying: "NSE:NIFTY50-INDEX"
+    } });
+    expect(result.isError).not.toBe(true);
+    expect(calls.some((c) => c === "futures:FYERS:NSE:NIFTY50-INDEX:")).toBe(true);
+    const value = result.structuredContent as { provider: string; derivation: string };
+    expect(value.provider).toBe("FYERS");
+    expect(value.derivation).toBe("NATIVE_ENDPOINT");
+    await client.close(); await handler.close();
+  });
+
   test("unavailable tools return explicit isError", async () => {
     const { client, handler } = await connect();
-    for (const name of ["futures_chain", "market_information"]) {
+    for (const name of ["market_information"]) {
       const result = await client.callTool({ name, arguments: {} });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain("unavailable in M6 — no shared service");

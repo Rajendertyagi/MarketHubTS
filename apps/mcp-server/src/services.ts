@@ -297,6 +297,51 @@ export function createStdioServices(apiBase: string): McpServices {
       } catch (error) {
         return { ok: false, error: { category: "unavailable", message: error instanceof Error ? error.message : String(error) } };
       }
+    },
+    readOnDemandQuotes: async (req) => {
+      try {
+        const res = await fetch(`${apiBase}/api/on-demand/quotes`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider: req.provider, component: req.component, instruments: req.instruments })
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          const category = res.status === 400 ? "validation" : "unavailable";
+          return { ok: false, error: { category, message: sanitizeMessage(json?.message, `status ${res.status}`) } };
+        }
+        if (!Array.isArray(json?.snapshots) || !Array.isArray(json?.failures)) {
+          return { ok: false, error: { category: "unavailable", message: "Invalid on-demand quote response" } };
+        }
+        return { ok: true, value: { snapshots: json.snapshots, failures: json.failures } };
+      } catch (error) {
+        return { ok: false, error: { category: "unavailable", message: error instanceof Error ? error.message : String(error) } };
+      }
+    },
+    readFuturesChain: async (req) => {
+      try {
+        const params = new URLSearchParams({ provider: req.provider, underlying: req.underlying });
+        if (req.underlyingIsCanonicalId) params.set("underlyingIsCanonicalId", "true");
+        if (req.expiryDate !== undefined) params.set("expiryDate", req.expiryDate);
+        const res = await fetch(`${apiBase}/api/futures-chain?${params}`);
+        const json = await res.json();
+        if (!res.ok) {
+          const category = res.status === 400 ? "validation" : "unavailable";
+          return { ok: false, error: { category, message: sanitizeMessage(json?.message, `status ${res.status}`) } };
+        }
+        if (
+          typeof json?.provider !== "string" ||
+          typeof json?.underlyingSymbol !== "string" ||
+          typeof json?.derivation !== "string" ||
+          !Array.isArray(json?.contracts) ||
+          !Array.isArray(json?.expired) ||
+          !Array.isArray(json?.unmapped)
+        ) {
+          return { ok: false, error: { category: "unavailable", message: "Invalid futures-chain response" } };
+        }
+        return { ok: true, value: json };
+      } catch (error) {
+        return { ok: false, error: { category: "unavailable", message: error instanceof Error ? error.message : String(error) } };
+      }
     }
   };
 }

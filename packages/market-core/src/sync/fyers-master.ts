@@ -9,7 +9,7 @@ import { computeIdentityKey } from "../identity";
 import type { ProviderCoverageTuple, ProviderReconciliationDescriptor } from "../types";
 import { canonicalIdFromIdentity, emptyImportReport, type ProviderImportReport } from "./import-report";
 import { parseIndiaExpiry } from "./timestamps";
-import type { ProviderImportResult } from "./upstox-master";
+import { isFutureUnderlyingInProductUniverse, type ProviderImportResult } from "./upstox-master";
 
 /** Official FYERS Symbol Master JSON files (public HTTPS, no broker token). */
 export const FYERS_MASTER_URLS = {
@@ -22,10 +22,16 @@ export const FYERS_MASTER_URLS = {
 export type FyersMasterSegment = keyof typeof FYERS_MASTER_URLS;
 export const FYERS_SOURCE = "FYERS_SYMBOL_MASTER";
 
-/** Exact scope tuples actually imported. `segment` is the source file segment. */
+/**
+ * Exact scope tuples actually imported. `segment` is the source file segment.
+ * FO futures (`optType === "XX"`) are declared together with the import itself
+ * (WP5I §7.9): reconciliation only examines ACTIVE mappings whose
+ * (exchange, segment, category) matches a tuple here. This is a bounded
+ * product scope, not a full-exchange claim.
+ */
 export const FYERS_COVERAGE: ProviderCoverageTuple[] = [
-  { exchange: "NSE", segment: "NSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION"] },
-  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION"] },
+  { exchange: "NSE", segment: "NSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
+  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
   { exchange: "NSE", segment: "NSE_CM", instrumentCategories: ["EQUITY", "INDEX"] },
   { exchange: "BSE", segment: "BSE_CM", instrumentCategories: ["EQUITY", "INDEX"] }
 ];
@@ -85,6 +91,20 @@ function observedAtFrom(row: Row): string | undefined {
 }
 
 /**
+ * SENSEX futures are monthly-only (3 serial monthly, last Thursday). A Thursday
+ * expiry that is not the month's last Thursday is a weekly contract and is out
+ * of scope. A non-Thursday expiry is allowed (holiday-adjusted monthly expiry);
+ * the importer never synthesises or rewrites a source date.
+ */
+function isWeeklyIndexFutureExpiry(date: string): boolean {
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  if (!Number.isFinite(parsed.getTime()) || parsed.getUTCDay() !== 4) return false;
+  const last = new Date(Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1, 0));
+  while (last.getUTCDay() !== 4) last.setUTCDate(last.getUTCDate() - 1);
+  return last.toISOString().slice(0, 10) !== date;
+}
+
+/**
  * Bounded, incremental builder for one FYERS Symbol Master snapshot.
  *
  * `addRow` accepts one parsed source row at a time (so a streaming fetch can
@@ -93,7 +113,9 @@ function observedAtFrom(row: Row): string | undefined {
  * contribute to the supported catalogue are retained:
  *  - FO CE/PE option candidates (needed for the referenced-underlying set and
  *    for the final option contracts);
- *  - CM rows whose `fyToken` is referenced by an in-scope option (the
+ *  - FO `XX` futures candidates (WP5I), which also contribute their underlying
+ *    to the referenced set so a futures-only underlying is imported;
+ *  - CM rows whose `fyToken` is referenced by an in-scope option or future (the
  *    referenced set is complete once both FO files have been ingested, because
  *    segments are always processed in `FYERS_MASTER_URLS` order: NSE_FO,
  *    BSE_FO, NSE_CM, BSE_CM).
@@ -115,11 +137,20 @@ export class FyersImportAccumulator {
   private readonly report = emptyImportReport("FYERS");
   private readonly referencedUnderlyings = new Set<string>();
   private readonly optionCandidates: Array<{ segment: FyersMasterSegment; row: Row }> = [];
+  private readonly futureCandidates: Array<{ segment: FyersMasterSegment; row: Row }> = [];
   private readonly cashCandidates: Array<{ segment: FyersMasterSegment; row: Row }> = [];
+  private readonly futuresSkippedByReason: Record<string, number> = {};
   private peakRetainedCandidates = 0;
+
+  private noteFutureSkip(reason: string): void {
+    this.futuresSkippedByReason[reason] = (this.futuresSkippedByReason[reason] ?? 0) + 1;
+  }
 
   /** In-scope FO option rows currently retained for `finish()`. */
   get retainedOptionCandidates(): number { return this.optionCandidates.length; }
+
+  /** In-scope FO futures rows currently retained for `finish()` (WP5I). */
+  get retainedFutureCandidates(): number { return this.futureCandidates.length; }
 
   /** Referenced CM rows currently retained for `finish()`. */
   get retainedCashCandidates(): number { return this.cashCandidates.length; }
@@ -128,7 +159,7 @@ export class FyersImportAccumulator {
   get maxRetainedCandidates(): number { return this.peakRetainedCandidates; }
 
   private noteRetained(): void {
-    const retained = this.optionCandidates.length + this.cashCandidates.length;
+    const retained = this.optionCandidates.length + this.futureCandidates.length + this.cashCandidates.length;
     if (retained > this.peakRetainedCandidates) this.peakRetainedCandidates = retained;
   }
 
@@ -151,8 +182,20 @@ export class FyersImportAccumulator {
         if (underFyTok) this.referencedUnderlyings.add(underFyTok);
         this.optionCandidates.push({ segment, row });
         this.noteRetained();
+      } else if (optType === "XX") {
+        // WP5I: in an FO master file, `XX` is treated as a futures contract.
+        // FYERS Symbol Master docs (https://fyers.in/api-docs/v3/api/market-information/symbol-master/symbol-master-json/,
+        // accessed 2026-11-28) define optType as "CE/PE — For options; XX — For others";
+        // they do not explicitly say "futures". This FO-file XX=futures interpretation
+        // is plan-level (§7.9) and consistent with FO contents; re-confirm from a live
+        // master sample at preflight. CM files also use `XX`, but they are handled by
+        // the cash branch below.
+        const underFyTok = str(row.underFyTok);
+        if (underFyTok) this.referencedUnderlyings.add(underFyTok);
+        this.futureCandidates.push({ segment, row });
+        this.noteRetained();
       } else {
-        this.report.skippedOutOfScope++; // futures (XX) and other products
+        this.report.skippedOutOfScope++; // other products
       }
       return;
     }
@@ -184,6 +227,10 @@ export class FyersImportAccumulator {
     // underlying rows resolving to the same canonical keep the first row's symbol
     // and category deterministically (WP1-B).
     const underlyingByCanonicalId = new Map<string, CanonicalInstrument>();
+    const futuresBySegment: Record<string, number> = {};
+    const futuresByCategory: Record<string, number> = {};
+    const futuresBySegmentCategory: Record<string, number> = {};
+    let futuresImported = 0;
     // Per-file source dates are collected only from rows actually imported.
     const lastUpdateBySegment = new Map<FyersMasterSegment, string[]>();
     const recordSourceDate = (segment: FyersMasterSegment, row: Row): void => {
@@ -206,7 +253,8 @@ export class FyersImportAccumulator {
 
     const isActive = (row: Row): boolean => num(row.tradeStatus) === 1;
 
-    // Pass 1: only the CM underlyings actually referenced by in-scope option rows.
+    // Pass 1: only the CM underlyings actually referenced by in-scope option or
+    // futures rows (WP5I: a futures-only underlying is still imported).
     for (const { segment, row } of this.cashCandidates) {
       const fyToken = str(row.fyToken)!; // guaranteed non-empty by addRow
       const exchange = exchangeOf(row);
@@ -349,6 +397,134 @@ export class FyersImportAccumulator {
       report.inScopeBySegment[segment] = (report.inScopeBySegment[segment] ?? 0) + 1;
     }
 
+    // Pass 3 (WP5I): FO `XX` futures, resolved strictly through underFyTok.
+    // Category comes from the resolved underlying type; every contract field is
+    // source-driven. Fail-closed issues are recorded in the shared report so
+    // `validateCompleteImportReport` blocks reconciliation.
+    for (const { segment, row } of this.futureCandidates) {
+      const exchange = exchangeOf(row);
+      const symTicker = str(row.symTicker);
+      if (!exchange || !symTicker) { report.invalidRows++; this.noteFutureSkip("MISSING_EXCHANGE_OR_SYMBOL"); continue; }
+      const underFyTok = str(row.underFyTok);
+      const underlyingCanonicalId = underFyTok ? underlyingIdByFyToken.get(underFyTok) : undefined;
+      if (!underlyingCanonicalId) {
+        report.unresolvedUnderlyings.push(underFyTok ?? symTicker);
+        this.noteFutureSkip("UNRESOLVED_UNDERLYING");
+        continue; // never guess from underSym
+      }
+      const underlying = underlyingByCanonicalId.get(underlyingCanonicalId);
+      if (!underlying) { report.invalidRows++; this.noteFutureSkip("UNRESOLVED_UNDERLYING"); continue; }
+      const category: InstrumentCategory = underlying.instrumentCategory === "INDEX" ? "INDEX_FUTURE" : "STOCK_FUTURE";
+      if (underlying.instrumentCategory !== "INDEX" && underlying.instrumentCategory !== "EQUITY") {
+        report.invalidRows++;
+        this.noteFutureSkip("UNDERLYING_CATEGORY_MISMATCH");
+        continue;
+      }
+      if (!isFutureUnderlyingInProductUniverse(category, exchange, underlying.canonicalSymbol)) {
+        report.skippedOutOfScope++;
+        this.noteFutureSkip("FUTURE_UNDERLYING_OUT_OF_UNIVERSE");
+        continue;
+      }
+      const expiry = parseIndiaExpiry(row.expiryDate);
+      if (!expiry.ok) { report.invalidRows++; this.noteFutureSkip("INVALID_EXPIRY"); continue; }
+      if (underlying.canonicalSymbol === "SENSEX" && isWeeklyIndexFutureExpiry(expiry.date)) {
+        this.noteFutureSkip("SENSEX_WEEKLY_OUT_OF_SCOPE");
+        continue; // monthly-only SENSEX futures; no weekly contract is synthesised
+      }
+      const lotSize = num(row.minLotSize);
+      const tickSize = num(row.tickSize);
+      if (lotSize === undefined || lotSize <= 0 || tickSize === undefined || tickSize <= 0) {
+        report.invalidRows++;
+        this.noteFutureSkip("INVALID_LOT_OR_TICK");
+        continue;
+      }
+      const strike = num(row.strikePrice);
+      const canonicalSymbol = underlying.canonicalSymbol;
+      const contractObservedAt = observedAtFrom(row); // per-record source date; never a fetch-time fallback
+
+      const identityKey = computeIdentityKey({
+        exchange,
+        segment: "FO",
+        instrumentCategory: category,
+        canonicalSymbol,
+        derivative: { underlyingCanonicalId, expiryDate: expiry.date }
+      });
+      const inst: CanonicalInstrument = {
+        canonicalId: canonicalIdFromIdentity(identityKey),
+        identityKey,
+        identityVersion: 1,
+        exchange,
+        segment: "FO",
+        marketType: "DERIVATIVE",
+        instrumentCategory: category,
+        canonicalSymbol,
+        displayName: str(row.symDetails) ?? `${canonicalSymbol} ${expiry.date} FUT`,
+        underlyingCanonicalId,
+        tradingStatus: isActive(row) ? "ACTIVE" : "INACTIVE",
+        lifecycleStatus: "ACTIVE",
+        derivative: {
+          underlyingCanonicalId,
+          expiryDate: expiry.date,
+          ...(strike !== undefined && strike > 0 ? { strike } : {}),
+          lotSize,
+          tickSize,
+          ...(num(row.qtyFreeze) !== undefined ? { quantityFreeze: num(row.qtyFreeze)! } : {}),
+          contractSource: FYERS_SOURCE,
+          ...(contractObservedAt ? { contractObservedAt } : {})
+        },
+        sourceMeta: {
+          fyToken: str(row.fyToken) ?? null,
+          symTicker,
+          provider_segment: segment,
+          optType: "XX",
+          underFyTok: underFyTok ?? null,
+          expiryDateRaw: row.expiryDate ?? null,
+          minLotSizeRaw: row.minLotSize ?? null,
+          tickSizeRaw: row.tickSize ?? null
+        },
+        provenance: { source: FYERS_SOURCE, provider: "FYERS" }
+      };
+      addInstrument(inst, symTicker);
+      recordSourceDate(segment, row);
+      const exchangeSecurityId = str(row.exToken) !== undefined ? String(row.exToken) : undefined;
+      mappings.push({
+        provider: "FYERS",
+        nativeIdentifier: symTicker, // futures-chain `symbol` — never fyToken
+        canonicalId: inst.canonicalId,
+        exchange,
+        segment,
+        nativeSymbol: symTicker,
+        ...(exchangeSecurityId ? { nativeExchangeToken: exchangeSecurityId } : {}),
+        status: isActive(row) ? "ACTIVE" : "INACTIVE",
+        sourceMeta: {
+          fyToken: str(row.fyToken) ?? null,
+          exToken: exchangeSecurityId ?? null,
+          underFyTok: underFyTok ?? null,
+          symTicker,
+          optType: "XX",
+          tradeStatus: num(row.tradeStatus) ?? null,
+          expiryDateRaw: row.expiryDate ?? null
+        }
+      });
+      if (isActive(row)) activeNativeIdentifiers.add(symTicker);
+      futuresImported++;
+      futuresBySegment[segment] = (futuresBySegment[segment] ?? 0) + 1;
+      futuresByCategory[category] = (futuresByCategory[category] ?? 0) + 1;
+      const pair = `${segment}/${category}`;
+      futuresBySegmentCategory[pair] = (futuresBySegmentCategory[pair] ?? 0) + 1;
+      report.inScopeBySegment[segment] = (report.inScopeBySegment[segment] ?? 0) + 1;
+    }
+
+    // Honest gaps: declared FO segment/category pairs with no imported future.
+    const futuresGaps: string[] = [];
+    for (const segment of ["NSE_FO", "BSE_FO"]) {
+      for (const category of ["INDEX_FUTURE", "STOCK_FUTURE"]) {
+        if ((futuresBySegmentCategory[`${segment}/${category}`] ?? 0) === 0) {
+          futuresGaps.push(`${segment}/${category}`);
+        }
+      }
+    }
+
     // Source data date = oldest of the per-file newest in-scope lastUpdate dates.
     // A required file with no valid in-scope date leaves the snapshot date
     // unverified (undefined) — never substitute the local fetch time.
@@ -380,7 +556,7 @@ export class FyersImportAccumulator {
     const batch: CatalogSyncBatch = {
       source: FYERS_SOURCE,
       provider: "FYERS",
-      scope: { source: FYERS_SOURCE, provider: "FYERS", universe: "NSE_BSE_STOCK_INDEX_OPTIONS" },
+      scope: { source: FYERS_SOURCE, provider: "FYERS", universe: "NSE_BSE_STOCK_INDEX_FUTURES_AND_OPTIONS" },
       completeness: "COMPLETE",
       ...(options.sourceVersion ? { sourceVersion: options.sourceVersion } : {}),
       ...(observedAt ? { sourceObservedAt: observedAt } : {}),
@@ -388,7 +564,23 @@ export class FyersImportAccumulator {
       mappings,
       aliases: [],
       identifiers: [],
-      metadata: { coverage: FYERS_COVERAGE, counts: { options: report.inScopeOptions, underlyings: report.inScopeUnderlyings } }
+      metadata: {
+        coverage: FYERS_COVERAGE,
+        counts: {
+          options: report.inScopeOptions,
+          futures: futuresImported,
+          underlyings: report.inScopeUnderlyings
+        },
+        futuresCoverage: {
+          provider: "FYERS",
+          imported: futuresImported,
+          bySegment: futuresBySegment,
+          byCategory: futuresByCategory,
+          bySegmentCategory: futuresBySegmentCategory,
+          gaps: futuresGaps,
+          skippedByReason: { ...this.futuresSkippedByReason }
+        }
+      }
     };
     const reconciliation: ProviderReconciliationDescriptor = {
       provider: "FYERS",

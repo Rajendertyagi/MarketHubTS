@@ -26,6 +26,8 @@ function makeServices(overrides: Partial<McpServices> = {}) {
     listSnapshotsPage: async () => ({ ok: true, value: { snapshots: [], nextCursor: null } }),
     getSnapshot: async (id) => ({ ok: true, value: { id } as never }),
     captureSnapshot: async () => ({ ok: true, value: { snapshot: null, error: "no provider available" } }),
+    readOnDemandQuotes: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } }),
+    readFuturesChain: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } }),
     startActivity: async (req) => {
       calls.push({ kind: "start", toolName: req.toolName, transport: req.transport });
       return { ok: true, value: { id: "a1", operationId: req.operationId, startedAt: "2026-01-01T00:00:00.000Z" } };
@@ -467,7 +469,7 @@ describe("M6-C activity recording", () => {
     expect(ref).toEqual({ kind: "historical", canonicalId: "NIFTY", interval: "1D", fromMs: 100, toMs: 200 });
   });
 
-  test("all nine tools, seven resources and three prompts are recorded", async () => {
+  test("all ten tools, seven resources and three prompts are recorded", async () => {
     const { services, calls } = makeServices();
     const { client, handler } = await connect(services);
     try {
@@ -476,6 +478,8 @@ describe("M6-C activity recording", () => {
         const args = t.name === "historical_candles" ? { canonicalId: "A", interval: "1D", from: "2026-01-01", to: "2026-01-02", mode: "cached" }
           : t.name === "option_chain_snapshot" ? { mode: "list" }
           : t.name === "on_demand_retrieval" ? { kind: "historical", canonicalId: "A", interval: "1D", from: "2026-01-01", to: "2026-01-02" }
+          : t.name === "on_demand_quote_depth" ? { provider: "UPSTOX", component: "quote", instruments: [{ canonicalId: "A", nativeIdentifier: "NSE_EQ|A" }] }
+          : t.name === "futures_chain" ? { provider: "FYERS", underlying: "NSE:NIFTY50-INDEX" }
           : t.name === "catalog_search" ? { query: "NIFTY" }
           : t.name === "market_snapshot" ? {}
           : {};
@@ -501,7 +505,7 @@ describe("M6-C activity recording", () => {
         await client.getPrompt({ name: p.name, arguments: args });
       }
       const starts = calls.filter((c) => c.kind === "start");
-      expect(starts).toHaveLength(19);
+      expect(starts).toHaveLength(20);
     } finally { await client.close(); await handler.close(); }
   });
 });

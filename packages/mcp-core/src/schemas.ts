@@ -66,4 +66,20 @@ export const onDemandRetrievalInput = z.object({
   provider: provider.optional()
 });
 
+export const onDemandQuoteDepthInput = z.object({
+  provider,
+  component: z.enum(["quote", "depth"]),
+  instruments: z.array(z.object({
+    canonicalId: z.string().min(1),
+    nativeIdentifier: z.string().min(1)
+  })).min(1).max(1000)
+});
+
+export const futuresChainInput = z.object({
+  provider,
+  underlying: z.string().min(1),
+  underlyingIsCanonicalId: z.boolean().optional(),
+  expiryDate: z.string().min(1).optional()
+});
+
 export const unavailableToolInput = z.object({});

@@ -79,6 +79,8 @@ function makeHarness(options: HarnessOptions = {}) {
     listSnapshotsPage: async () => ({ ok: true, value: { snapshots: [], nextCursor: null } }),
     getSnapshot: async (id) => ({ ok: true, value: { id } as never }),
     captureSnapshot: async () => ({ ok: true, value: { snapshot: null, error: "no provider available" } }),
+    readOnDemandQuotes: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } }),
+    readFuturesChain: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } }),
     startActivity: async () => ({ ok: false, error: { category: "unavailable", message: "not configured" } }),
     completeActivity: async () => ({ ok: false, error: { category: "unavailable", message: "not configured" } }),
     ...options.servicesOverride

@@ -35,6 +35,24 @@ const EXPECTED_PROMPTS = ["explain_market_snapshot", "interpret_coverage_gaps", 
 const UNAVAILABLE_TOOL_TEXT = "unavailable in M6 — no shared service";
 const UNAVAILABLE_ALERTS_TEXT = "unavailable in M6 — alert events are an M7 dependency";
 
+const ON_DEMAND_RESULT = {
+  snapshots: [{
+    update: {
+      provider: "UPSTOX", canonicalId: "A", component: "quote", set: {}, complete: true,
+      provenance: { source: "provider-rest", provider: "UPSTOX", receivedAt: "2026-01-01T00:00:00.000Z", notes: "on-demand REST snapshot; not a streaming observation" },
+      availability: "AVAILABLE", receivedAtMs: 1000
+    },
+    providerExtensions: {}
+  }],
+  failures: []
+};
+
+const FUTURES_CHAIN_RESULT = {
+  provider: "FYERS", underlyingSymbol: "NSE:NIFTY50-INDEX", derivation: "NATIVE_ENDPOINT",
+  notes: "FYERS native futures-chain endpoint", underlying: null,
+  contracts: [], expired: [], unmapped: [], receivedAtMs: 1000
+};
+
 function makeServices(): McpServices {
   return {
     getHealth: async () => ({ ok: true, value: HEALTH }),
@@ -49,6 +67,8 @@ function makeServices(): McpServices {
     listSnapshotsPage: async () => ({ ok: true, value: { snapshots: [], nextCursor: null } }),
     getSnapshot: async (id) => ({ ok: true, value: { id } as never }),
     captureSnapshot: async () => ({ ok: true, value: { snapshot: null, error: "no provider available" } }),
+    readOnDemandQuotes: async () => ({ ok: true, value: ON_DEMAND_RESULT as never }),
+    readFuturesChain: async () => ({ ok: true, value: FUTURES_CHAIN_RESULT as never }),
     startActivity: async () => ({ ok: false, error: { category: "unavailable", message: "not configured" } }),
     completeActivity: async () => ({ ok: false, error: { category: "unavailable", message: "not configured" } })
   };
@@ -91,6 +111,8 @@ async function startStdio(): Promise<Transport> {
       if (path === "/health") return Response.json(HEALTH);
       if (path === "/api/catalog/search") return Response.json({ instruments: [], nextCursor: null });
       if (path === "/api/market/events") return Response.json({ events: [], nextCursor: null, resumeCursor: "r:0" });
+      if (path === "/api/on-demand/quotes") return Response.json(ON_DEMAND_RESULT);
+      if (path === "/api/futures-chain") return Response.json(FUTURES_CHAIN_RESULT);
       return Response.json({ error: "not_found", message: "not found" }, { status: 404 });
     }
   });
@@ -169,8 +191,9 @@ describe("M6-B4 HTTP/STDIO parity (real adapters, pinned 2026-07-28)", () => {
     // are equal, not merely a subset on STDIO.
     expect(s).toEqual(h);
 
-    // The honest-unavailable capabilities are discoverable on BOTH transports.
+    // Discoverable capabilities (including honest-unavailable ones) are present on BOTH transports.
     for (const inv of [h, s]) {
+      expect(inv.tools).toContain("on_demand_quote_depth");
       expect(inv.tools).toContain("futures_chain");
       expect(inv.tools).toContain("market_information");
       expect(inv.resources).toContain("markethub://events/alerts");
@@ -198,9 +221,27 @@ describe("M6-B4 HTTP/STDIO parity (real adapters, pinned 2026-07-28)", () => {
     expect(bodyStdio).toEqual(bodyHttp);
   });
 
+  test("on_demand_quote_depth and futures_chain are reachable over both transports with equivalent results", async () => {
+    const quoteArgs = { provider: "UPSTOX", component: "quote", instruments: [{ canonicalId: "A", nativeIdentifier: "NSE_EQ|A" }] };
+    const quoteHttp = await http.client.callTool({ name: "on_demand_quote_depth", arguments: quoteArgs });
+    const quoteStdio = await stdio.client.callTool({ name: "on_demand_quote_depth", arguments: quoteArgs });
+    expect(quoteHttp.isError).not.toBe(true);
+    expect(quoteStdio.isError).not.toBe(true);
+    expect(quoteStdio.structuredContent).toEqual(quoteHttp.structuredContent);
+    expect((quoteHttp.structuredContent as any).snapshots[0].update.provenance.source).toBe("provider-rest");
+
+    const chainArgs = { provider: "FYERS", underlying: "NSE:NIFTY50-INDEX" };
+    const chainHttp = await http.client.callTool({ name: "futures_chain", arguments: chainArgs });
+    const chainStdio = await stdio.client.callTool({ name: "futures_chain", arguments: chainArgs });
+    expect(chainHttp.isError).not.toBe(true);
+    expect(chainStdio.isError).not.toBe(true);
+    expect(chainStdio.structuredContent).toEqual(chainHttp.structuredContent);
+    expect((chainHttp.structuredContent as any).derivation).toBe("NATIVE_ENDPOINT");
+  });
+
   test("discoverable-but-unavailable capabilities return explicit unavailable on both transports", async () => {
     for (const t of [http, stdio]) {
-      for (const name of ["futures_chain", "market_information"]) {
+      for (const name of ["market_information"]) {
         const result = await t.client.callTool({ name, arguments: {} });
         expect(result.isError).toBe(true);
         expect(JSON.stringify(result.content)).toContain(UNAVAILABLE_TOOL_TEXT);

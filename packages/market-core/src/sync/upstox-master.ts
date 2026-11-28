@@ -14,10 +14,17 @@ import { parseIndiaExpiry } from "./timestamps";
 export const UPSTOX_MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz";
 export const UPSTOX_SOURCE = "UPSTOX_BOD_MASTER";
 
-/** Exact scope tuples actually imported: NSE/BSE FO options + the EQ/INDEX underlyings they need. */
+/**
+ * Exact scope tuples actually imported: NSE/BSE FO options AND futures, plus
+ * the EQ/INDEX underlyings referenced by either. Futures categories are part
+ * of the same declaration as the import itself (WP5I §7.9): reconciliation
+ * only examines ACTIVE mappings whose (exchange, segment, category) matches a
+ * tuple here, so the tuple change and the futures import must land together.
+ * This is a bounded product scope, not a full-exchange claim.
+ */
 export const UPSTOX_COVERAGE: ProviderCoverageTuple[] = [
-  { exchange: "NSE", segment: "NSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION"] },
-  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION"] },
+  { exchange: "NSE", segment: "NSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
+  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
   { exchange: "NSE", segment: "NSE_EQ", instrumentCategories: ["EQUITY"] },
   { exchange: "NSE", segment: "NSE_INDEX", instrumentCategories: ["INDEX"] },
   { exchange: "BSE", segment: "BSE_EQ", instrumentCategories: ["EQUITY"] },
@@ -28,6 +35,107 @@ const CASH_SEGMENTS: Record<string, InstrumentCategory> = {
   NSE_EQ: "EQUITY", BSE_EQ: "EQUITY", NSE_INDEX: "INDEX", BSE_INDEX: "INDEX"
 };
 const FO_SEGMENTS = new Set(["NSE_FO", "BSE_FO"]);
+
+/**
+ * Upstox BOD instrument_type -> canonical futures category (WP5I §7.9).
+ * Live JSON master (complete.json.gz, verified 2026-11-28) emits `FUT` with
+ * `underlying_type: INDEX|EQUITY`; `FUTIDX`/`FUTSTK` are the deprecated CSV
+ * forms kept as legacy aliases. Category for `FUT` is derived from
+ * `underlying_type` at detection time, never guessed.
+ */
+const UPSTOX_FUTURE_TYPES: Record<string, InstrumentCategory> = {
+  FUTIDX: "INDEX_FUTURE",
+  FUTSTK: "STOCK_FUTURE"
+};
+
+function upstoxFutureCategory(
+  instrumentType: string | undefined,
+  underlyingType: string | undefined
+): InstrumentCategory | undefined {
+  if (!instrumentType) return undefined;
+  const legacy = UPSTOX_FUTURE_TYPES[instrumentType];
+  if (legacy) return legacy;
+  if (instrumentType === "FUT") {
+    if (underlyingType === "INDEX") return "INDEX_FUTURE";
+    if (underlyingType === "EQUITY" || underlyingType === "EQ") return "STOCK_FUTURE";
+  }
+  return undefined;
+}
+
+/**
+ * SENSEX futures are monthly-only (3 serial monthly, last Thursday). A Thursday
+ * expiry that is not the month's last Thursday is a weekly contract and is out
+ * of scope. A non-Thursday expiry is allowed: it can be a holiday-adjusted
+ * monthly expiry, and the importer must never synthesise or rewrite a date.
+ * This is a scope check on a source value, never an expiry computation.
+ */
+function isWeeklyIndexFutureExpiry(date: string): boolean {
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  if (!Number.isFinite(parsed.getTime()) || parsed.getUTCDay() !== 4) return false;
+  const last = new Date(Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1, 0));
+  while (last.getUTCDay() !== 4) last.setUTCDate(last.getUTCDate() - 1);
+  return last.toISOString().slice(0, 10) !== date;
+}
+
+/**
+ * Approved NSE index F&O underlyings (product-scope decision, fixed) plus BSE
+ * SENSEX. This is a product boundary, not changing market data: the six NSE
+ * index underlyings are NIFTY 50, NIFTY BANK, FINNIFTY (NIFTY FINANCIAL
+ * SERVICES), MIDCPNIFTY (NIFTY MIDCAP SELECT), NIFTY NEXT 50, NIFTY INDIA FPI
+ * 150; BSE SENSEX is the only in-scope BSE index derivative underlying.
+ * BANKEX, SENSEX50 and other indices are explicitly out of scope.
+ *
+ * Matching is normalized (uppercase, whitespace/hyphens/underscores removed) so
+ * provider symbol variants (e.g. "NIFTY 50"/"NIFTY", "NIFTY BANK"/"BANKNIFTY")
+ * resolve consistently. "NIFTY" is included as the FYERS exSymbol form of
+ * NIFTY 50; it is scoped by the index-future + underlying-resolution context.
+ *
+ * Sources: PRODUCT_REQUIREMENTS.md §4.1/§4.2, MARKET_DATA_AND_CATALOG.md §1.1.2/§1.2.
+ */
+const APPROVED_INDEX_FUTURE_SYMBOLS = new Set([
+  "NIFTY",
+  "NIFTY50",
+  "BANKNIFTY",
+  "NIFTYBANK",
+  "FINNIFTY",
+  "NIFTYFINSERVICE",
+  "NIFTYFINANCIALSERVICES",
+  "MIDCPNIFTY",
+  "NIFTYMIDCAPSELECT",
+  "NIFTYMIDSELECT",
+  "NIFTYNEXT50",
+  "NIFTYNXT50",
+  "NIFTYINDIAFPI150",
+  "NIFTYFPI150",
+  "NIFTYFPI",
+  "SENSEX"
+]);
+
+function normalizeProductSymbol(symbol: string): string {
+  return symbol.toUpperCase().replace(/[\s_-]+/g, "");
+}
+
+/** True when a resolved index-future underlying is in the approved product scope. */
+export function isApprovedIndexFutureUnderlying(canonicalSymbol: string): boolean {
+  return APPROVED_INDEX_FUTURE_SYMBOLS.has(normalizeProductSymbol(canonicalSymbol));
+}
+
+/**
+ * Product-universe gate for futures rows (WP5I F1). Index futures are allowed
+ * only for the six approved NSE index underlyings + BSE SENSEX. Stock futures
+ * are allowed for NSE F&O stocks (dynamic membership, source-driven from the
+ * master) but BSE stock derivatives are explicitly out of scope
+ * (PRODUCT_REQUIREMENTS.md §4.2). This does not invent a static stock list.
+ */
+export function isFutureUnderlyingInProductUniverse(
+  category: InstrumentCategory,
+  exchange: Exchange,
+  underlyingCanonicalSymbol: string
+): boolean {
+  if (category === "INDEX_FUTURE") return isApprovedIndexFutureUnderlying(underlyingCanonicalSymbol);
+  if (category === "STOCK_FUTURE") return exchange === "NSE";
+  return false;
+}
 
 export interface UpstoxImportOptions {
   now: string;
@@ -61,6 +169,15 @@ interface OptionCandidate {
   underlyingKey: string | undefined;
 }
 
+interface FutureCandidate {
+  row: Row;
+  segment: string;
+  exchange: Exchange;
+  instrumentKey: string;
+  instrumentType: string;
+  category: InstrumentCategory;
+}
+
 function str(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const t = value.trim();
@@ -92,11 +209,13 @@ function exchangeOf(row: Row): Exchange | undefined {
  * `addRow` accepts one parsed source row at a time (so a streaming fetch can
  * feed it without ever materialising the full decompressed text or the full
  * parsed array). Only the rows that can actually contribute to the supported
- * catalogue are retained: in-scope EQ/INDEX candidates and in-scope FO CE/PE
- * candidates. Row-local validation counters are accumulated immediately; the
- * cross-row decisions (referenced-underlying filter and underlying resolution)
- * are finalised in `finish`, which replays the original three passes over the
- * retained candidates in encounter order. This preserves the exact
+ * catalogue are retained: in-scope EQ/INDEX candidates, in-scope FO CE/PE
+ * candidates and (WP5I) in-scope FO futures candidates (`FUT`, legacy
+ * `FUTIDX`/`FUTSTK`). Row-local
+ * validation counters are accumulated immediately; the cross-row decisions
+ * (referenced-underlying filter and underlying resolution) are finalised in
+ * `finish`, which replays the passes over the retained candidates in encounter
+ * order. This preserves the exact
  * first-write-wins / duplicate / report semantics of the array-based importer
  * while keeping the working set bounded by the in-scope population rather than
  * by the full source size.
@@ -106,6 +225,13 @@ export class UpstoxImportAccumulator {
   private readonly referencedUnderlyingKeys = new Set<string>();
   private readonly cashCandidates: CashCandidate[] = [];
   private readonly optionCandidates: OptionCandidate[] = [];
+  private readonly futureCandidates: FutureCandidate[] = [];
+  /** Honest, bounded coverage diagnostics for the futures slice (WP5I §7.9). */
+  private readonly futuresSkippedByReason: Record<string, number> = {};
+
+  private noteFutureSkip(reason: string): void {
+    this.futuresSkippedByReason[reason] = (this.futuresSkippedByReason[reason] ?? 0) + 1;
+  }
 
   addRow(raw: unknown): void {
     this.report.rowsSeen++;
@@ -119,13 +245,31 @@ export class UpstoxImportAccumulator {
     const segment = str(row.segment);
     const category = segment ? CASH_SEGMENTS[segment] : undefined;
     const isFo = !!segment && FO_SEGMENTS.has(segment);
-    const optionType = isFo ? (str(row.option_type) ?? str(row.instrument_type)) : undefined;
+    const rawOptionType = isFo ? str(row.option_type) : undefined;
+    const instrumentType = isFo ? str(row.instrument_type) : undefined;
+    const underlyingType = isFo ? str(row.underlying_type) : undefined;
+    const futureIntent = isFo && (instrumentType === "FUT" || instrumentType === "FUTIDX" || instrumentType === "FUTSTK");
+    const futureCategory = futureIntent ? upstoxFutureCategory(instrumentType, underlyingType) : undefined;
+    // A futures row must not also declare an option type: that is an ambiguous
+    // product classification and must fail closed rather than be guessed.
+    if (futureIntent && rawOptionType) {
+      this.report.invalidRows++;
+      this.noteFutureSkip("AMBIGUOUS_OPTION_TYPE");
+      return;
+    }
+    if (futureIntent && !futureCategory) {
+      this.report.invalidRows++;
+      this.noteFutureSkip("UNKNOWN_FUTURE_CATEGORY");
+      return;
+    }
+    const optionType = rawOptionType ?? instrumentType;
     const isFoOption = optionType === "CE" || optionType === "PE";
 
     // Pass 0 of the original importer: every supported FO option contributes
     // its underlying key to the referenced set, even if the row later fails
-    // exchange/key validation. Keep that behaviour exactly.
-    if (isFoOption) {
+    // exchange/key validation. WP5I extends this to accepted futures rows so a
+    // futures-only underlying is imported even when no option references it.
+    if (isFoOption || futureCategory) {
       const underlyingKey = str(row.underlying_key);
       if (underlyingKey) this.referencedUnderlyingKeys.add(underlyingKey);
     }
@@ -146,7 +290,18 @@ export class UpstoxImportAccumulator {
     if (isFo) {
       const exchange = exchangeOf(row);
       const instrumentKey = str(row.instrument_key);
-      if (!exchange || !instrumentKey) { this.report.invalidRows++; return; }
+      if (!exchange || !instrumentKey) {
+        this.report.invalidRows++;
+        if (futureCategory) this.noteFutureSkip("MISSING_EXCHANGE_OR_KEY");
+        return;
+      }
+      if (futureCategory) {
+        this.futureCandidates.push({
+          row, segment: segment!, exchange, instrumentKey,
+          instrumentType: instrumentType!, category: futureCategory
+        });
+        return;
+      }
       if (!isFoOption) { this.report.skippedOutOfScope++; return; }
       this.optionCandidates.push({
         row, segment: segment!, exchange, instrumentKey,
@@ -174,6 +329,10 @@ export class UpstoxImportAccumulator {
     const identityOwners = new Map<string, string>();
     const nativeOwners = new Map<string, string>();
     const observedAt = isoOrUndefined(options.sourceObservedAt);
+    const futuresBySegment: Record<string, number> = {};
+    const futuresByCategory: Record<string, number> = {};
+    const futuresBySegmentCategory: Record<string, number> = {};
+    let futuresImported = 0;
 
     const addInstrument = (inst: CanonicalInstrument, nativeIdentifier: string): void => {
       const priorIdentity = identityOwners.get(inst.identityKey);
@@ -192,7 +351,8 @@ export class UpstoxImportAccumulator {
     };
 
     // Pass 1: cash/index underlyings. Only underlyings referenced by a supported
-    // option row are imported; the rest of the EQ/INDEX universe is skipped.
+    // option OR futures row are imported; the rest of the EQ/INDEX universe is
+    // skipped (WP5I: a futures-only underlying is still imported).
     for (const c of this.cashCandidates) {
       if (!this.referencedUnderlyingKeys.has(c.instrumentKey)) {
         report.skippedOutOfScope++; // unrelated EQ/INDEX universe is read but not imported
@@ -329,10 +489,130 @@ export class UpstoxImportAccumulator {
       report.inScopeBySegment[segment] = (report.inScopeBySegment[segment] ?? 0) + 1;
     }
 
+    // Pass 3 (WP5I): futures contracts, resolved strictly through underlying_key.
+    // Every contract field is taken from the source row; no expiry, strike, lot
+    // or tick is computed or defaulted. Fail-closed issues are recorded in the
+    // shared report so `validateCompleteImportReport` blocks reconciliation.
+    for (const f of this.futureCandidates) {
+      const { row, segment, exchange, instrumentKey, instrumentType, category } = f;
+      const underlyingKey = str(row.underlying_key);
+      const underlyingCanonicalId = underlyingKey ? underlyingIdByInstrumentKey.get(underlyingKey) : undefined;
+      if (!underlyingCanonicalId) {
+        report.unresolvedUnderlyings.push(underlyingKey ?? instrumentKey);
+        this.noteFutureSkip("UNRESOLVED_UNDERLYING");
+        continue; // never guess an underlying from a display name
+      }
+      const underlying = underlyingByCanonicalId.get(underlyingCanonicalId);
+      const expectedUnderlyingCategory = category === "INDEX_FUTURE" ? "INDEX" : "EQUITY";
+      if (!underlying || underlying.instrumentCategory !== expectedUnderlyingCategory) {
+        report.invalidRows++;
+        this.noteFutureSkip("UNDERLYING_CATEGORY_MISMATCH");
+        continue;
+      }
+      if (!isFutureUnderlyingInProductUniverse(category, exchange, underlying.canonicalSymbol)) {
+        report.skippedOutOfScope++;
+        this.noteFutureSkip("FUTURE_UNDERLYING_OUT_OF_UNIVERSE");
+        continue;
+      }
+      const expiry = parseIndiaExpiry(row.expiry);
+      if (!expiry.ok) { report.invalidRows++; this.noteFutureSkip("INVALID_EXPIRY"); continue; }
+      if (underlying.canonicalSymbol === "SENSEX" && isWeeklyIndexFutureExpiry(expiry.date)) {
+        this.noteFutureSkip("SENSEX_WEEKLY_OUT_OF_SCOPE");
+        continue; // monthly-only SENSEX futures; no weekly contract is synthesised
+      }
+      const lotSize = num(row.lot_size);
+      const tickSize = num(row.tick_size);
+      if (lotSize === undefined || lotSize <= 0 || tickSize === undefined || tickSize <= 0) {
+        report.invalidRows++;
+        this.noteFutureSkip("INVALID_LOT_OR_TICK");
+        continue;
+      }
+      const strike = num(row.strike_price);
+      const canonicalSymbol = underlying.canonicalSymbol;
+      const identityKey = computeIdentityKey({
+        exchange,
+        segment: "FO",
+        instrumentCategory: category,
+        canonicalSymbol,
+        derivative: { underlyingCanonicalId, expiryDate: expiry.date }
+      });
+      const inst: CanonicalInstrument = {
+        canonicalId: canonicalIdFromIdentity(identityKey),
+        identityKey,
+        identityVersion: 1,
+        exchange,
+        segment: "FO",
+        marketType: "DERIVATIVE",
+        instrumentCategory: category,
+        canonicalSymbol,
+        displayName: `${canonicalSymbol} ${expiry.date} FUT`,
+        underlyingCanonicalId,
+        tradingStatus: "ACTIVE",
+        lifecycleStatus: "ACTIVE",
+        derivative: {
+          underlyingCanonicalId,
+          expiryDate: expiry.date,
+          ...(strike !== undefined && strike > 0 ? { strike } : {}),
+          lotSize,
+          tickSize,
+          ...(num(row.freeze_quantity) !== undefined ? { quantityFreeze: num(row.freeze_quantity)! } : {}),
+          contractSource: UPSTOX_SOURCE,
+          ...(observedAt ? { contractObservedAt: observedAt } : {})
+        },
+        sourceMeta: {
+          instrument_key: instrumentKey,
+          provider_segment: segment,
+          instrument_type: instrumentType,
+          underlying_key: underlyingKey ?? null,
+          expiry_raw: row.expiry ?? null,
+          lot_size_raw: row.lot_size ?? null,
+          tick_size_raw: row.tick_size ?? null
+        },
+        provenance: { source: UPSTOX_SOURCE, provider: "UPSTOX", ...(observedAt ? { sourceObservedAt: observedAt } : {}) }
+      };
+      addInstrument(inst, instrumentKey);
+      mappings.push({
+        provider: "UPSTOX",
+        nativeIdentifier: instrumentKey,
+        canonicalId: inst.canonicalId,
+        exchange,
+        segment,
+        nativeSymbol: str(row.trading_symbol) ?? canonicalSymbol,
+        ...(str(row.exchange_token) ? { nativeExchangeToken: str(row.exchange_token)! } : {}),
+        status: "ACTIVE",
+        sourceMeta: {
+          instrument_key: instrumentKey,
+          underlying_key: underlyingKey ?? null,
+          underlying_type: str(row.underlying_type) ?? null,
+          instrument_type: instrumentType,
+          expiry_raw: row.expiry ?? null,
+          exchange_token: str(row.exchange_token) ?? null
+        }
+      });
+      activeNativeIdentifiers.add(instrumentKey);
+      futuresImported++;
+      futuresBySegment[segment] = (futuresBySegment[segment] ?? 0) + 1;
+      futuresByCategory[category] = (futuresByCategory[category] ?? 0) + 1;
+      const pair = `${segment}/${category}`;
+      futuresBySegmentCategory[pair] = (futuresBySegmentCategory[pair] ?? 0) + 1;
+      report.inScopeBySegment[segment] = (report.inScopeBySegment[segment] ?? 0) + 1;
+    }
+
+    // Honest gaps: declared FO segment/category pairs with no imported future.
+    // This is a bounded scope report, never a full-exchange coverage claim.
+    const futuresGaps: string[] = [];
+    for (const segment of ["NSE_FO", "BSE_FO"]) {
+      for (const category of ["INDEX_FUTURE", "STOCK_FUTURE"]) {
+        if ((futuresBySegmentCategory[`${segment}/${category}`] ?? 0) === 0) {
+          futuresGaps.push(`${segment}/${category}`);
+        }
+      }
+    }
+
     const batch: CatalogSyncBatch = {
       source: UPSTOX_SOURCE,
       provider: "UPSTOX",
-      scope: { source: UPSTOX_SOURCE, provider: "UPSTOX", universe: "NSE_BSE_STOCK_INDEX_OPTIONS" },
+      scope: { source: UPSTOX_SOURCE, provider: "UPSTOX", universe: "NSE_BSE_STOCK_INDEX_FUTURES_AND_OPTIONS" },
       completeness: "COMPLETE",
       ...(options.sourceVersion ? { sourceVersion: options.sourceVersion } : {}),
       ...(observedAt ? { sourceObservedAt: observedAt } : {}),
@@ -340,7 +620,23 @@ export class UpstoxImportAccumulator {
       mappings,
       aliases: [],
       identifiers: [],
-      metadata: { coverage: UPSTOX_COVERAGE, counts: { options: report.inScopeOptions, underlyings: report.inScopeUnderlyings } }
+      metadata: {
+        coverage: UPSTOX_COVERAGE,
+        counts: {
+          options: report.inScopeOptions,
+          futures: futuresImported,
+          underlyings: report.inScopeUnderlyings
+        },
+        futuresCoverage: {
+          provider: "UPSTOX",
+          imported: futuresImported,
+          bySegment: futuresBySegment,
+          byCategory: futuresByCategory,
+          bySegmentCategory: futuresBySegmentCategory,
+          gaps: futuresGaps,
+          skippedByReason: { ...this.futuresSkippedByReason }
+        }
+      }
     };
     const reconciliation: ProviderReconciliationDescriptor = {
       provider: "UPSTOX",

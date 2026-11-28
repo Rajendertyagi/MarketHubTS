@@ -316,6 +316,7 @@ describe("WP1-B keyed importer lookups", () => {
       "NIFTY 50|NSE|FO|INDEX_OPTION|NIFTY 50|2026-12-29/25000/PE/75/0.05/5000",
       "NIFTY 50|NSE|INDEX|INDEX|-|-",
       "RELIANCE|NSE|CASH|EQUITY|-|-",
+      "RELIANCE|NSE|FO|STOCK_FUTURE|RELIANCE|2026-12-29/undefined/undefined/250/0.05/-",
       "RELIANCE|NSE|FO|STOCK_OPTION|RELIANCE|2026-12-29/3000/CE/250/0.05/10000",
       "SENSEX|BSE|FO|INDEX_OPTION|SENSEX|2026-12-29/80000/PE/15/0.05/3000",
       "SENSEX|BSE|INDEX|INDEX|-|-",
@@ -330,6 +331,7 @@ describe("WP1-B keyed importer lookups", () => {
       "NSE_EQ|INE002A01018|RELIANCE|ACTIVE",
       "NSE_FO|NIFTY-PE-1|NIFTY 50|ACTIVE",
       "NSE_FO|REL-CE-1|RELIANCE|ACTIVE",
+      "NSE_FO|REL-FUT-1|RELIANCE|ACTIVE",
       "NSE_INDEX|Nifty 50|NIFTY 50|ACTIVE"
     ]);
     expect(fp.report.rowsSeen).toBe(11);
@@ -346,6 +348,7 @@ describe("WP1-B keyed importer lookups", () => {
       "NIFTY|NSE|FO|INDEX_OPTION|NIFTY|2026-12-29/25000/PE/75/0.05/5000",
       "NIFTY|NSE|INDEX|INDEX|-|-",
       "RELIANCE|NSE|CASH|EQUITY|-|-",
+      "RELIANCE|NSE|FO|STOCK_FUTURE|RELIANCE|2026-12-29/undefined/undefined/250/0.05/10000",
       "RELIANCE|NSE|FO|STOCK_OPTION|RELIANCE|2026-12-29/3000/CE/250/0.05/10000",
       "RELIANCE|NSE|FO|STOCK_OPTION|RELIANCE|2026-12-29/3100/PE/250/0.05/10000",
       "SENSEX|BSE|FO|INDEX_OPTION|SENSEX|2026-12-29/80000/PE/15/0.05/3000",
@@ -362,7 +365,8 @@ describe("WP1-B keyed importer lookups", () => {
       "NSE:NIFTY50-INDEX|NIFTY|ACTIVE",
       "NSE:RELIANCE-EQ|RELIANCE|ACTIVE",
       "NSE:RELIANCE26DEC3000CE|RELIANCE|ACTIVE",
-      "NSE:RELIANCE26DEC3100PE|RELIANCE|INACTIVE"
+      "NSE:RELIANCE26DEC3100PE|RELIANCE|INACTIVE",
+      "NSE:RELIANCE26DECFUT|RELIANCE|ACTIVE"
     ]);
     expect(fp.report.rowsSeen).toBe(11);
     expect(fp.report.inScopeOptions).toBe(5);
@@ -393,14 +397,20 @@ describe("WP1-B keyed importer lookups", () => {
     expect(underlyings[0]!.canonicalId).toBe(underlyings[1]!.canonicalId);
     expect(result.report.duplicateIdentities).toContain(underlyings[0]!.identityKey);
 
-    const options = result.batch.instruments.filter((i) => i.derivative && i.underlyingCanonicalId === underlyings[0]!.canonicalId);
-    expect(options.length).toBe(2);
+    const options = result.batch.instruments.filter((i) =>
+      i.derivative && i.underlyingCanonicalId === underlyings[0]!.canonicalId && i.derivative.optionType !== undefined
+    );
+    expect(options.length).toBe(2); // WP5I: the FUTSTK row also references this underlying but is not an option
     for (const o of options) expect(o.canonicalSymbol).toBe("RELIANCE"); // first row's symbol, not RELIANCEDUP
-    for (const o of result.batch.instruments.filter((i) => i.derivative)) {
+    for (const o of result.batch.instruments.filter((i) => i.derivative && i.derivative.optionType !== undefined)) {
       expect(result.batch.instruments.some((u) => !u.derivative && u.canonicalId === o.underlyingCanonicalId)).toBe(true);
       expect(o.derivative!.strike).toBeGreaterThan(0);
       expect(o.derivative!.expiryDate).toBeTruthy();
     }
+    // WP5I: the imported future has no strike and must not be treated as an option.
+    const future = result.batch.instruments.find((i) => i.instrumentCategory === "STOCK_FUTURE")!;
+    expect(future.derivative!.strike).toBeUndefined();
+    expect(future.derivative!.expiryDate).toBe("2026-12-29");
     expect(result.report.unresolvedUnderlyings).toEqual([]);
   });
 

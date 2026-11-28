@@ -599,7 +599,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
       const settled = harness.events.filter((e) => e.type === "txn-settled");
       expect(settled.length).toBe(1);
       expect((settled[0] as { outcome: string }).outcome).toBe("COMMITTED");
-      expect(rowCount(harness.parent.sqlite, "canonical_instruments")).toBe(8);
+      expect(rowCount(harness.parent.sqlite, "canonical_instruments")).toBe(9); // WP5I: includes the imported FUTSTK
     } finally {
       await harness.close();
     }
@@ -683,7 +683,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
 
       const after = fingerprint(harness.parent.sqlite);
       const afterCount = rowCount(harness.parent.sqlite, "canonical_instruments");
-      expect(afterCount).toBe(8);
+      expect(afterCount).toBe(9); // WP5I: includes the imported FUTSTK
       expect(after).not.toBe(before);
       expect(after).not.toBe(during);
       // No intermediate fingerprint was ever observed by the parent connection.
@@ -863,7 +863,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
       expect(runs.length).toBe(1);
       expect(runs[0]!.runId).toBe(runId); // exact parent-generated ID
       const instrumentsBefore = rowCount(harness.parent.sqlite, "canonical_instruments");
-      expect(instrumentsBefore).toBe(8);
+      expect(instrumentsBefore).toBe(9); // WP5I: includes the imported FUTSTK
       expect(harness.events.some((e) => e.type === "txn-settled" && (e as { outcome: string }).outcome === "COMMITTED")).toBe(true);
 
       // Simulated parent restart: token still names R; recovery finds the exact row.
@@ -935,7 +935,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
         runId: "new-run", provider: "UPSTOX", nowIso: NOW, intentKey: "g0e", generation: 2
       });
       expect(newResult.terminal!.type === "result" && newResult.terminal!.status).toBe("COMPLETED");
-      expect(rowCount(parent.sqlite, "canonical_instruments")).toBe(8);
+      expect(rowCount(parent.sqlite, "canonical_instruments")).toBe(9); // WP5I: includes the imported FUTSTK
       const runs = await new SqliteCatalogRepository(parent.db, parent.sqlite).listSyncRuns({ status: "COMPLETED" });
       expect(runs.length).toBe(1); // no duplicate reconciliation
       expect(runs[0]!.runId).toBe("new-run");

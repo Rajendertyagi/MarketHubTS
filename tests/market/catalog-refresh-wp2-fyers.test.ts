@@ -36,23 +36,28 @@ const OPTS = { now: NOW, sourceVersion: "wp2-fixture-v1" };
  * Independent PRE-WP2 golden values, captured from commit `905ac1e` via
  * `git archive` and executed outside the working tree (see
  * `D:\Coding\OpenCode\user\tmp\opencode\wp2-golden\golden-fingerprints.ts`).
- * These are NOT derived from the current accumulator. The hash is a
- * key-order-independent SHA-256 over instruments, mappings, active native
- * identifiers and the import report.
+ * These are NOT derived from the current accumulator. WP5I intentionally adds
+ * FO `XX` futures rows to the same fixture, so the option/cash-only fields
+ * below are still asserted against the independent golden, while the totals
+ * and hash that necessarily include futures use POST_WP5I_FYERS.
  */
 const GOLDEN_FYERS = {
-  instruments: 9,
-  mappings: 9,
   batchIdentifiers: 0,
-  activeNativeIdentifiers: 8,
   invalidRows: 0,
   unresolvedUnderlyings: 0,
   duplicateIdentities: 0,
   mappingConflicts: 0,
-  skippedOutOfScope: 2,
   inScopeOptions: 5,
-  inScopeUnderlyings: 4,
-  hash: "089e56e56ed605b5ff298e8b4aff6e5821d4739fd83abad2e06f4eefa4444af4"
+  inScopeUnderlyings: 4
+};
+
+/** Recomputed from the WP5I importer; includes the in-scope NSE XX future. */
+const POST_WP5I_FYERS = {
+  instruments: 10,
+  mappings: 10,
+  activeNativeIdentifiers: 9,
+  skippedOutOfScope: 1,
+  hash: "efd43ecfbc9dcbeaf33771811791163969de7fd2492d322efa73c762e3515674"
 };
 
 function clone<T>(value: T): T {
@@ -255,7 +260,7 @@ describe("WP2-B FYERS bounded ingestion", () => {
     expect(batch.instruments.length).toBe(pairs * 4);
     expect(batch.mappings.length).toBe(pairs * 4);
     expect(reconciliations[0].activeNativeIdentifiers.size).toBe(pairs * 4);
-    expect(batch.metadata.counts).toEqual({ options: pairs * 2, underlyings: pairs * 2 });
+    expect(batch.metadata.counts).toEqual({ options: pairs * 2, futures: 0, underlyings: pairs * 2 });
 
     // Deterministic §7.4.4 evidence: the transient parser high-water mark is
     // bounded by one row plus one stream chunk, never by the full source.
@@ -624,19 +629,21 @@ describe("WP2-B FYERS bounded ingestion", () => {
     expect(applied).toEqual(["UPSTOX"]);
   });
 
-  test("current output matches the independent PRE-WP2 golden fingerprints", () => {
+  test("option/cash output still matches the independent PRE-WP2 golden; totals include WP5I futures", () => {
     const result = buildFyersImport(fyersFiles as any, OPTS);
-    expect(result.batch.instruments.length).toBe(GOLDEN_FYERS.instruments);
-    expect(result.batch.mappings.length).toBe(GOLDEN_FYERS.mappings);
+    // Unchanged option/cash behavior, still checked against the independent golden.
     expect(result.batch.identifiers.length).toBe(GOLDEN_FYERS.batchIdentifiers);
-    expect(result.reconciliation.activeNativeIdentifiers.size).toBe(GOLDEN_FYERS.activeNativeIdentifiers);
     expect(result.report.invalidRows).toBe(GOLDEN_FYERS.invalidRows);
     expect(result.report.unresolvedUnderlyings.length).toBe(GOLDEN_FYERS.unresolvedUnderlyings);
     expect(result.report.duplicateIdentities.length).toBe(GOLDEN_FYERS.duplicateIdentities);
     expect(result.report.mappingConflicts.length).toBe(GOLDEN_FYERS.mappingConflicts);
-    expect(result.report.skippedOutOfScope).toBe(GOLDEN_FYERS.skippedOutOfScope);
     expect(result.report.inScopeOptions).toBe(GOLDEN_FYERS.inScopeOptions);
     expect(result.report.inScopeUnderlyings).toBe(GOLDEN_FYERS.inScopeUnderlyings);
-    expect(normalizedHash(result)).toBe(GOLDEN_FYERS.hash);
+    // WP5I: the FO XX future is now in scope, so totals and the fingerprint change.
+    expect(result.batch.instruments.length).toBe(POST_WP5I_FYERS.instruments);
+    expect(result.batch.mappings.length).toBe(POST_WP5I_FYERS.mappings);
+    expect(result.reconciliation.activeNativeIdentifiers.size).toBe(POST_WP5I_FYERS.activeNativeIdentifiers);
+    expect(result.report.skippedOutOfScope).toBe(POST_WP5I_FYERS.skippedOutOfScope);
+    expect(normalizedHash(result)).toBe(POST_WP5I_FYERS.hash);
   });
 });

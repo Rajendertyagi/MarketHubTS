@@ -7,7 +7,7 @@ import {
 } from "@markethub/database";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMcpServer } from "@markethub/mcp-core";
-import { MarketDataService, ProviderRegistry, HistoricalCandleService, OptionChainSnapshotService, CatalogSyncService, CatalogMasterRefresh } from "@markethub/market-core";
+import { MarketDataService, ProviderRegistry, CatalogSyncService, CatalogMasterRefresh } from "@markethub/market-core";
 import { LiveEventHub } from "@markethub/realtime";
 import { UpstoxAdapter } from "@markethub/broker-upstox";
 import { FyersAdapter } from "@markethub/broker-fyers";
@@ -16,13 +16,17 @@ import { createHttpMcpServices } from "./mcp-services";
 import { createMcpNotificationBridge, type McpNotificationBridge } from "./mcp-notification-bridge";
 import { wrapMcpHandlerFetch, MCP_SSE_MAX_BUFFERED_BYTES, MCP_SSE_MAX_BUFFERED_FRAMES } from "./mcp-sse-bound";
 import { createLogger } from "./lib/logger";
-import { LockedProviderDriver, StreamSupervisor } from "./stream-supervisor";
+import { StreamSupervisor } from "./stream-supervisor";
+import { createUpstoxDriver, createFyersDriver } from "./provider-driver-factory";
 import { SubscriptionCoordinator } from "./subscription-coordinator";
 import {
   CatalogRefreshChildManager, type ManagerEvent, type ManagerOwnershipHooks
 } from "./catalog-refresh-child-manager";
 import { CatalogWriteOwnership, type OwnerPhase, type RecoveryDecision } from "./catalog-write-ownership";
 import { CatalogWriteCoordinator } from "./catalog-write-coordinator";
+import {
+  createM5Services, createM5ReadServices, createRestProviderRegistration
+} from "./m5-composition";
 
 type RunningServer = ReturnType<typeof Bun.serve>;
 
@@ -389,11 +393,15 @@ async function main() {
     coordinated: true,
     reconnect: { maxAttempts: policy.reconnectMaxAttempts, baseDelayMs: policy.reconnectBaseDelayMs }
   };
+  // G3: both runtimes obtain their driver from the explicit-mode factory.
+  // Production passes "locked" for both providers, so no SDK, socket,
+  // credential read or live connection is constructed at startup. The single
+  // coordinator and the shutdown/G0 drain ordering are unchanged.
   const upstoxRuntime = new StreamSupervisor({
-    ...runtimeOptions, provider: "UPSTOX", createDriver: () => new LockedProviderDriver("UPSTOX")
+    ...runtimeOptions, provider: "UPSTOX", createDriver: () => createUpstoxDriver({ mode: "locked" })
   });
   const fyersRuntime = new StreamSupervisor({
-    ...runtimeOptions, provider: "FYERS", createDriver: () => new LockedProviderDriver("FYERS")
+    ...runtimeOptions, provider: "FYERS", createDriver: () => createFyersDriver({ mode: "locked" })
   });
   coordinator = new SubscriptionCoordinator({
     service, subscriptions, catalog,
@@ -406,17 +414,24 @@ async function main() {
   await fyersRuntime.start();
   await coordinator.start();
 
-  // M6-B2: construct the M5 services once and share the same instances with
-  // REST routes and the MCP adapter. No second app/DB/provider/service.
+  // M6-B2 / WP5E: construct the M5 services once and share the same instances
+  // with REST routes and the MCP adapter. No second app/DB/provider/service.
+  // The REST provider registration and the dedicated read paths come from the
+  // explicit-mode seam: production is LOCKED, so no wrapper, credential read or
+  // provider-capable read service is constructed and no live call can occur.
   const appSettings = new AppSettings(db.db, writeCoordinator ?? undefined);
   const candleRepo = new CandleRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const activityRepo = new McpActivityRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
-  const historicalService = new HistoricalCandleService({
-    candles: candleRepo, settings: appSettings, providers: [], writeGuard: writeCoordinator ?? undefined
-  });
-  const snapshotService = new OptionChainSnapshotService({
-    snapshots: snapshotRepo, settings: appSettings, providers: [], writeGuard: writeCoordinator ?? undefined
+  const restProviders = createRestProviderRegistration({ mode: "locked" });
+  const m5ReadServices = createM5ReadServices({ mode: "locked" });
+  const { historicalService, snapshotService } = createM5Services({
+    candles: candleRepo,
+    snapshots: snapshotRepo,
+    settings: appSettings,
+    historicalProviders: restProviders.historical,
+    optionChainProviders: restProviders.optionChain,
+    writeGuard: writeCoordinator ?? undefined
   });
 
   // M6-A: one handler for the process lifetime; its factory builds a fresh
@@ -430,7 +445,9 @@ async function main() {
       (error) => logger.warn("mcp_activity_write_failed", {
         message: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)
       }),
-      writeCoordinator ?? undefined
+      writeCoordinator ?? undefined,
+      m5ReadServices.onDemand,
+      m5ReadServices.futuresChain
     )),
     {
       maxSubscriptions: MCP_MAX_SUBSCRIPTIONS,
@@ -475,7 +492,9 @@ async function main() {
     providerRegistry: registry, credentials, settings, providerConfig, upstox, fyers,
     service, hub, coordinator, mcpHandler, catalogRepo: catalog, catalogRefresh,
     appSettings, candleRepo, snapshotRepo, historicalService, snapshotService, activityRepo,
-    writeGuard: writeCoordinator ?? undefined
+    writeGuard: writeCoordinator ?? undefined,
+    onDemandQuoteService: m5ReadServices.onDemand,
+    futuresChainService: m5ReadServices.futuresChain
   });
 
   try {

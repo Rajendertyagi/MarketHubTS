@@ -345,11 +345,12 @@ describe("Stage C — component mapping", () => {
     expect(quote.set.volume).toBeUndefined();
     expect(quote.set.bidPrice).toBeUndefined();
     expect(depthUpdates(h.updates).length).toBe(0);
-    // Observation-level timestamp metadata remains verbatim, untrusted and UNKNOWN.
+    // Observation-level timestamp metadata is evidenced epoch seconds, kept
+    // verbatim and untrusted (no canonical ms promotion until a live sample).
     expect(h.observations.length).toBe(1);
     expect(h.observations[0]!.rawProviderTimestamp).toBe(1700000000);
-    expect(h.observations[0]!.providerTimestampUnit).toBe("UNKNOWN"); // untrusted downstream
-    expect(h.observations[0]!.providerTimestampMeaning).toContain("unverified");
+    expect(h.observations[0]!.providerTimestampUnit).toBe("SECONDS"); // untrusted downstream
+    expect(h.observations[0]!.providerTimestampMeaning).toContain("evidenced epoch seconds");
   });
 
   test("dp maps to five-level depth with levelCount 5 and complete snapshot", async () => {
@@ -440,17 +441,17 @@ describe("Stage C — component mapping", () => {
     expect(caps.find((c) => c.component === "derivatives")?.status).toBe("UNSUPPORTED");
   });
 
-  test("unverified timestamp is stored verbatim with UNKNOWN unit and untrusted", async () => {
+  test("evidenced epoch-seconds timestamp is stored verbatim with SECONDS unit and untrusted", async () => {
     const h = await connected();
     h.streamer.emit("message", sf({ last_traded_time: 1700000000 }));
     const quote = quoteUpdates(h.updates)[0]!;
     expect(quote.set.lastTradedTime).toBeDefined(); // sf still maps last_traded_time
     const ts = quote.set.lastTradedTime?.sourceTimestamp;
     expect(ts?.raw).toBe(1700000000);
-    expect(ts?.unit).toBe("UNKNOWN");
+    expect(ts?.unit).toBe("SECONDS");
     expect(ts?.trusted).toBe(false);
     expect(ts?.normalizedMs).toBeNull();
-    expect(h.observations[0]!.providerTimestampUnit).toBe("UNKNOWN");
+    expect(h.observations[0]!.providerTimestampUnit).toBe("SECONDS");
   });
 
   test("unsafe integers are rejected rather than silently truncated", async () => {
