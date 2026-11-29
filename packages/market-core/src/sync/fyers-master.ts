@@ -140,6 +140,19 @@ function isWeeklyIndexFutureExpiry(date: string): boolean {
 export class FyersImportAccumulator {
   private readonly report = emptyImportReport("FYERS");
   private readonly referencedUnderlyings = new Set<string>();
+  /**
+   * BSE_FO `XX` futures may reference a BSE EQUITY underlying that is out of
+   * product scope (BSE stock futures are excluded by PRODUCT_REQUIREMENTS.md
+   * §4.2). Unlike NSE futures, the FYERS FO row does not carry the underlying
+   * category, so we cannot decide at addRow time whether the future is in scope.
+   * Defer these references: a BSE EQUITY CM row referenced ONLY by this set (and
+   * not by any option/NSE-future in `referencedUnderlyings`) is not imported;
+   * a BSE INDEX CM row (e.g. SENSEX) is imported. Source-driven category only —
+   * no symbol guessing.
+   */
+  private readonly bseFutureCandidateUnderlyings = new Set<string>();
+  /** BSE CM underlyings intentionally not imported because they were EQUITY and referenced only by BSE futures. */
+  private readonly bseFutureOnlyEquityUnderlyings = new Set<string>();
   private readonly optionCandidates: Array<{ segment: FyersMasterSegment; row: Row }> = [];
   private readonly futureCandidates: Array<{ segment: FyersMasterSegment; row: Row }> = [];
   private readonly cashCandidates: Array<{ segment: FyersMasterSegment; row: Row }> = [];
@@ -195,7 +208,16 @@ export class FyersImportAccumulator {
         // master sample at preflight. CM files also use `XX`, but they are handled by
         // the cash branch below.
         const underFyTok = str(row.underFyTok);
-        if (underFyTok) this.referencedUnderlyings.add(underFyTok);
+        if (underFyTok) {
+          // BSE stock futures are out of product scope (PRODUCT_REQUIREMENTS.md
+          // §4.2). The FO row does not carry the underlying category, so defer
+          // BSE_FO future references: pass 1 imports the CM underlying only when
+          // it is a BSE INDEX (e.g. SENSEX), not a BSE EQUITY referenced only by
+          // BSE futures. NSE futures keep the existing eager reference so a
+          // futures-only NSE underlying is still imported.
+          if (segment === "BSE_FO") this.bseFutureCandidateUnderlyings.add(underFyTok);
+          else this.referencedUnderlyings.add(underFyTok);
+        }
         this.futureCandidates.push({ segment, row });
         this.noteRetained();
       } else {
@@ -208,10 +230,26 @@ export class FyersImportAccumulator {
     // files precede the CM files in FYERS_MASTER_URLS order), so unreferenced
     // CM rows are discarded exactly as the original pass 1 did. This keeps the
     // retained working set bounded by the referenced-underlying population.
+    // BSE_FO future references are deferred (see bseFutureCandidateUnderlyings):
+    // keep a BSE INDEX underlying (e.g. SENSEX) referenced by a BSE future, but
+    // do not keep a BSE EQUITY underlying referenced only by BSE futures — BSE
+    // stock futures are out of product scope.
     const fyToken = str(row.fyToken);
-    if (!fyToken || !this.referencedUnderlyings.has(fyToken)) {
+    const referencedByOptionOrNseFuture = !!fyToken && this.referencedUnderlyings.has(fyToken);
+    const referencedByBseFutureOnly = !!fyToken && !referencedByOptionOrNseFuture && this.bseFutureCandidateUnderlyings.has(fyToken);
+    if (!fyToken || (!referencedByOptionOrNseFuture && !referencedByBseFutureOnly)) {
       this.report.skippedOutOfScope++; // unrelated CM universe is read but not imported
       return;
+    }
+    if (referencedByBseFutureOnly) {
+      const exchange = exchangeOf(row);
+      const symTicker = str(row.symTicker);
+      const isIndex = !!symTicker && (symTicker.includes("-INDEX") || (str(row.exSymbol)?.includes("INDEX") ?? false));
+      if (exchange !== "BSE" || !isIndex) {
+        if (exchange === "BSE" && !isIndex) this.bseFutureOnlyEquityUnderlyings.add(fyToken);
+        this.report.skippedOutOfScope++; // BSE stock-future-only underlying is out of scope
+        return;
+      }
     }
     this.cashCandidates.push({ segment, row });
     this.noteRetained();
@@ -412,6 +450,14 @@ export class FyersImportAccumulator {
       const underFyTok = str(row.underFyTok);
       const underlyingCanonicalId = underFyTok ? underlyingIdByFyToken.get(underFyTok) : undefined;
       if (!underlyingCanonicalId) {
+        // A BSE EQUITY underlying referenced only by BSE futures was intentionally
+        // not imported (BSE stock futures are out of product scope). Classify the
+        // future as out-of-universe, not unresolved, matching Upstox pass 3.
+        if (underFyTok && this.bseFutureOnlyEquityUnderlyings.has(underFyTok)) {
+          report.skippedOutOfScope++;
+          this.noteFutureSkip("FUTURE_UNDERLYING_OUT_OF_UNIVERSE");
+          continue;
+        }
         report.unresolvedUnderlyings.push(underFyTok ?? symTicker);
         this.noteFutureSkip("UNRESOLVED_UNDERLYING");
         continue; // never guess from underSym

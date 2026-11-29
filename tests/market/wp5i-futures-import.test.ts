@@ -820,4 +820,89 @@ describe("WP5I futures catalogue import", () => {
     expect(batch.instruments.some((i) => i.canonicalSymbol === "TCS" && i.instrumentCategory === "EQUITY")).toBe(false);
     expect((batch.metadata?.futuresCoverage as any).skippedByReason.FUTURE_UNDERLYING_OUT_OF_UNIVERSE).toBe(1);
   });
+
+  test("excluded BSE stock-future row does not force-import its underlying when no in-scope row references it (FYERS)", () => {
+    // Regression for WP5I FYERS underlying-import residual: pass 0 must not add a
+    // referenced-underlying fyToken for a BSE_FO XX row whose underlying is a BSE
+    // EQUITY (out-of-universe BSE stock future). The underlying must not be
+    // imported when referenced only by that excluded future. A BSE SENSEX INDEX
+    // future must still import its SENSEX underlying.
+    const files: Record<string, unknown> = {
+      NSE_FO: {
+        "NSE:RELIANCE31DEC3000CE": {
+          fyToken: "1011270223158568", exToken: 158568, exSymbol: "RELIANCE",
+          symTicker: "NSE:RELIANCE31DEC3000CE", exchangeName: "NSE", optType: "CE",
+          underSym: "RELIANCE", underFyTok: "101000000015982", expiryDate: "1798692000",
+          strikePrice: 3000, minLotSize: 250, tickSize: 0.05, qtyFreeze: "10000",
+          tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 3000 CE"
+        }
+      },
+      BSE_FO: {
+        "BSE:SENSEX31DEC80000PE": {
+          fyToken: "1011270223158601", exToken: 158601, exSymbol: "SENSEX",
+          symTicker: "BSE:SENSEX31DEC80000PE", exchangeName: "BSE", optType: "PE",
+          underSym: "SENSEX", underFyTok: "101000000020002", expiryDate: "1798692000",
+          strikePrice: 80000, minLotSize: 15, tickSize: 0.05, qtyFreeze: "3000",
+          tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 80000 PE"
+        },
+        // In-scope BSE INDEX future: SENSEX underlying must be imported.
+        "BSE:SENSEX31DECFUT": {
+          fyToken: "101126122958874", exToken: 58874, exSymbol: "SENSEX",
+          symTicker: "BSE:SENSEX31DECFUT", exchangeName: "BSE", optType: "XX",
+          underSym: "SENSEX", underFyTok: "101000000020002", expiryDate: "1798692000",
+          strikePrice: -1, minLotSize: 20, tickSize: 0.05, qtyFreeze: "3000",
+          tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 FUT"
+        },
+        // Out-of-scope BSE stock future. Its underlying (TCS BSE_EQ) is referenced
+        // ONLY by this row - no in-scope option/future references it.
+        "BSE:TCS31DECFUT": {
+          fyToken: "101126122958899", exToken: 58899, exSymbol: "TCS",
+          symTicker: "BSE:TCS31DECFUT", exchangeName: "BSE", optType: "XX",
+          underSym: "TCS", underFyTok: "101000000020001", expiryDate: "1798692000",
+          strikePrice: -1, minLotSize: 100, tickSize: 0.05, qtyFreeze: "5000",
+          tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 FUT"
+        }
+      },
+      NSE_CM: {
+        "NSE:RELIANCE-EQ": {
+          fyToken: "101000000015982", exToken: 15982, exSymbol: "RELIANCE", exSeries: "EQ",
+          symTicker: "NSE:RELIANCE-EQ", exchangeName: "NSE", optType: "XX", isin: "INE002A01018",
+          tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Reliance Industries Ltd"
+        }
+      },
+      BSE_CM: {
+        "BSE:TCS-EQ": {
+          fyToken: "101000000020001", exToken: 20001, exSymbol: "TCS", exSeries: "EQ",
+          symTicker: "BSE:TCS-EQ", exchangeName: "BSE", optType: "XX", isin: "INE467B01029",
+          tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Tata Consultancy Services Ltd"
+        },
+        "BSE:SENSEX-INDEX": {
+          fyToken: "101000000020002", exToken: 20002, exSymbol: "SENSEX", exSeries: "XX",
+          symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", isin: "",
+          tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX"
+        }
+      }
+    };
+
+    const { batch, reconciliation, report } = buildFyersImport(files as any, FYERS_OPTS);
+    expect(validateCompleteImportReport(report, "FYERS").ok).toBe(true);
+
+    // The excluded BSE stock future is not imported.
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE:TCS31DECFUT")).toBe(false);
+    expect(reconciliation.activeNativeIdentifiers.has("BSE:TCS31DECFUT")).toBe(false);
+    expect(batch.instruments.some((i) => i.canonicalSymbol === "TCS" && i.instrumentCategory === "STOCK_FUTURE")).toBe(false);
+
+    // Its BSE EQUITY underlying is not imported solely because the excluded future referenced it.
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE:TCS-EQ")).toBe(false);
+    expect(batch.instruments.some((i) => i.canonicalSymbol === "TCS" && i.instrumentCategory === "EQUITY")).toBe(false);
+
+    // The in-scope BSE SENSEX INDEX future and its underlying are imported.
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE:SENSEX31DECFUT")).toBe(true);
+    expect(reconciliation.activeNativeIdentifiers.has("BSE:SENSEX31DECFUT")).toBe(true);
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE:SENSEX-INDEX")).toBe(true);
+    expect(batch.instruments.some((i) => i.canonicalSymbol === "SENSEX" && i.instrumentCategory === "INDEX")).toBe(true);
+    expect(batch.instruments.some((i) => i.canonicalSymbol === "SENSEX" && i.instrumentCategory === "INDEX_FUTURE")).toBe(true);
+
+    expect((batch.metadata?.futuresCoverage as any).skippedByReason.FUTURE_UNDERLYING_OUT_OF_UNIVERSE).toBe(1);
+  });
 });
