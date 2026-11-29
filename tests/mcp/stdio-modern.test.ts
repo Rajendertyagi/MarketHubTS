@@ -120,6 +120,46 @@ describe("mcp stdio modern (M6-A)", () => {
     }
   });
 
+  test("stdio follows MARKETHUB_PORT when MARKETHUB_API_URL is unset (shared config source)", async () => {
+    const api = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req) =>
+        new URL(req.url).pathname === "/health"
+          ? Response.json(HEALTH)
+          : new Response("not found", { status: 404 })
+    });
+
+    let client: Client | null = null;
+    try {
+      const env: Record<string, string> = { ...process.env } as Record<string, string>;
+      delete env.MARKETHUB_API_URL;
+      env.MARKETHUB_PORT = String(api.port);
+
+      const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: ["apps/mcp-server/src/index.ts"],
+        cwd: process.cwd(),
+        env
+      });
+      client = new Client(
+        { name: "markethub-stdio-port-test", version: "1.0.0" },
+        { versionNegotiation: { mode: { pin: "2026-07-28" } } }
+      );
+      await client.connect(transport);
+
+      const result = await client.callTool({ name: "markethub_health", arguments: {} });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toEqual(HEALTH);
+
+      await client.close();
+      client = null;
+    } finally {
+      if (client) await client.close();
+      await api.stop(true);
+    }
+  });
+
   /**
    * M6-E combined-gap 1: STDIO reconnect control plane. The official SDK does
    * NOT automatically reopen `subscriptions/listen` after a reconnect — the

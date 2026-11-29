@@ -59,6 +59,7 @@ describe("config", () => {
         MARKETHUB_API_URL: "http://user:pass@example.local:3001"
       }
     });
+    expect(cfg.apiUrl).toBe("http://user:pass@example.local:3001");
     const logged = redactConfigForLog(cfg);
     expect(logged.dbPath).toBeUndefined();
     expect(logged.dbPathConfigured).toBe(true);
