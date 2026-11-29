@@ -41,15 +41,16 @@ Not an automated trading platform, not an AI trading recommendation/prediction/s
 ```powershell
 bun install
 
-# Development (API + Web, Windows-compatible)
+# Development (single port 7070, Windows-compatible)
+# Builds the WebUI, then serves API + built WebUI on one listener (no Vite dev server, no HMR).
+# Frontend edits require `bun run build:web` or restarting `bun run dev`; API edits hot-reload via --watch.
 bun run dev
-# API:  http://127.0.0.1:3001 (default)
-# Web:  http://127.0.0.1:5173 (default, proxies /health, /ready, /api)
+# App: http://127.0.0.1:7070 (default; override with MARKETHUB_PORT)
 
-# Individual processes (optional)
+# Individual processes (optional / troubleshooting)
 bun run dev:api
-bun run dev:web
-bun run dev:mcp   # MCP stdio server (MARKETHUB_API_URL=http://localhost:3001)
+bun run dev:web   # Vite dev server escape hatch (not part of normal workflow; no API proxy)
+bun run dev:mcp   # MCP stdio server (MARKETHUB_API_URL=http://localhost:7070)
 
 # Production (single local instance serving built WebUI + API)
 bun run build

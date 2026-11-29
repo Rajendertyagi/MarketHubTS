@@ -649,12 +649,12 @@ describe("M6-E real HTTP integration (actual listener + pinned client)", () => {
       const preflight = await fetch(url, {
         method: "OPTIONS",
         headers: {
-          Origin: "http://localhost:5173", "Access-Control-Request-Method": "POST",
+          Origin: "http://localhost:7070", "Access-Control-Request-Method": "POST",
           "Access-Control-Request-Headers": "content-type, mcp-protocol-version, mcp-method, mcp-name"
         }
       });
       expect(preflight.status).toBe(204);
-      expect(preflight.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
+      expect(preflight.headers.get("access-control-allow-origin")).toBe("http://localhost:7070");
     } finally {
       await h.handler.close();
       h.bridge.stop();

@@ -133,9 +133,11 @@ export interface ExpiredFuturesNotice {
 
 /**
  * Honest handling of an imported futures row that cannot be quoted because it
- * has no active UPSTOX mapping of its own. The canonical id is surfaced for
- * diagnosis only — it is NOT a provider-native identifier and is never emitted
- * as one (no canonical id may masquerade as `nativeIdentifier`).
+ * has no active UPSTOX mapping of its own, or because its active UPSTOX mapping
+ * declares an exchange that does not match the canonical instrument exchange.
+ * The canonical id is surfaced for diagnosis only — it is NOT a provider-native
+ * identifier and is never emitted as one (no canonical id may masquerade as
+ * `nativeIdentifier`).
  */
 export interface UnmappedFuturesNotice {
   provider: ProviderId;
@@ -271,14 +273,17 @@ function expiredNotice(
 function unmappedNotice(
   provider: ProviderId,
   canonicalId: string,
-  expiryDate: string | null
+  expiryDate: string | null,
+  note?: string
 ): UnmappedFuturesNotice {
   return {
     provider,
     canonicalId,
     expiryDate,
     reason: "UPSTOX_FUTURE_UNMAPPED",
-    note: "This imported futures row has no active UPSTOX mapping and cannot be quoted; it is excluded from the current chain."
+    note:
+      note ??
+      "This imported futures row has no active UPSTOX mapping and cannot be quoted; it is excluded from the current chain."
   };
 }
 
@@ -584,10 +589,15 @@ export class FuturesChainService {
     // quotable/expired sets and surfaced in `unmapped` with an honest reason.
     // A canonical id is never used as a stand-in native identifier.
     const nativeByCanonical = new Map<string, string>();
+    const exchangeMismatchCanonicals = new Set<string>();
     for (const instrument of futures) {
       const mappings = await catalog.listMappingsByCanonicalId(instrument.canonicalId);
       const mapping = mappings.find((m) => m.provider === "UPSTOX" && m.status === "ACTIVE");
       if (!mapping) continue;
+      if (hasMappingExchangeMismatch(mapping.exchange, instrument.exchange)) {
+        exchangeMismatchCanonicals.add(instrument.canonicalId);
+        continue;
+      }
       const native =
         typeof mapping.sourceMeta?.instrument_key === "string"
           ? mapping.sourceMeta.instrument_key
@@ -608,9 +618,19 @@ export class FuturesChainService {
       if (request.expiryDate !== undefined && expiryDate !== request.expiryDate) continue;
       const native = nativeByCanonical.get(instrument.canonicalId);
       if (native === undefined) {
-        // No active UPSTOX mapping of its own: cannot be quoted. Surface an
-        // honest notice instead of emitting a canonical id as nativeIdentifier.
-        unmapped.push(unmappedNotice("UPSTOX", instrument.canonicalId, expiryDate));
+        // No active UPSTOX mapping of its own, or an exchange-mismatched mapping:
+        // cannot be quoted. Surface an honest notice instead of emitting a
+        // canonical id as nativeIdentifier.
+        unmapped.push(
+          unmappedNotice(
+            "UPSTOX",
+            instrument.canonicalId,
+            expiryDate,
+            exchangeMismatchCanonicals.has(instrument.canonicalId)
+              ? "This imported futures row has an active UPSTOX mapping whose exchange does not match the instrument exchange and cannot be quoted; it is excluded from the current chain."
+              : undefined
+          )
+        );
         continue;
       }
       if (expiryDate !== null && expiryDate < today) {

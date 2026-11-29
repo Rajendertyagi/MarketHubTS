@@ -86,7 +86,7 @@ describe("mcp transport (in-process)", () => {
     const loopback = new Request("http://localhost/mcp", { headers: { Host: "localhost" } });
     expect(hostHeaderValidationResponse(loopback, allowlists.allowedHostnames)).toBeUndefined();
     const loopbackOrigin = new Request("http://localhost/mcp", {
-      headers: { Host: "localhost", Origin: "http://localhost:5173" }
+      headers: { Host: "localhost", Origin: "http://localhost:7070" }
     });
     expect(originValidationResponse(loopbackOrigin, allowlists.allowedOrigins)).toBeUndefined();
   });

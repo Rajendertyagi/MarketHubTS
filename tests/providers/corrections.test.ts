@@ -25,7 +25,7 @@ function setup(now = new Date("2026-11-16T10:00:00.000Z")) {
   handles.push(handle);
   const credentials = new SqliteCredentialStore(handle);
   const settings = new SqliteProviderSettings(handle);
-  const config = loadConfig({ env: { MARKETHUB_DB_PATH: dbPath } });
+  const config = loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } });
   const providerConfig = providerConfigFromAppConfig(config);
   const registry = new ProviderRegistry({ now: () => now });
   const upstox = new UpstoxAdapter({ credentials, settings, config: providerConfig, now: () => now, fetchImpl: async () => validUpstox() });
@@ -51,7 +51,7 @@ describe("M3 independent-review corrections", () => {
     const h2 = openDatabase({ dbPath, migrate: true });
     handles.push(h2);
     const s2 = new SqliteProviderSettings(h2);
-    const c2 = loadConfig({ env: { MARKETHUB_DB_PATH: dbPath } });
+    const c2 = loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } });
     const pc2 = providerConfigFromAppConfig(c2);
     const f2 = new FyersAdapter({ credentials: new SqliteCredentialStore(h2), settings: s2, config: pc2 });
     await f2.initialize();
@@ -73,7 +73,7 @@ describe("M3 independent-review corrections", () => {
     const h2 = openDatabase({ dbPath, migrate: true });
     handles.push(h2);
     const s2 = new SqliteProviderSettings(h2);
-    const pc2 = providerConfigFromAppConfig(loadConfig({ env: { MARKETHUB_DB_PATH: dbPath } }));
+    const pc2 = providerConfigFromAppConfig(loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } }));
     const f2 = new FyersAdapter({
       credentials: new SqliteCredentialStore(h2), settings: s2, config: pc2,
       now: () => new Date("2026-11-16T01:01:00.000Z")
@@ -231,7 +231,7 @@ describe("final M3 corrections", () => {
 
     const h2 = openDatabase({ dbPath, migrate: true });
     handles.push(h2);
-    const c2 = loadConfig({ env: { MARKETHUB_DB_PATH: dbPath } });
+    const c2 = loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } });
     const pc2 = providerConfigFromAppConfig(c2);
     const u2 = new UpstoxAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2, fetchImpl: async () => { throw new Error("offline"); } });
     const f2 = new FyersAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2, now: () => new Date("2026-11-16T10:00:00.000Z"), fetchImpl: async () => { throw new Error("offline"); } });
@@ -291,7 +291,7 @@ describe("final startup-state corrections", () => {
 
     const h2 = openDatabase({ dbPath, migrate: true });
     handles.push(h2);
-    const pc2 = providerConfigFromAppConfig(loadConfig({ env: { MARKETHUB_DB_PATH: dbPath } }));
+    const pc2 = providerConfigFromAppConfig(loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } }));
     const f2 = new FyersAdapter({
       credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2,
       fetchImpl: async () => { throw new Error("offline"); }
@@ -313,7 +313,7 @@ describe("final startup-state corrections", () => {
 
     const h2 = openDatabase({ dbPath, migrate: true });
     handles.push(h2);
-    const pc2 = providerConfigFromAppConfig(loadConfig({ env: { MARKETHUB_DB_PATH: dbPath } }));
+    const pc2 = providerConfigFromAppConfig(loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } }));
     const u2 = new UpstoxAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2, fetchImpl: async () => validUpstox() });
     const f2 = new FyersAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2, now: () => new Date("2026-11-16T10:00:00.000Z"), fetchImpl: async () => validFyersProfile() });
     await Promise.all([u2.initialize(), f2.initialize()]);

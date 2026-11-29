@@ -520,6 +520,44 @@ describe("WP5G futures-chain service", () => {
     expect(credentials.reads).toHaveLength(0);
   });
 
+  test("Upstox: ACTIVE mapping with exchange mismatch is surfaced as unmapped with mismatch reason before any credential read or network call", async () => {
+    const mismatchCanon = "v1|NSE|FO|INDEX_FUTURE|CODE:NIFTY50|2026-12-31|MISMATCH";
+    const mismatchNative = "NSE_FO|MISMATCH-FUT";
+    const catalog = new FakeCatalog(
+      [
+        indexUnderlying(),
+        future(mismatchCanon, "INDEX_FUTURE", INDEX_CANON, "2026-12-31", mismatchNative)
+      ],
+      [
+        mapping("UPSTOX", INDEX_NATIVE, INDEX_CANON),
+        {
+          ...mapping("UPSTOX", mismatchNative, mismatchCanon, {
+            instrument_key: mismatchNative,
+            instrument_type: "FUT"
+          }),
+          exchange: "BSE"
+        }
+      ]
+    );
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const result = await upstoxService(fetch.handler, credentials, catalog).read(upstoxRequest());
+
+    expect(result.contracts).toHaveLength(0);
+    expect(result.contracts.some((contract) => contract.canonicalId === mismatchCanon)).toBe(false);
+    expect(result.unmapped).toHaveLength(1);
+    expect(result.unmapped[0]).toMatchObject({
+      provider: "UPSTOX",
+      canonicalId: mismatchCanon,
+      expiryDate: "2026-12-31",
+      reason: "UPSTOX_FUTURE_UNMAPPED"
+    });
+    expect(result.unmapped[0].note).toMatch(/exchange does not match/i);
+    expect(Object.keys(result.unmapped[0])).not.toContain("nativeIdentifier");
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
   test("Upstox: resolves a canonical-id request and reports NOT AVAILABLE without futures rows", async () => {
     const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
     const byCanonical = await upstoxService(fetch.handler).read(

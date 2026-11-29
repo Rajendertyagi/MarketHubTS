@@ -38,8 +38,6 @@ const configSchema = z.object({
   lan: z.boolean(),
   dbPath: z.string().min(1),
   logLevel: z.enum(logLevels),
-  webHost: z.string().min(1),
-  webPort: z.number().int().min(1).max(65535),
   apiUrl: z.string().url(),
   version: z.string().min(1),
   fyersAppId: z.string().optional(),
@@ -58,8 +56,6 @@ export interface PublicConfig {
   port: number;
   lan: boolean;
   logLevel: LogLevel;
-  webHost: string;
-  webPort: number;
   apiUrl: string;
   version: string;
   dbPathConfigured: boolean;
@@ -136,10 +132,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
   const hostExplicit = source.MARKETHUB_HOST;
   const host = hostExplicit && hostExplicit !== "" ? hostExplicit : lan ? "0.0.0.0" : "127.0.0.1";
 
-  const port = parsePort(source.MARKETHUB_PORT ?? source.PORT, 3001, "MARKETHUB_PORT/PORT");
-  const webPort = parsePort(source.MARKETHUB_WEB_PORT, 5173, "MARKETHUB_WEB_PORT");
-  const webHostExplicit = source.MARKETHUB_WEB_HOST;
-  const webHost = webHostExplicit && webHostExplicit !== "" ? webHostExplicit : lan ? "0.0.0.0" : "127.0.0.1";
+  const port = parsePort(source.MARKETHUB_PORT ?? source.PORT, 7070, "MARKETHUB_PORT/PORT");
 
   const dbPath = source.MARKETHUB_DB_PATH && source.MARKETHUB_DB_PATH !== "" ? source.MARKETHUB_DB_PATH : "./data/markethub.sqlite";
   const logLevel = parseEnum(source.MARKETHUB_LOG_LEVEL, logLevels, "info", "MARKETHUB_LOG_LEVEL");
@@ -166,7 +159,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     reconnectBaseDelayMs: parsePositiveInt(source.MARKETHUB_LIVE_RECONNECT_BASE_DELAY_MS, 1000, "MARKETHUB_LIVE_RECONNECT_BASE_DELAY_MS")
   };
 
-  const candidate = { env, host, port, lan, dbPath, logLevel, webHost, webPort, apiUrl, version, fyersAppId, fyersRedirectUri, upstoxTokenExpiresAt, livePolicy };
+  const candidate = { env, host, port, lan, dbPath, logLevel, apiUrl, version, fyersAppId, fyersRedirectUri, upstoxTokenExpiresAt, livePolicy };
   const parsed = configSchema.safeParse(candidate);
   if (!parsed.success) {
     const issues: ConfigIssue[] = parsed.error.issues.map((i) => ({
@@ -209,8 +202,6 @@ export function toPublicConfig(config: AppConfig): PublicConfig {
     port: config.port,
     lan: config.lan,
     logLevel: config.logLevel,
-    webHost: config.webHost,
-    webPort: config.webPort,
     apiUrl: sanitizeApiUrlForLog(config.apiUrl),
     version: config.version,
     dbPathConfigured: config.dbPath.length > 0,

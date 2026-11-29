@@ -15,6 +15,7 @@
     "build": "bun run build:packages && bun run build:apps",
     "build:packages": "bun run --filter './packages/*' build",
     "build:apps": "bun run --filter './apps/*' build",
+    "build:web": "bun --cwd apps/web build",
     "start": "bun scripts/start.ts",
     "start:api": "bun --cwd apps/api start",
     "typecheck": "bun run --filter '*' typecheck",

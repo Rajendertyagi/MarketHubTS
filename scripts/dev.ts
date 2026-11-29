@@ -29,8 +29,8 @@ function prefix(name: string, stream: ReadableStream<Uint8Array> | null, write: 
   })();
 }
 
-function spawn(name: string, cmd: string[], cwd: string) {
-  const p = Bun.spawn(cmd, { cwd, env: { ...process.env }, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+function spawn(name: string, cmd: string[], cwd: string, env: Record<string, string | undefined> = process.env) {
+  const p = Bun.spawn(cmd, { cwd, env: { ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
   procs.push(p);
   prefix(name, p.stdout, (s) => process.stdout.write(s));
   prefix(name, p.stderr, (s) => process.stderr.write(s));
@@ -59,8 +59,24 @@ async function shutdown(exitCode = 0) {
 process.on("SIGINT", () => void shutdown(0));
 process.on("SIGTERM", () => void shutdown(0));
 
-console.log("[dev] Starting MarketHubTS development (API + Web)...");
-spawn("api", ["bun", "--watch", "apps/api/src/index.ts"], root);
-spawn("web", ["bun", "run", "dev"], resolve(root, "apps/web"));
+console.log("[dev] Building WebUI...");
+const build = Bun.spawn(["bun", "run", "build:web"], {
+  cwd: root,
+  env: { ...process.env },
+  stdout: "inherit",
+  stderr: "inherit",
+  stdin: "ignore"
+});
+const buildCode = await build.exited;
+if (buildCode !== 0) {
+  console.error(`[dev] WebUI build failed with code ${buildCode}`);
+  process.exit(buildCode ?? 1);
+}
+
+console.log("[dev] Starting MarketHubTS development (single-port API)...");
+spawn("api", ["bun", "--watch", "apps/api/src/index.ts"], root, {
+  ...process.env,
+  MARKETHUB_ENV: process.env.MARKETHUB_ENV ?? "development"
+});
 
 await new Promise(() => {});

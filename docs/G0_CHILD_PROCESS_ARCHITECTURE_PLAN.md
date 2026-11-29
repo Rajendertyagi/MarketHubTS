@@ -55,8 +55,8 @@ Why this is the best-supported option:
 | Process | Entry point | Owns | DB connection |
 |---|---|---|---|
 | API | `apps/api/src/index.ts` (`bun run start` → `scripts/start.ts:14` → `bun src/index.ts`) | `Bun.serve` listener, all repositories/services, `CatalogMasterRefresh` lifecycle, migrations, shutdown | One `DatabaseHandle` from `openDatabase({dbPath})` (`index.ts:112`), WAL, `busy_timeout=5000` |
-| MCP STDIO | `apps/mcp-server/src/index.ts` | MCP stdio server; **no direct DB access** — all writes go through the API over HTTP (`MARKETHUB_API_URL`) | None |
-| Web | Vite dev server / built static files served by API in production | UI only | None |
+| MCP STDIO | `apps/mcp-server/src/index.ts` | MCP stdio server; **no direct DB access** — all writes go through the API over HTTP (`MARKETHUB_API_URL`, default `http://localhost:7070`) | None |
+| Web | Built static files served by the API on the single application port (7070 by default; no Vite dev server in the normal workflow) | UI only | None |
 
 There is currently **no refresh child process**. Everything runs in the API process.
 

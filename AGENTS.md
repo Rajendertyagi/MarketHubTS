@@ -85,13 +85,15 @@ Full protocol: [`docs/PROJECT_MANAGER_PROTOCOL.md`](docs/PROJECT_MANAGER_PROTOCO
 ```bash
 bun install
 
-# Development (Windows-compatible, API + Web)
+# Development (Windows-compatible, single port 7070)
+# Builds the WebUI, then serves API + built WebUI on one listener (no Vite dev server, no HMR).
+# Frontend edits require `bun run build:web` or restarting `bun run dev`; API edits hot-reload via --watch.
 bun run dev
 
 # Individual processes (troubleshooting)
-bun run dev:api   # API (default http://127.0.0.1:3001)
-bun run dev:web   # Web UI dev server (default http://127.0.0.1:5173, proxies /health,/ready,/api)
-bun run dev:mcp   # MCP stdio server (MARKETHUB_API_URL=http://localhost:3001)
+bun run dev:api   # API only (default http://127.0.0.1:7070; override with MARKETHUB_PORT)
+bun run dev:web   # Vite dev server escape hatch (not part of normal workflow; no API proxy)
+bun run dev:mcp   # MCP stdio server (MARKETHUB_API_URL=http://localhost:7070)
 
 # Production
 bun run build

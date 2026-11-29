@@ -94,13 +94,13 @@ describe("mcp real HTTP smoke (M6-A exit gate)", () => {
       const preflight = await fetch(url, {
         method: "OPTIONS",
         headers: {
-          Origin: "http://localhost:5173",
+          Origin: "http://localhost:7070",
           "Access-Control-Request-Method": "POST",
           "Access-Control-Request-Headers": "content-type, mcp-protocol-version, mcp-method, mcp-name"
         }
       });
       expect(preflight.status).toBe(204);
-      expect(preflight.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
+      expect(preflight.headers.get("access-control-allow-origin")).toBe("http://localhost:7070");
       const allowedMethods = preflight.headers.get("access-control-allow-methods") ?? "";
       expect(allowedMethods).toContain("POST");
       const allowedHeaders = (preflight.headers.get("access-control-allow-headers") ?? "").toLowerCase();

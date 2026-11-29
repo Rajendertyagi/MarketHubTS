@@ -8,11 +8,11 @@ describe("config", () => {
     const cfg = loadConfig({ env: {} });
     expect(cfg.env).toBe("development");
     expect(cfg.host).toBe("127.0.0.1");
-    expect(cfg.port).toBe(3001);
+    expect(cfg.port).toBe(7070);
     expect(cfg.lan).toBe(false);
     expect(cfg.dbPath).toBe("./data/markethub.sqlite");
     expect(cfg.logLevel).toBe("info");
-    expect(cfg.webPort).toBe(5173);
+    expect(cfg.apiUrl).toBe("http://localhost:7070");
   });
 
   test("supports PORT compatibility and MARKETHUB_PORT precedence", () => {
@@ -24,7 +24,6 @@ describe("config", () => {
     const cfg = loadConfig({ env: { MARKETHUB_LAN: "true" } });
     expect(cfg.lan).toBe(true);
     expect(cfg.host).toBe("0.0.0.0");
-    expect(cfg.webHost).toBe("0.0.0.0");
   });
 
   test("explicit host overrides LAN default", () => {

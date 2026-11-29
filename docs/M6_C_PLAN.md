@@ -229,7 +229,7 @@ Prompts become service-aware only for activity recording; their existing static 
 
 **HTTP:** `apps/api/src/mcp-services.ts` implements start/complete by calling the injected `McpActivityRepository` directly. Create the repository once in the API composition root (`apps/api/src/index.ts`) and inject that same instance into both `createHttpMcpServices` and `createApp`/REST routes.
 
-**STDIO:** `apps/mcp-server/src/services.ts` remains a thin API client. It POSTs start/complete to the local API and validates the exact canonical response envelopes. It never opens SQLite or imports the database package. The current default API URL is loopback (`http://localhost:3001`); the write endpoints are local-owner-only. A remote/non-loopback configuration may cause recording to be rejected, but that must remain a diagnostic-only failure and must not block the MCP operation.
+**STDIO:** `apps/mcp-server/src/services.ts` remains a thin API client. It POSTs start/complete to the local API and validates the exact canonical response envelopes. It never opens SQLite or imports the database package. The current default API URL is loopback (`http://localhost:7070`); the write endpoints are local-owner-only. A remote/non-loopback configuration may cause recording to be rejected, but that must remain a diagnostic-only failure and must not block the MCP operation.
 
 ## 6. Hono API endpoints
 

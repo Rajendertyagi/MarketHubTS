@@ -119,11 +119,9 @@ import { registerOnDemandRoutes } from "./on-demand-routes";
 import { createM5Services } from "./m5-composition";
 import type { OnDemandQuoteService } from "./on-demand-quote-service";
 import type { FuturesChainService } from "./futures-chain-service";
-export function isAllowedCorsOrigin(origin: string, config: Pick<AppConfig, "lan" | "port" | "webPort">): boolean {
+export function isAllowedCorsOrigin(origin: string, config: Pick<AppConfig, "lan" | "port">): boolean {
   if (!origin) return false;
   const allowed = new Set<string>([
-    `http://localhost:${config.webPort}`,
-    `http://127.0.0.1:${config.webPort}`,
     `http://localhost:${config.port}`,
     `http://127.0.0.1:${config.port}`
   ]);
@@ -311,7 +309,7 @@ export function createApp(deps: AppDependencies) {
 
   const distDir = deps.webDistDir ?? resolve(fileURLToPath(new URL("../../web/dist", import.meta.url)));
   const indexPath = resolve(distDir, "index.html");
-  const serveWeb = deps.config.env === "production" && existsSync(indexPath);
+  const serveWeb = existsSync(indexPath);
 
   if (serveWeb) {
     app.get("/", async (c) => c.html(await Bun.file(indexPath).text()));

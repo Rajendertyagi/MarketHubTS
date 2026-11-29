@@ -458,7 +458,7 @@ describe("G0-C HTTP 503 mapping", () => {
       const h = harness();
       h.setState("OWNED");
       const app = createApp({
-        config: { version: "test", env: "test", dbPath: handle.path, host: "127.0.0.1", port: 3001, webPort: 5173, lan: false, logLevel: "error" } as any,
+        config: { version: "test", env: "test", dbPath: handle.path, host: "127.0.0.1", port: 3001, lan: false, logLevel: "error" } as any,
         db: handle, logger: { info() {}, warn() {}, error() {} } as any, startedAt: Date.now(),
         writeGuard: h.coordinator
       });

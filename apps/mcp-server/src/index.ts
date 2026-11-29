@@ -2,7 +2,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createMcpServer } from "@markethub/mcp-core";
 import { createStdioServices } from "./services";
 
-const apiBase = process.env.MARKETHUB_API_URL ?? "http://localhost:3001";
+const apiBase = process.env.MARKETHUB_API_URL ?? "http://localhost:7070";
 const stdioServices = createStdioServices(apiBase);
 
 const handle = serveStdio((ctx) => createMcpServer(ctx, stdioServices));

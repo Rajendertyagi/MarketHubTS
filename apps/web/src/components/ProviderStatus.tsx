@@ -177,7 +177,7 @@ function ProviderControls({ onChanged }: { onChanged: () => void }) {
       <div className="space-y-2">
         <h4 className="text-sm font-semibold text-slate-200">FYERS (non-trading app)</h4>
         <input aria-label="FYERS App ID" className={input} placeholder="App ID" value={appId} onChange={(e) => setAppId(e.target.value)} />
-        <input aria-label="FYERS redirect URI" className={input} placeholder="http://127.0.0.1:3001/api/provider/fyers/callback" value={redirectUri} onChange={(e) => setRedirectUri(e.target.value)} />
+        <input aria-label="FYERS redirect URI" className={input} placeholder="http://127.0.0.1:7070/api/provider/fyers/callback" value={redirectUri} onChange={(e) => setRedirectUri(e.target.value)} />
         <input aria-label="FYERS App Secret" type="password" className={input} placeholder="App Secret" value={appSecret} onChange={(e) => setAppSecret(e.target.value)} />
         <div className="flex flex-wrap gap-2">
           <button type="button" disabled={busy} className={button} onClick={() => void post("/api/provider/fyers/config", { appId, redirectUri })}>Save config</button>
