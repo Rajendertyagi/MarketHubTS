@@ -1,6 +1,7 @@
 # Provider Integration
 
 > **Status:** Confirmed requirements and adapter design. M1–M3, M4 Stages A/B and **M4 Stages D and E are published on `develop` and accepted** (Stage D final commit `f51e7db`; Stage E commits `ea0cae0`, `00e6830`, `a8f4eef` plus final closeout fixes). **M4 Stage C (FYERS Data Socket adapter) is implemented on `develop`** — adapter-only; the production driver remains locked. Authentication, app types and published rate limits for both providers are verified from official sources (see [REFERENCES.md](REFERENCES.md)). No live provider connection or real-account authentication has been performed; all provider tests use mocks/fake drivers. Items still unknown are marked **(verify)**.
+> **Status distinction:** offline implementation is complete (12 M4 Stage G + M5 Phase 4B data-completion work packages; 1578 pass / 0 fail local, not CI). Production remains locked (locked drivers, empty provider registrations, null read services). Real-provider verification has **NOT** been done (Stage G / M5 Phase 4B gated).
 > **Last updated:** 2026-11-18
 > **Related:** [MARKET_DATA_AND_CATALOG.md](MARKET_DATA_AND_CATALOG.md), [DATA_LIFECYCLE_AND_STORAGE.md](DATA_LIFECYCLE_AND_STORAGE.md), [ARCHITECTURE.md](ARCHITECTURE.md), [REFERENCES.md](REFERENCES.md), [OPEN_QUESTIONS_AND_TECHNICAL_RISKS.md](OPEN_QUESTIONS_AND_TECHNICAL_RISKS.md)
 

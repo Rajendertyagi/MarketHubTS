@@ -3,6 +3,7 @@
 > **Status:** Dependency-based roadmap from verified scaffold to product milestones. No arbitrary dates/estimates.
 > **Last updated:** 2026-11-29 (offline data-completion work packages implemented; single-port 7070/shared config; MCP 10 tools/20 descriptors; full suite 1578/0 local, not CI)
 > **Related:** [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md), [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md), [TESTING_AND_ACCEPTANCE.md](TESTING_AND_ACCEPTANCE.md), [OPEN_QUESTIONS_AND_TECHNICAL_RISKS.md](OPEN_QUESTIONS_AND_TECHNICAL_RISKS.md), [PROJECT_STATUS.md](PROJECT_STATUS.md)
+> **Status distinction:** offline implementation is complete (12 M4 Stage G + M5 Phase 4B data-completion work packages; 1578 pass / 0 fail local, not CI). Production remains locked (locked drivers, empty provider registrations, null read services). Real-provider verification has **NOT** been done (Stage G / M5 Phase 4B gated).
 >
 > **Plan pointer (2026-11-25):** [`M4_STAGE_G_M5_PHASE_4B_DATA_COMPLETION_PLAN.md`](M4_STAGE_G_M5_PHASE_4B_DATA_COMPLETION_PLAN.md) proposes the corrected execution order **Stage G → Phase 4B → coverage audit → M7 (paused, out of scope)**. It is plan-only: no gate is unlocked, no live call is authorized, and M6 remains accepted/closed.
 >
