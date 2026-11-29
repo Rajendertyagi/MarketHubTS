@@ -65,14 +65,26 @@ function mapping(
 
 class FakeCatalog {
   readonly reads: Array<{ provider: string; nativeIdentifier: string }> = [];
-  constructor(private readonly mappings: ProviderInstrumentMapping[] = []) {}
+  constructor(
+    private readonly mappings: ProviderInstrumentMapping[] = [],
+    private readonly options: { permissive?: boolean } = {}
+  ) {}
   async getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
     this.reads.push({ provider, nativeIdentifier });
-    return this.mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
+    const found = this.mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
+    if (found) return found;
+    if (this.options.permissive) {
+      return mapping(provider as ProviderId, nativeIdentifier, `canon|${nativeIdentifier}`, "ACTIVE");
+    }
+    return null;
   }
   asRepository(): CatalogRepository {
     return this as unknown as CatalogRepository;
   }
+}
+
+function permissiveCatalog(): FakeCatalog {
+  return new FakeCatalog([], { permissive: true });
 }
 
 interface FetchCall {
@@ -171,16 +183,32 @@ function fyersDepthValue(overrides: Record<string, unknown> = {}): Record<string
   };
 }
 
-function upstoxHarness(responder: (call: FetchCall, index: number) => Response, token: string | null = "upstox-token") {
+function upstoxHarness(
+  responder: (call: FetchCall, index: number) => Response,
+  token: string | null = "upstox-token",
+  catalog: FakeCatalog = permissiveCatalog()
+) {
   const credentials = new FakeCredentials(token);
   const fetch = new FakeFetch(responder);
-  const service = new OnDemandQuoteService({ credentials, fetchImpl: fetch.handler, now: () => NOW });
-  return { credentials, fetch, service };
+  const service = new OnDemandQuoteService({
+    credentials,
+    catalog: catalog.asRepository(),
+    fetchImpl: fetch.handler,
+    now: () => NOW
+  });
+  return { credentials, fetch, service, catalog };
 }
 
 function fyersHarness(
   responder: (call: FetchCall, index: number) => Response,
-  opts: { token?: string | null; appId?: string | null; expiry?: string | null; method?: "GET" | "POST"; postLimit?: 50 | 1000 } = {}
+  opts: {
+    token?: string | null;
+    appId?: string | null;
+    expiry?: string | null;
+    method?: "GET" | "POST";
+    postLimit?: 50 | 1000;
+    catalog?: FakeCatalog;
+  } = {}
 ) {
   const credentials = new FakeCredentials(opts.token === undefined ? "fyers-token" : opts.token);
   const settings = new FakeSettings({
@@ -188,12 +216,17 @@ function fyersHarness(
     ...(opts.expiry ? { "fyers.tokenExpiresAt": opts.expiry } : {})
   });
   const fetch = new FakeFetch(responder);
+  const catalog = opts.catalog ?? permissiveCatalog();
   const service = new OnDemandQuoteService({
-    credentials, settings, fetchImpl: fetch.handler, now: () => NOW,
+    credentials,
+    settings,
+    catalog: catalog.asRepository(),
+    fetchImpl: fetch.handler,
+    now: () => NOW,
     ...(opts.method ? { fyersQuoteMethod: opts.method } : {}),
     ...(opts.postLimit ? { fyersQuotePostLimit: opts.postLimit } : {})
   });
-  return { credentials, settings, fetch, service };
+  return { credentials, settings, fetch, service, catalog };
 }
 
 function upstoxResponder(call: FetchCall): Response {
@@ -390,7 +423,12 @@ describe("OnDemandQuoteService — WP5F dedicated non-live read path", () => {
   test("credentials are read at request time and rotation is observed without reconstruction", async () => {
     const credentials = new FakeCredentials("token-a");
     const fetch = new FakeFetch(upstoxResponder);
-    const service = new OnDemandQuoteService({ credentials, fetchImpl: fetch.handler, now: () => NOW });
+    const service = new OnDemandQuoteService({
+      credentials,
+      catalog: permissiveCatalog().asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
     const request = { provider: "UPSTOX" as const, component: "quote" as const, instruments: [instrument(UPSTOX_KEY)] };
     await service.read(request);
     credentials.setToken("token-b");
@@ -406,7 +444,13 @@ describe("OnDemandQuoteService — WP5F dedicated non-live read path", () => {
     const credentials = new FakeCredentials("token-a");
     const settings = new FakeSettings({ "fyers.appId": "APP-A" });
     const fetch = new FakeFetch(fyersQuotesResponder);
-    const service = new OnDemandQuoteService({ credentials, settings, fetchImpl: fetch.handler, now: () => NOW });
+    const service = new OnDemandQuoteService({
+      credentials,
+      settings,
+      catalog: permissiveCatalog().asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
     const request = { provider: "FYERS" as const, component: "quote" as const, instruments: [instrument(FYERS_SYMBOL)] };
     await service.read(request);
     credentials.setToken("token-b");
@@ -481,7 +525,12 @@ describe("OnDemandQuoteService — WP5F dedicated non-live read path", () => {
 
     const upstoxCreds = new SpyCredentials("upstox-token");
     const upstoxFetch = new FakeFetch(upstoxResponder);
-    const upstoxService = new OnDemandQuoteService({ credentials: upstoxCreds, fetchImpl: upstoxFetch.handler, now: () => NOW });
+    const upstoxService = new OnDemandQuoteService({
+      credentials: upstoxCreds,
+      catalog: permissiveCatalog().asRepository(),
+      fetchImpl: upstoxFetch.handler,
+      now: () => NOW
+    });
     await upstoxService.read({ provider: "UPSTOX", component: "quote", instruments: [instrument(UPSTOX_KEY)] });
     expect(upstoxCreds.reads.length).toBeGreaterThan(0);
     expect(upstoxCreds.writes).toBe(0);
@@ -491,7 +540,13 @@ describe("OnDemandQuoteService — WP5F dedicated non-live read path", () => {
     const fyersCreds = new SpyCredentials("fyers-token");
     const fyersSettings = new SpySettings({ "fyers.appId": "XC4XXXXM-100" });
     const fyersFetch = new FakeFetch(fyersQuotesResponder);
-    const fyersService = new OnDemandQuoteService({ credentials: fyersCreds, settings: fyersSettings, fetchImpl: fyersFetch.handler, now: () => NOW });
+    const fyersService = new OnDemandQuoteService({
+      credentials: fyersCreds,
+      settings: fyersSettings,
+      catalog: permissiveCatalog().asRepository(),
+      fetchImpl: fyersFetch.handler,
+      now: () => NOW
+    });
     await fyersService.read({ provider: "FYERS", component: "quote", instruments: [instrument(FYERS_SYMBOL)] });
     expect(fyersCreds.reads.length).toBeGreaterThan(0);
     expect(fyersSettings.reads.length).toBeGreaterThan(0);
@@ -606,6 +661,17 @@ describe("OnDemandQuoteService — WP5F dedicated non-live read path", () => {
     expect(result.failures).toEqual([
       { canonicalId: `canon|${UPSTOX_KEY}`, nativeIdentifier: UPSTOX_KEY, reason: "NO_DATA" }
     ]);
+  });
+
+  test("WP5F: constructor fails closed when catalog is missing", () => {
+    expect(
+      () =>
+        new OnDemandQuoteService({
+          credentials: new FakeCredentials("upstox-token"),
+          fetchImpl: new FakeFetch(upstoxResponder).handler,
+          now: () => NOW
+        } as any)
+    ).toThrow("ON_DEMAND_CATALOG_REQUIRED");
   });
 
   test("WP5F: mismatched mapping is rejected with no fetch", async () => {

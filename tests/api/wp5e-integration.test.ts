@@ -53,6 +53,16 @@ function fakeSettings(values: Record<string, string> = {}): ProviderSettings {
   };
 }
 
+function fakeCatalog(
+  mappings: Array<{ provider: string; nativeIdentifier: string; canonicalId: string; status: string }>
+): { getMapping(provider: string, nativeIdentifier: string): Promise<any> } {
+  return {
+    async getMapping(provider: string, nativeIdentifier: string) {
+      return mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
+    }
+  };
+}
+
 function fakeFetch(body: unknown, calls: string[] = []) {
   return (async (url: string | URL | Request) => {
     calls.push(String(url));
@@ -249,7 +259,12 @@ describe("WP5E — dedicated non-live on-demand read path", () => {
         }
       };
       const onDemand = new OnDemandQuoteService({
-        credentials, fetchImpl: fakeFetch(body, fetchCalls), now: () => NOW
+        credentials,
+        catalog: fakeCatalog([
+          { provider: "UPSTOX", nativeIdentifier: ON_DEMAND_NATIVE, canonicalId: ON_DEMAND_CANON, status: "ACTIVE" }
+        ]) as any,
+        fetchImpl: fakeFetch(body, fetchCalls),
+        now: () => NOW
       });
       const service = liveService();
       service.track(CANON);

@@ -124,12 +124,11 @@ export interface OnDemandQuoteServiceOptions {
   /**
    * Canonical catalogue used to validate that each requested
    * (provider, nativeIdentifier) maps to the supplied canonicalId before any
-   * provider fetch. When present, mismatched/inactive/missing mappings are
-   * rejected with a value-free failure and no fetch occurs. When omitted, the
-   * identity check is skipped (legacy/test seam); production composition must
-   * pass a catalogue so the invariant is enforced in real use.
+   * provider fetch. Mismatched, inactive or missing mappings are rejected with
+   * a value-free failure and no fetch occurs. Required: production composition
+   * and all callers must pass a catalogue so the invariant is always enforced.
    */
-  catalog?: CatalogRepository;
+  catalog: CatalogRepository;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: () => number;
@@ -451,6 +450,9 @@ export class OnDemandQuoteService {
   private readonly fyersQuotePostLimit: 50 | 1000;
 
   constructor(private readonly options: OnDemandQuoteServiceOptions) {
+    if (!options.catalog) {
+      throw new Error("ON_DEMAND_CATALOG_REQUIRED");
+    }
     this.fetchImpl = options.fetchImpl ?? fetchWithTimeout;
     this.timeoutMs = options.timeoutMs ?? 8000;
     this.now = options.now ?? (() => Date.now());
@@ -483,34 +485,28 @@ export class OnDemandQuoteService {
     }
     if (instruments.length === 0) return { snapshots: [], failures: invalidInstrumentFailures };
 
-    // Identity validation: when a catalogue seam is present, prove each
-    // (provider, nativeIdentifier) is an ACTIVE mapping for the supplied
-    // canonicalId before any credential read or provider fetch. This prevents a
-    // mismatched pair from returning one instrument's data under another
-    // instrument's identity. When no catalogue is injected (legacy/test seam),
-    // validation is skipped; production composition must pass a catalogue.
+    // Identity validation: prove each (provider, nativeIdentifier) is an ACTIVE
+    // mapping for the supplied canonicalId before any credential read or provider
+    // fetch. This prevents a mismatched pair from returning one instrument's data
+    // under another instrument's identity.
     const validatedInstruments: OnDemandInstrument[] = [];
     const identityFailures: OnDemandFailure[] = [];
-    if (this.options.catalog) {
-      const checks = await Promise.all(
-        instruments.map(async (instrument) => {
-          const mapping = await this.options.catalog!.getMapping(request.provider, instrument.nativeIdentifier);
-          return { instrument, mapping };
-        })
-      );
-      for (const { instrument, mapping } of checks) {
-        if (!mapping) {
-          identityFailures.push({ ...instrument, reason: "MAPPING_NOT_FOUND" });
-        } else if (mapping.canonicalId !== instrument.canonicalId) {
-          identityFailures.push({ ...instrument, reason: "MAPPING_MISMATCH" });
-        } else if (mapping.status !== "ACTIVE") {
-          identityFailures.push({ ...instrument, reason: "MAPPING_INACTIVE" });
-        } else {
-          validatedInstruments.push(instrument);
-        }
+    const checks = await Promise.all(
+      instruments.map(async (instrument) => {
+        const mapping = await this.options.catalog.getMapping(request.provider, instrument.nativeIdentifier);
+        return { instrument, mapping };
+      })
+    );
+    for (const { instrument, mapping } of checks) {
+      if (!mapping) {
+        identityFailures.push({ ...instrument, reason: "MAPPING_NOT_FOUND" });
+      } else if (mapping.canonicalId !== instrument.canonicalId) {
+        identityFailures.push({ ...instrument, reason: "MAPPING_MISMATCH" });
+      } else if (mapping.status !== "ACTIVE") {
+        identityFailures.push({ ...instrument, reason: "MAPPING_INACTIVE" });
+      } else {
+        validatedInstruments.push(instrument);
       }
-    } else {
-      validatedInstruments.push(...instruments);
     }
 
     if (validatedInstruments.length === 0) {
