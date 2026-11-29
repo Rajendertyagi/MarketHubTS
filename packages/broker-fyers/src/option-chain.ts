@@ -201,12 +201,14 @@ export class FyersOptionChainAdapter implements OptionChainProvider {
       observationTimestamp: null, // no per-snapshot observation time in the response
       underlyingLtp,
       strikes,
-      providerExtensions: {
-        callOi: data.callOi ?? null,
-        putOi: data.putOi ?? null,
-        expiryData: data.expiryData ?? null,
-        indiavixData: data.indiavixData ?? null
-      }
+      providerExtensions: (() => {
+        const ext: Record<string, unknown> = {};
+        if ("callOi" in data) ext.callOi = data.callOi ?? null;
+        if ("putOi" in data) ext.putOi = data.putOi ?? null;
+        if ("expiryData" in data) ext.expiryData = data.expiryData ?? null;
+        if ("indiavixData" in data) ext.indiavixData = data.indiavixData ?? null;
+        return ext;
+      })()
     };
   }
 }

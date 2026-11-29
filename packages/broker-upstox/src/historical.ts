@@ -67,6 +67,92 @@ function datePart(ms: number): string {
   return istDateString(ms);
 }
 
+/**
+ * Upstox V3 historical-candle retrieval limits (official docs, accessed 2026-11-29):
+ * https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/
+ * - minutes 1-15: 1 month
+ * - minutes >15 up to 300, and hours 1-5: 1 quarter
+ * - days 1: 1 decade
+ * - weeks 1, months 1: no documented limit
+ * Exceeding the limit causes an API error; we chunk proactively.
+ */
+type UpstoxChunkLimit =
+  | { kind: "months"; count: number }
+  | { kind: "years"; count: number }
+  | { kind: "none" };
+
+function upstoxChunkLimit(interval: string): UpstoxChunkLimit {
+  if (interval === "1W" || interval === "1M") return { kind: "none" };
+  if (interval === "1D") return { kind: "years", count: 10 };
+  const m = /^(\d+)m$/.exec(interval);
+  if (m) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= 15) return { kind: "months", count: 1 };
+    if (n > 15 && n <= 300) return { kind: "months", count: 3 };
+  }
+  const h = /^(\d+)h$/.exec(interval);
+  if (h) {
+    const n = Number(h[1]);
+    if (n >= 1 && n <= 5) return { kind: "months", count: 3 };
+  }
+  // Unknown/unsupported intervals are rejected elsewhere; treat as no chunking.
+  return { kind: "none" };
+}
+
+function addCalendarMonthsUtc(utcMs: number, months: number): number {
+  const d = new Date(utcMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+}
+
+function addCalendarYearsUtc(utcMs: number, years: number): number {
+  const d = new Date(utcMs);
+  return Date.UTC(d.getUTCFullYear() + years, d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+}
+
+function advanceChunkEnd(fromMs: number, limit: UpstoxChunkLimit): number {
+  // Subtract 1ms so the inclusive [fromMs, endMs] span stays within the
+  // provider's calendar limit (e.g. 1 month from Jan 1 ends before Feb 1).
+  if (limit.kind === "months") return addCalendarMonthsUtc(fromMs, limit.count) - 1;
+  if (limit.kind === "years") return addCalendarYearsUtc(fromMs, limit.count) - 1;
+  return Number.POSITIVE_INFINITY;
+}
+
+/** Split [fromMs, toMs] into contiguous chunks whose span fits the provider limit. */
+function splitRangeByLimit(fromMs: number, toMs: number, limit: UpstoxChunkLimit): Array<{ fromMs: number; toMs: number }> {
+  if (limit.kind === "none" || fromMs > toMs) return [{ fromMs, toMs }];
+  const chunks: Array<{ fromMs: number; toMs: number }> = [];
+  let cursor = fromMs;
+  while (cursor <= toMs) {
+    const rawEnd = advanceChunkEnd(cursor, limit);
+    // Chunk end is inclusive in request semantics; cap at toMs.
+    const chunkEnd = Math.min(rawEnd, toMs);
+    if (chunkEnd < cursor) {
+      // Defensive: ensure progress even with pathological dates.
+      chunks.push({ fromMs: cursor, toMs: cursor });
+      cursor = cursor + 1;
+      continue;
+    }
+    chunks.push({ fromMs: cursor, toMs: chunkEnd });
+    if (chunkEnd >= toMs) break;
+    // Next chunk starts at the next millisecond - contiguous, no overlap.
+    // Candle dedup by tsMs provides safety for any provider boundary behavior.
+    const next = chunkEnd + 1;
+    if (next <= cursor) break;
+    cursor = next;
+  }
+  return chunks.length > 0 ? chunks : [{ fromMs, toMs }];
+}
+
+function mergeDedupCandles(chunks: HistoricalCandle[][]): HistoricalCandle[] {
+  const byTs = new Map<number, HistoricalCandle>();
+  for (const chunk of chunks) {
+    for (const candle of chunk) {
+      if (!byTs.has(candle.tsMs)) byTs.set(candle.tsMs, candle);
+    }
+  }
+  return [...byTs.values()].sort((a, b) => a.tsMs - b.tsMs);
+}
+
 export class UpstoxHistoricalAdapter implements HistoricalProvider {
   readonly id: ProviderId = "UPSTOX";
   private readonly fetchImpl: FetchLike;
@@ -93,8 +179,32 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     const native = request.nativeIdentifier;
     if (!native) throw new Error("MISSING_NATIVE_IDENTIFIER");
 
-    const to = datePart(request.toMs);
-    const from = datePart(request.fromMs);
+    // V3 active-history limits are verified from official docs; expired V2 limits
+    // are not verified here, so expired requests keep the single-request path.
+    const limit = request.expired ? { kind: "none" } as UpstoxChunkLimit : upstoxChunkLimit(request.interval);
+    const chunks = splitRangeByLimit(request.fromMs, request.toMs, limit);
+    const chunkCandles: HistoricalCandle[][] = [];
+
+    for (const chunk of chunks) {
+      const chunkBlocked = this.cooldown.notBeforeMs !== null && this.now() < this.cooldown.notBeforeMs;
+      if (chunkBlocked) throw new Error("UPSTOX_HISTORICAL_COOLDOWN");
+      const candles = await this.fetchSingleChunk(request, chunk.fromMs, chunk.toMs, native, expiredToken, mapped);
+      chunkCandles.push(candles);
+    }
+
+    return { candles: mergeDedupCandles(chunkCandles) };
+  }
+
+  private async fetchSingleChunk(
+    request: CandleRangeRequest,
+    fromMs: number,
+    toMs: number,
+    native: string,
+    expiredToken: string | null,
+    mapped: { unit: string; value: string } | null
+  ): Promise<HistoricalCandle[]> {
+    const to = datePart(toMs);
+    const from = datePart(fromMs);
     const url = request.expired
       ? `${API_BASE}/v2/expired-instruments/historical-candle/${encodeURIComponent(native)}/${expiredToken}/${to}/${from}`
       : `${API_BASE}/v3/historical-candle/${encodeURIComponent(native)}/${mapped!.unit}/${mapped!.value}/${to}/${from}`;
@@ -122,7 +232,7 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     this.cooldown.notBeforeMs = null;
     this.cooldown.unknownReset = false;
     this.cooldown.reason = null;
-    return { candles };
+    return candles;
   }
 
   private applyThrottle(retryAfter: string | null, status: number): void {

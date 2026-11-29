@@ -292,7 +292,9 @@ describe("WP5I futures catalogue import", () => {
       bySegment: { NSE_FO: 3, BSE_FO: 2 },
       byCategory: { STOCK_FUTURE: 2, INDEX_FUTURE: 3 }
     });
-    expect((batch.metadata?.futuresCoverage as any).gaps).toEqual(["BSE_FO/STOCK_FUTURE"]);
+    // BSE_FO/STOCK_FUTURE is out of product scope (PRODUCT_REQUIREMENTS.md §4.2)
+    // and excluded from declared coverage, so it is not reported as a gap.
+    expect((batch.metadata?.futuresCoverage as any).gaps).toEqual([]);
   });
 
   test("FYERS FO XX futures import with symTicker mapping, fyToken metadata and exact fields", () => {
@@ -326,7 +328,9 @@ describe("WP5I futures catalogue import", () => {
       bySegment: { NSE_FO: 2, BSE_FO: 2 },
       byCategory: { STOCK_FUTURE: 2, INDEX_FUTURE: 2 }
     });
-    expect((batch.metadata?.futuresCoverage as any).gaps).toEqual(["NSE_FO/INDEX_FUTURE", "BSE_FO/STOCK_FUTURE"]);
+    // BSE_FO/STOCK_FUTURE is out of product scope (PRODUCT_REQUIREMENTS.md §4.2)
+    // and excluded from declared coverage, so it is not reported as a gap.
+    expect((batch.metadata?.futuresCoverage as any).gaps).toEqual(["NSE_FO/INDEX_FUTURE"]);
     expect(batch.sourceObservedAt).toBe("2026-11-23T00:00:00.000Z"); // lastUpdate freshness preserved
   });
 
@@ -345,13 +349,17 @@ describe("WP5I futures catalogue import", () => {
     expect(fy.reconciliation.activeNativeIdentifiers.has("NSE:INFY-EQ")).toBe(true);
   });
 
-  test("coverage tuples and reconciliation scope include futures for both providers", () => {
+  test("coverage tuples and reconciliation scope include in-scope futures for both providers", () => {
     for (const coverage of [UPSTOX_COVERAGE, FYERS_COVERAGE]) {
-      for (const segment of ["NSE_FO", "BSE_FO"]) {
-        const tuple = coverage.find((t) => t.segment === segment)!;
-        expect(tuple.instrumentCategories).toContain("STOCK_FUTURE");
-        expect(tuple.instrumentCategories).toContain("INDEX_FUTURE");
-      }
+      const nseFo = coverage.find((t) => t.segment === "NSE_FO")!;
+      expect(nseFo.instrumentCategories).toContain("STOCK_FUTURE");
+      expect(nseFo.instrumentCategories).toContain("INDEX_FUTURE");
+      const bseFo = coverage.find((t) => t.segment === "BSE_FO")!;
+      expect(bseFo.instrumentCategories).toContain("INDEX_FUTURE");
+      // BSE stock futures are out of product scope (PRODUCT_REQUIREMENTS.md §4.2)
+      // and must not be in reconciliation coverage, otherwise a valid complete
+      // snapshot could retire previously-active BSE stock-futures mappings.
+      expect(bseFo.instrumentCategories).not.toContain("STOCK_FUTURE");
     }
     const up = buildUpstoxImport(upstoxFuturesRows(), OPTS);
     const fy = buildFyersImport(fyersFuturesFiles(), FYERS_OPTS);
@@ -707,5 +715,109 @@ describe("WP5I futures catalogue import", () => {
     const fyFut = fy.batch.instruments.find((i) => i.instrumentCategory === "INDEX_FUTURE");
     expect(fyFut?.canonicalSymbol).toBe("NIFTYNXT50");
     expect(fy.reconciliation.activeNativeIdentifiers.has("NSE:NIFTYNXT5026DECFUT")).toBe(true);
+  });
+
+  test("BSE stock-futures mapping is preserved by reconciliation when BSE STOCK_FUTURE is outside declared coverage", async () => {
+    // Regression for WP5I HOLD: BSE stock futures are out of product scope and
+    // excluded from import, so BSE_FO/STOCK_FUTURE must not be in declared
+    // reconciliation coverage. A previously-active BSE stock-futures mapping must
+    // survive a valid complete snapshot that correctly omits that out-of-scope
+    // category. This fails on the old tuple that included BSE_FO/STOCK_FUTURE.
+    const { dir, handle, repo, sync } = setup();
+    try {
+      const up = buildUpstoxImport(upstoxFuturesRows(), OPTS);
+      expect((await sync.applyCompleteProviderSnapshot(up.batch, up.reconciliation)).status).toBe("COMPLETED");
+
+      // Seed a legacy ACTIVE BSE stock-futures mapping as if it existed before
+      // the coverage correction. The mapping is in-scope by the old (buggy)
+      // tuple shape but out of scope by the corrected product boundary. Seed via
+      // applyBatch (no reconciliation) so we only add this mapping without
+      // retiring unrelated BSE_FO mappings.
+      const legacyBatch: CatalogSyncBatch = {
+        ...clone(up.batch),
+        completeness: "COMPLETE",
+        scope: { source: "UPSTOX_BOD_MASTER", provider: "UPSTOX", universe: "LEGACY_BSE_STOCK_FUTURE_SEED" },
+        instruments: [
+          {
+            canonicalId: "legacy-bse-stock-fut",
+            identityKey: "BSE|FO|STOCK_FUTURE|TCS|2026-12-31",
+            identityVersion: 1,
+            exchange: "BSE",
+            segment: "FO",
+            marketType: "DERIVATIVE",
+            instrumentCategory: "STOCK_FUTURE",
+            canonicalSymbol: "TCS",
+            displayName: "TCS 2026-12-31 FUT",
+            underlyingCanonicalId: up.batch.instruments.find((i) => i.canonicalSymbol === "TCS" && i.instrumentCategory === "EQUITY")!.canonicalId,
+            tradingStatus: "ACTIVE",
+            lifecycleStatus: "ACTIVE",
+            derivative: {
+              underlyingCanonicalId: up.batch.instruments.find((i) => i.canonicalSymbol === "TCS" && i.instrumentCategory === "EQUITY")!.canonicalId,
+              expiryDate: "2026-12-31",
+              lotSize: 100,
+              tickSize: 0.05,
+              contractSource: "UPSTOX_BOD_MASTER"
+            },
+            sourceMeta: { instrument_key: "BSE_FO|TCS-FUT-LEGACY" },
+            provenance: { source: "UPSTOX_BOD_MASTER", provider: "UPSTOX" }
+          }
+        ],
+        mappings: [
+          {
+            provider: "UPSTOX",
+            nativeIdentifier: "BSE_FO|TCS-FUT-LEGACY",
+            canonicalId: "legacy-bse-stock-fut",
+            exchange: "BSE",
+            segment: "BSE_FO",
+            nativeSymbol: "TCS31DECFUT",
+            status: "ACTIVE",
+            sourceMeta: { instrument_key: "BSE_FO|TCS-FUT-LEGACY" }
+          }
+        ]
+      };
+      expect((await sync.applyBatch(legacyBatch)).status).toBe("COMPLETED");
+      expect((await repo.getMapping("UPSTOX", "BSE_FO|TCS-FUT-LEGACY"))?.status).toBe("ACTIVE");
+
+      // A current valid complete snapshot uses corrected coverage (no
+      // BSE_FO/STOCK_FUTURE). It must not retire the legacy out-of-scope mapping.
+      const current = buildUpstoxImport(upstoxFuturesRows(), OPTS);
+      expect(current.reconciliation.coverage.some((t) => t.segment === "BSE_FO" && t.instrumentCategories.includes("STOCK_FUTURE" as any))).toBe(false);
+      const result = await sync.applyCompleteProviderSnapshot(current.batch, current.reconciliation);
+      expect(result.status).toBe("COMPLETED");
+      expect((await repo.getMapping("UPSTOX", "BSE_FO|TCS-FUT-LEGACY"))?.status).toBe("ACTIVE");
+
+      // In-scope mappings remain ACTIVE.
+      for (const id of ["NSE_FO|REL-FUT-DEC", "NSE_FO|REL-CE-1", "BSE_FO|SENSEX-FUT-DEC"]) {
+        expect((await repo.getMapping("UPSTOX", id))?.status).toBe("ACTIVE");
+      }
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
+  test("excluded BSE stock-future row does not force-import its underlying when no in-scope row references it (Upstox)", () => {
+    // Regression for WP5I HOLD underlying-import edge: pass 0 must not add a
+    // referenced-underlying key for a known out-of-universe BSE stock future.
+    const rows: Row[] = [
+      { segment: "NSE_EQ", name: "RELIANCE INDUSTRIES LTD", exchange: "NSE", isin: "INE002A01018", instrument_type: "EQ", instrument_key: "NSE_EQ|INE002A01018", exchange_token: "2885", trading_symbol: "RELIANCE" },
+      { segment: "BSE_EQ", name: "TATA CONSULTANCY SERVICES LTD", exchange: "BSE", isin: "INE467B01029", instrument_type: "EQ", instrument_key: "BSE_EQ|INE467B01029", exchange_token: "500325", trading_symbol: "TCS" },
+      { segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", trading_symbol: "SENSEX" },
+      // Minimal in-scope options so the snapshot is complete/valid.
+      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|REL-CE", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 0.05, trading_symbol: "RELIANCE31DEC3000CE", exchange_token: "301" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
+      // Out-of-scope BSE stock future. Its underlying (TCS BSE_EQ) is referenced
+      // ONLY by this row - no in-scope option/future references it.
+      { segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|TCS-FUT", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQUITY", expiry: "2026-12-31T15:00:00+05:30", lot_size: 100, tick_size: 0.05, trading_symbol: "TCS31DECFUT", exchange_token: "556" }
+    ];
+    const { batch, reconciliation, report } = buildUpstoxImport(rows, OPTS);
+    expect(validateCompleteImportReport(report, "UPSTOX").ok).toBe(true);
+    // The excluded future is not imported.
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE_FO|TCS-FUT")).toBe(false);
+    expect(reconciliation.activeNativeIdentifiers.has("BSE_FO|TCS-FUT")).toBe(false);
+    // Its underlying is not imported solely because the excluded future referenced it.
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE_EQ|INE467B01029")).toBe(false);
+    expect(batch.instruments.some((i) => i.canonicalSymbol === "TCS" && i.instrumentCategory === "EQUITY")).toBe(false);
+    expect((batch.metadata?.futuresCoverage as any).skippedByReason.FUTURE_UNDERLYING_OUT_OF_UNIVERSE).toBe(1);
   });
 });

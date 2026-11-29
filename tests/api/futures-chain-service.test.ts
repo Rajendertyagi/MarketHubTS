@@ -695,6 +695,39 @@ describe("WP5G futures-chain service", () => {
     expect(filtered.expired[0].expiryDate).toBe("2025-12-31");
   });
 
+  test("FYERS: malformed/invalid expiry is excluded from contracts and surfaced as an honest invalid-data notice", async () => {
+    const body = fyersChain();
+    body.data.push({
+      ch: 1.5,
+      chp: 0.01,
+      expiry: "not-a-valid-epoch",
+      fyToken: "bad-expiry-token",
+      lp: 24100,
+      symbol: "NSE:NIFTY26NOVFUT",
+      volume: 500
+    });
+    const fetch = new FakeFetch(() => json(body));
+    const result = await fyersService(fetch.handler).read(fyersRequest());
+
+    // The malformed-expiry contract must never appear as a current contract.
+    expect(result.contracts).toHaveLength(2);
+    expect(result.contracts.some((c) => c.nativeIdentifier === "NSE:NIFTY26NOVFUT")).toBe(false);
+    for (const contract of result.contracts) {
+      expect(contract.expiryDate).not.toBeNull();
+    }
+
+    // Honest invalid-data notice, no fabricated expiry.
+    expect(result.invalid).toHaveLength(1);
+    expect(result.invalid[0]).toMatchObject({
+      provider: "FYERS",
+      nativeIdentifier: "NSE:NIFTY26NOVFUT",
+      rawExpiry: "not-a-valid-epoch",
+      reason: "INVALID_EXPIRY"
+    });
+    expect(result.invalid[0].note).toMatch(/invalid\/malformed/i);
+    expect(result.invalid[0].note).toMatch(/not fabricated/i);
+  });
+
   test("Upstox result never claims a native chain endpoint", async () => {
     const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
     const result = await upstoxService(fetch.handler).read(upstoxRequest());

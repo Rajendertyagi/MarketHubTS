@@ -424,7 +424,7 @@ async function main() {
   const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const activityRepo = new McpActivityRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const restProviders = createRestProviderRegistration({ mode: "locked" });
-  const m5ReadServices = createM5ReadServices({ mode: "locked" });
+  const m5ReadServices = createM5ReadServices({ mode: "locked", catalog });
   const { historicalService, snapshotService } = createM5Services({
     candles: candleRepo,
     snapshots: snapshotRepo,

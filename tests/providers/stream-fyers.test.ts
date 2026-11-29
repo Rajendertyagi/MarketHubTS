@@ -57,7 +57,7 @@ class FakeStreamer implements FyersStreamer {
 
 class FakeCredentials {
   token: string | null;
-  constructor(token: string | null = "appid:test-token") { this.token = token; }
+  constructor(token: string | null = "raw-access-token") { this.token = token; }
   async get(): Promise<string | null> { return this.token; }
 }
 
@@ -65,8 +65,8 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 6; i++) await Promise.resolve();
 }
 
-function setup(opts: { streamer?: FakeStreamer; token?: string | null; connectTimeoutMs?: number } = {}) {
-  const credentials = new FakeCredentials(opts.token === undefined ? "appid:test-token" : opts.token);
+function setup(opts: { streamer?: FakeStreamer; token?: string | null; appId?: string | null; connectTimeoutMs?: number } = {}) {
+  const credentials = new FakeCredentials(opts.token === undefined ? "raw-access-token" : opts.token);
   const streamer = opts.streamer ?? new FakeStreamer();
   const factoryCalls: Array<{ token: string; logPath: string; logging: boolean }> = [];
   const factory: FyersStreamerFactory = (token, logPath, logging) => {
@@ -81,6 +81,7 @@ function setup(opts: { streamer?: FakeStreamer; token?: string | null; connectTi
   const terminalFailures: Array<import("../../packages/contracts/src/index").DriverTerminalFailure> = [];
   const stream = new FyersMarketDataStream({
     credentials: credentials as unknown as CredentialStore,
+    ...(opts.appId === null ? {} : { appId: opts.appId ?? "appid" }),
     now: () => new Date(NOW),
     connectTimeoutMs: opts.connectTimeoutMs ?? 1000,
     streamerFactory: factory
@@ -171,13 +172,59 @@ function levelCount(update: ComponentUpdate): number {
 }
 
 describe("Stage C — SDK seam, auth and lifecycle", () => {
-  test("getInstance receives token and logging=false; token never exposed in state", async () => {
+  test("getInstance receives appId:rawToken and logging=false; raw token never exposed in state", async () => {
     const h = await connected();
     expect(h.factoryCalls.length).toBe(1);
-    expect(h.factoryCalls[0]!.token).toBe("appid:test-token");
+    expect(h.factoryCalls[0]!.token).toBe("appid:raw-access-token");
     expect(h.factoryCalls[0]!.logging).toBe(false);
     expect(h.factoryCalls[0]!.logPath).toBeTruthy();
-    for (const s of h.states) expect(JSON.stringify(s)).not.toContain("test-token");
+    for (const s of h.states) expect(JSON.stringify(s)).not.toContain("raw-access-token");
+  });
+
+  test("raw token stored by completeAuth flow is composed to appId:accessToken exactly once at factory", async () => {
+    // Faithful equivalent of FyersAdapter.completeAuth(): it stores payload.access_token (raw).
+    const rawAccessToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.raw.payload";
+    const appId = "XCXXXXXXM-100";
+    const credentials = new FakeCredentials(rawAccessToken);
+    const streamer = new FakeStreamer();
+    const factoryCalls: Array<{ token: string; logPath: string; logging: boolean }> = [];
+    const factory: FyersStreamerFactory = (token, logPath, logging) => {
+      factoryCalls.push({ token, logPath, logging });
+      return streamer;
+    };
+    const stream = new FyersMarketDataStream({
+      credentials: credentials as unknown as CredentialStore,
+      appId,
+      now: () => new Date(NOW),
+      connectTimeoutMs: 1000,
+      streamerFactory: factory
+    });
+    const callbacks: FyersDriverCallbacks = {
+      onObservation: () => {},
+      onConnectionState: () => {},
+      onComponentUpdate: () => {}
+    };
+    const startPromise = stream.start([quoteSub()], callbacks, new AbortController().signal);
+    await flush();
+    streamer.emit("connect");
+    await startPromise;
+    expect(factoryCalls).toHaveLength(1);
+    expect(factoryCalls[0]!.token).toBe(`${appId}:${rawAccessToken}`);
+    expect(factoryCalls[0]!.token).not.toBe(rawAccessToken);
+  });
+
+  test("fails closed when appId is missing", async () => {
+    const h = setup({ appId: null });
+    await expect(h.stream.start([quoteSub()], h.callbacks, new AbortController().signal))
+      .rejects.toThrow(/app ID is not configured/i);
+    expect(h.streamer.connectCalls).toBe(0);
+  });
+
+  test("fails closed when stored token is already in combined appId:token format", async () => {
+    const h = setup({ token: "appid:already-combined" });
+    await expect(h.stream.start([quoteSub()], h.callbacks, new AbortController().signal))
+      .rejects.toThrow(/raw token/i);
+    expect(h.streamer.connectCalls).toBe(0);
   });
 
   test("autoreconnect is never called", async () => {

@@ -169,6 +169,33 @@ describe("FyersOptionChainAdapter — exact expiry selection", () => {
     await expect(adapter.fetchOptionChain(request())).rejects.toThrow(/EXPIRY|MALFORMED/);
   });
 
+  test("preserves absent vs explicit-null provider extension fields (§4.10)", async () => {
+    const calls: Call[] = [];
+    const expiries = [{ date: "29-01-2026", expiry: "1769644200" }];
+    const fetchImpl = async (u: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      calls.push({ url: String(u), method: String(init?.method ?? "GET"), body: init?.body as string | undefined });
+      const timestamp = new URL(String(u)).searchParams.get("timestamp") ?? "";
+      const base = {
+        s: "ok", code: 200, message: "",
+        data: {
+          // callOi absent, putOi explicitly null, indiavixData absent, expiryData present (required)
+          putOi: null,
+          expiryData: expiryData(expiries),
+          optionsChain: chainRows
+        }
+      };
+      return json(base);
+    };
+    const adapter = new FyersOptionChainAdapter({ token: "t", now: () => NOW, fetchImpl });
+    const envelope = await adapter.fetchOptionChain(request("2026-01-29"));
+    const ext = envelope.providerExtensions as Record<string, unknown>;
+    expect("callOi" in ext).toBe(false);
+    expect("putOi" in ext).toBe(true);
+    expect(ext.putOi).toBeNull();
+    expect("indiavixData" in ext).toBe(false);
+    expect("expiryData" in ext).toBe(true); // present in response
+  });
+
   test("Data API throttle is scoped and expires by time", async () => {
     const adapter = new FyersOptionChainAdapter({
       token: "t", now: () => NOW,

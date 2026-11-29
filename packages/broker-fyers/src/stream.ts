@@ -83,6 +83,12 @@ export interface FyersDriver {
 
 export interface FyersStreamOptions {
   credentials: CredentialStore;
+  /**
+   * FYERS app ID used to compose the SDK/DataSocket token as `appId:accessToken`.
+   * The stored credential remains the raw access token (as returned by OAuth);
+   * composition happens exactly once at the SDK factory call site.
+   */
+  appId?: string;
   logPath?: string;
   now?: () => Date;
   streamerFactory?: FyersStreamerFactory;
@@ -327,6 +333,19 @@ function isLimitFailure(message: string): boolean {
   return /\b(limit|limits|exceed(?:ed|s|ing)?|maximum|too many|subscription count|symbol count)\b/i.test(message);
 }
 
+/**
+ * FYERS token expiry/rotation requires a full API-process restart (plan §7.2.1
+ * revision 6, PROVIDER_INTEGRATION §7A): the SDK singleton cannot re-authenticate
+ * in-process. Detect the documented auth-expiry signals so the driver can report
+ * a non-retryable terminal failure instead of letting the supervisor retry in the
+ * same process.
+ */
+function isTokenExpiryFailure(message: string): boolean {
+  if (/(?<!\d)-(?:8|15|16|17)(?!\d)/.test(message)) return true;
+  return /\b(access[_ ]?token|token)\b.*\b(expir(?:ed|y|es|ing)?|invalid|revoked|unauthori[sz]ed)\b/i.test(message)
+    || /\b(expir(?:ed|y|es|ing)?|invalid|revoked|unauthori[sz]ed)\b.*\b(access[_ ]?token|token)\b/i.test(message);
+}
+
 interface PendingStart {
   generation: number;
   resolve(): void;
@@ -343,6 +362,7 @@ interface PendingStart {
 export class FyersMarketDataStream implements FyersDriver {
   private readonly now: () => Date;
   private readonly credentials: CredentialStore;
+  private readonly appId: string | undefined;
   private readonly logPath: string;
   private readonly streamerFactory: FyersStreamerFactory;
   private readonly connectTimeoutMs: number;
@@ -364,6 +384,8 @@ export class FyersMarketDataStream implements FyersDriver {
   constructor(private readonly options: FyersStreamOptions) {
     this.now = options.now ?? (() => new Date());
     this.credentials = options.credentials;
+    const appId = options.appId?.trim();
+    this.appId = appId && appId.length > 0 ? appId : undefined;
     this.logPath = options.logPath ?? tmpdir();
     this.streamerFactory = options.streamerFactory ?? defaultStreamerFactory;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10000;
@@ -423,6 +445,12 @@ export class FyersMarketDataStream implements FyersDriver {
   private reportFailure(error: unknown, generation: number): void {
     if (generation !== this.startGeneration) return;
     const message = sanitizeError(error);
+    const rawText = typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : (() => { try { return JSON.stringify(error); } catch { return String(error); } })();
+    const tokenExpiry = isTokenExpiryFailure(message) || isTokenExpiryFailure(rawText);
     if (isLimitFailure(message)) {
       this.limitReason = message;
       // Notify the supervisor of the typed terminal failure BEFORE reporting the
@@ -438,9 +466,27 @@ export class FyersMarketDataStream implements FyersDriver {
         });
       }
       this.setState("ERROR", `FYERS Data Socket limit: ${message}`);
-    } else {
-      this.setState("ERROR", message);
+      return;
     }
+    if (tokenExpiry) {
+      // FYERS token rotation/expiry requires a full API-process restart: the SDK
+      // singleton cannot re-authenticate in-process (plan §7.2.1 revision 6,
+      // PROVIDER_INTEGRATION §7A). Report a typed terminal failure so the
+      // supervisor blocks same-process retries for this generation. The owner/
+      // launcher must restart the MarketHubTS API process; this driver does not
+      // auto-restart the process.
+      if (!this.terminalFailureReported) {
+        this.terminalFailureReported = true;
+        this.callbacks?.onTerminalFailure?.({
+          kind: "LIMITED",
+          reason: `FYERS token expired or rotated; full API process restart required: ${message}`,
+          capabilities: this.getCapabilities()
+        });
+      }
+      this.setState("ERROR", `FYERS token expired or rotated; full API process restart required: ${message}`);
+      return;
+    }
+    this.setState("ERROR", message);
   }
 
   private cleanupStreamer(streamer: FyersStreamer): void {
@@ -578,8 +624,18 @@ export class FyersMarketDataStream implements FyersDriver {
       const token = await this.credentials.get("FYERS", FYERS_ACCESS_TOKEN_CREDENTIAL);
       if (generation !== this.startGeneration) return;
       if (!token) throw new Error("FYERS access token is not configured");
+      const appId = this.appId;
+      if (!appId) throw new Error("FYERS app ID is not configured");
+      // The stored credential is the raw OAuth access token (completeAuth stores
+      // payload.access_token). The FYERS DataSocket SDK requires `appId:accessToken`.
+      // Compose exactly once here at the factory call site. Fail closed if the token
+      // already contains ':' to avoid double-prefixing; callers must store the raw token.
+      if (token.includes(":")) {
+        throw new Error("FYERS access token must be the raw token; combined appId:token format is not accepted");
+      }
+      const sdkToken = `${appId}:${token}`;
 
-      streamer = this.streamerFactory(token, this.logPath, false);
+      streamer = this.streamerFactory(sdkToken, this.logPath, false);
       this.registerEvents(streamer, generation, signal);
       this.streamer = streamer;
 

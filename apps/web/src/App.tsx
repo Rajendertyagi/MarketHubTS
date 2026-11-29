@@ -10,6 +10,8 @@ import { SubscriptionPanel } from "./components/SubscriptionPanel";
 import { HistoricalPanel } from "./components/HistoricalPanel";
 import { SnapshotPanel } from "./components/SnapshotPanel";
 import { ActivityPanel } from "./components/ActivityPanel";
+import { OnDemandPanel } from "./components/OnDemandPanel";
+import { FuturesChainPanel } from "./components/FuturesChainPanel";
 
 function InfoRow({ label, value }: { label: string; value: string }) {
   return (
@@ -44,7 +46,7 @@ function ProviderPanel() {
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<"overview" | "live" | "history" | "activity">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "live" | "history" | "activity" | "on-demand">("overview");
   const [focusSnapshotId, setFocusSnapshotId] = useState<string | null>(null);
   const [focusHistorical, setFocusHistorical] = useState<{ canonicalId: string; interval: string; fromMs: number; toMs: number } | null>(null);
   const [lastSuccessAt, setLastSuccessAt] = useState<string | null>(null);
@@ -107,6 +109,10 @@ export function App() {
             <button type="button" onClick={() => setActiveTab("activity")} aria-current={activeTab === "activity" ? "page" : undefined}
               className={`rounded-t-md border border-b-0 px-3 py-2 text-sm font-medium ${activeTab === "activity" ? "border-slate-700 bg-slate-900 text-slate-100" : "border-transparent text-slate-400 hover:text-slate-200"}`}>
               MCP / Activity
+            </button>
+            <button type="button" onClick={() => setActiveTab("on-demand")} aria-current={activeTab === "on-demand" ? "page" : undefined}
+              className={`rounded-t-md border border-b-0 px-3 py-2 text-sm font-medium ${activeTab === "on-demand" ? "border-slate-700 bg-slate-900 text-slate-100" : "border-transparent text-slate-400 hover:text-slate-200"}`}>
+              On-demand &amp; futures
             </button>
             <span className="px-3 py-2 text-sm text-slate-500" title="Not implemented in this milestone">Market modules (planned)</span>
           </div>
@@ -198,6 +204,12 @@ export function App() {
             onOpenSnapshot={(snapshotId) => { setFocusSnapshotId(snapshotId); setActiveTab("history"); }}
             onOpenHistorical={(ref) => { setFocusHistorical(ref); setActiveTab("history"); }}
           />
+        )}
+        {activeTab === "on-demand" && (
+          <>
+            <OnDemandPanel />
+            <FuturesChainPanel />
+          </>
         )}
         <Outlet />
       </main>

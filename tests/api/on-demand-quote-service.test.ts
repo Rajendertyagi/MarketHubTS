@@ -5,9 +5,10 @@ import type {
   CredentialStore,
   CredentialStoreStatus,
   ProviderId,
+  ProviderInstrumentMapping,
   ProviderSettings
 } from "../../packages/contracts/src/index";
-import { MarketDataService, type FetchLike } from "../../packages/market-core/src/index";
+import { MarketDataService, type CatalogRepository, type FetchLike } from "../../packages/market-core/src/index";
 import {
   FYERS_DEPTH_BATCH_LIMIT,
   FYERS_QUOTE_GET_LIMIT,
@@ -51,6 +52,27 @@ class FakeSettings implements ProviderSettings {
   async set(key: string, value: string): Promise<void> { this.values[key] = value; }
   async delete(key: string): Promise<void> { delete this.values[key]; }
   async all(): Promise<Record<string, string>> { return { ...this.values }; }
+}
+
+function mapping(
+  provider: ProviderId,
+  nativeIdentifier: string,
+  canonicalId: string,
+  status: ProviderInstrumentMapping["status"] = "ACTIVE"
+): ProviderInstrumentMapping {
+  return { provider, nativeIdentifier, canonicalId, status };
+}
+
+class FakeCatalog {
+  readonly reads: Array<{ provider: string; nativeIdentifier: string }> = [];
+  constructor(private readonly mappings: ProviderInstrumentMapping[] = []) {}
+  async getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    this.reads.push({ provider, nativeIdentifier });
+    return this.mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
+  }
+  asRepository(): CatalogRepository {
+    return this as unknown as CatalogRepository;
+  }
 }
 
 interface FetchCall {
@@ -486,7 +508,8 @@ describe("OnDemandQuoteService — WP5F dedicated non-live read path", () => {
     // trigger the guard — only executable code is inspected.
     const source = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
     expect(source).not.toMatch(/@markethub\/database/);
-    expect(source).not.toMatch(/Repository/);
+    // CatalogRepository is a read-only identity-validation seam (no persistence).
+    expect(source).not.toMatch(/(?<!Catalog)Repository/);
     expect(source).not.toMatch(/\.applyComponentUpdate\(|\.applyProviderUpdate\(|\.track\(/);
     expect(source).not.toMatch(/LiveEventHub/);
   });
@@ -554,5 +577,126 @@ describe("OnDemandQuoteService — WP5F dedicated non-live read path", () => {
       { canonicalId: "", nativeIdentifier: UPSTOX_KEY, reason: "MALFORMED_RESPONSE" },
       { canonicalId: "canon|ok", nativeIdentifier: "", reason: "MALFORMED_RESPONSE" }
     ]);
+  });
+
+  test("WP5F: empty-string numeric provider fields are preserved as absent, not zero-filled", async () => {
+    const { service } = upstoxHarness(() =>
+      json({
+        status: "success",
+        data: {
+          [UPSTOX_KEY]: {
+            last_price: "",
+            prev_close_price: "  ",
+            ohlc: { open: "", high: " ", low: null, close: "", volume: "" },
+            average_price: "",
+            net_change: "",
+            last_trade_time: "",
+            oi: "",
+            previous_oi: " "
+          }
+        }
+      })
+    );
+    const result = await service.read({
+      provider: "UPSTOX",
+      component: "quote",
+      instruments: [instrument(UPSTOX_KEY)]
+    });
+    expect(result.snapshots).toEqual([]);
+    expect(result.failures).toEqual([
+      { canonicalId: `canon|${UPSTOX_KEY}`, nativeIdentifier: UPSTOX_KEY, reason: "NO_DATA" }
+    ]);
+  });
+
+  test("WP5F: mismatched mapping is rejected with no fetch", async () => {
+    const catalog = new FakeCatalog([
+      mapping("UPSTOX", UPSTOX_KEY, "canon|DIFFERENT")
+    ]);
+    const { fetch, service } = upstoxHarness(upstoxResponder);
+    const svc = new OnDemandQuoteService({
+      credentials: new FakeCredentials("upstox-token"),
+      catalog: catalog.asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
+    const result = await svc.read({
+      provider: "UPSTOX",
+      component: "quote",
+      instruments: [instrument(UPSTOX_KEY, "canon|REQUESTED")]
+    });
+    expect(result.snapshots).toEqual([]);
+    expect(result.failures).toEqual([
+      { canonicalId: "canon|REQUESTED", nativeIdentifier: UPSTOX_KEY, reason: "MAPPING_MISMATCH" }
+    ]);
+    expect(fetch.calls.length).toBe(0);
+    expect(catalog.reads).toEqual([{ provider: "UPSTOX", nativeIdentifier: UPSTOX_KEY }]);
+  });
+
+  test("WP5F: inactive mapping is rejected with no fetch", async () => {
+    const catalog = new FakeCatalog([
+      mapping("UPSTOX", UPSTOX_KEY, `canon|${UPSTOX_KEY}`, "INACTIVE")
+    ]);
+    const { fetch } = upstoxHarness(upstoxResponder);
+    const svc = new OnDemandQuoteService({
+      credentials: new FakeCredentials("upstox-token"),
+      catalog: catalog.asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
+    const result = await svc.read({
+      provider: "UPSTOX",
+      component: "quote",
+      instruments: [instrument(UPSTOX_KEY)]
+    });
+    expect(result.snapshots).toEqual([]);
+    expect(result.failures).toEqual([
+      { canonicalId: `canon|${UPSTOX_KEY}`, nativeIdentifier: UPSTOX_KEY, reason: "MAPPING_INACTIVE" }
+    ]);
+    expect(fetch.calls.length).toBe(0);
+  });
+
+  test("WP5F: missing mapping is rejected with no fetch", async () => {
+    const catalog = new FakeCatalog([]);
+    const { fetch } = upstoxHarness(upstoxResponder);
+    const svc = new OnDemandQuoteService({
+      credentials: new FakeCredentials("upstox-token"),
+      catalog: catalog.asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
+    const result = await svc.read({
+      provider: "UPSTOX",
+      component: "quote",
+      instruments: [instrument(UPSTOX_KEY)]
+    });
+    expect(result.snapshots).toEqual([]);
+    expect(result.failures).toEqual([
+      { canonicalId: `canon|${UPSTOX_KEY}`, nativeIdentifier: UPSTOX_KEY, reason: "MAPPING_NOT_FOUND" }
+    ]);
+    expect(fetch.calls.length).toBe(0);
+  });
+
+  test("WP5F: valid mapping allows fetch and snapshot is labelled with validated canonical ID", async () => {
+    const canonicalId = "v1|NSE|EQ|EQ|CODE:SBIN";
+    const catalog = new FakeCatalog([
+      mapping("UPSTOX", UPSTOX_KEY, canonicalId, "ACTIVE")
+    ]);
+    const { fetch } = upstoxHarness(upstoxResponder);
+    const svc = new OnDemandQuoteService({
+      credentials: new FakeCredentials("upstox-token"),
+      catalog: catalog.asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
+    const result = await svc.read({
+      provider: "UPSTOX",
+      component: "quote",
+      instruments: [{ canonicalId, nativeIdentifier: UPSTOX_KEY }]
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.snapshots).toHaveLength(1);
+    expect(result.snapshots[0]!.update.canonicalId).toBe(canonicalId);
+    expect(result.snapshots[0]!.update.provenance.source).toBe(ON_DEMAND_PROVENANCE_SOURCE);
+    expect(fetch.calls.length).toBe(1);
   });
 });

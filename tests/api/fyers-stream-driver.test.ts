@@ -62,7 +62,7 @@ class FakeStreamer implements FyersStreamer {
 }
 
 class FakeCredentials implements CredentialStore {
-  constructor(private readonly token: string | null = "appid:test-token") {}
+  constructor(private readonly token: string | null = "raw-access-token") {}
   async get(_provider: ProviderId, _name: string): Promise<string | null> { return this.token; }
   async set(_provider: ProviderId, _name: string, _value: string): Promise<void> {}
   async delete(_provider: ProviderId, _name: string): Promise<void> {}
@@ -73,6 +73,7 @@ class FakeCredentials implements CredentialStore {
 function harness(opts: {
   streamer?: FakeStreamer;
   token?: string | null;
+  appId?: string | null;
   connectTimeoutMs?: number;
   symbolResolver?: (subscription: DriverSubscription) => string;
   instrumentClassResolver?: (subscription: DriverSubscription) => "INDEX" | "MARKET" | "DERIVATIVE";
@@ -100,6 +101,7 @@ function harness(opts: {
   };
   const driver = new FyersStreamDriver({
     credentials,
+    ...(opts.appId === null ? {} : { appId: opts.appId ?? "appid" }),
     now: () => new Date(NOW),
     connectTimeoutMs: opts.connectTimeoutMs ?? 1000,
     streamerFactory: factory,
@@ -164,7 +166,7 @@ function dp(overrides: Record<string, unknown> = {}): Record<string, unknown> {
 const depthUpdates = (u: ComponentUpdate[]): ComponentUpdate[] => u.filter((x) => x.component === "depth");
 const quoteUpdates = (u: ComponentUpdate[]): ComponentUpdate[] => u.filter((x) => x.component === "quote");
 
-describe("FyersStreamDriver — Bun import / offline construction smoke", () => {
+describe("FyersStreamDriver - Bun import / offline construction smoke", () => {
   test("module loads under Bun and constructs without touching the SDK singleton", () => {
     const h = harness();
     expect(h.driver.getConnectionState()).toBe("NOT_STARTED");
@@ -199,7 +201,7 @@ describe("FyersStreamDriver — Bun import / offline construction smoke", () => 
   });
 });
 
-describe("FyersStreamDriver — default bundle translation", () => {
+describe("FyersStreamDriver - default bundle translation", () => {
   test("instrument class is derived from the FYERS native symbol", () => {
     expect(fyersInstrumentClass(INDEX)).toBe("INDEX");
     expect(fyersInstrumentClass("BSE:SENSEX-INDEX")).toBe("INDEX");
@@ -255,7 +257,7 @@ describe("FyersStreamDriver — default bundle translation", () => {
   });
 });
 
-describe("FyersStreamDriver — lifecycle contract", () => {
+describe("FyersStreamDriver - lifecycle contract", () => {
   test("connection state transitions NOT_STARTED -> CONNECTING -> STREAMING -> DISCONNECTED", async () => {
     const h = harness();
     expect(h.driver.getConnectionState()).toBe("NOT_STARTED");
@@ -381,7 +383,7 @@ describe("FyersStreamDriver — lifecycle contract", () => {
   });
 });
 
-describe("FyersStreamDriver — callback forwarding (FYERS-specific mapping)", () => {
+describe("FyersStreamDriver - callback forwarding (FYERS-specific mapping)", () => {
   test("sf yields an observation plus quote and L1 depth components", async () => {
     const h = await connected();
     h.streamer.emit("message", sf());
@@ -496,7 +498,7 @@ describe("FyersStreamDriver — callback forwarding (FYERS-specific mapping)", (
   });
 });
 
-describe("FyersStreamDriver — terminal failure, redaction and delegated cases", () => {
+describe("FyersStreamDriver - terminal failure, redaction and delegated cases", () => {
   test("limit failure reports typed LIMITED before the connection ERROR", async () => {
     const streamer = new FakeStreamer();
     streamer.subscribeError = new Error("FYERS subscription limit exceeded");
@@ -558,5 +560,134 @@ describe("FyersStreamDriver — terminal failure, redaction and delegated cases"
     expect(h.observations).toHaveLength(0);
     expect(h.components).toHaveLength(0);
     expect(h.states).toHaveLength(stateCount);
+  });
+});
+
+describe("FyersStreamDriver — G2 auth format and token-expiry terminal failure", () => {
+  test("raw OAuth access token is composed to appId:accessToken exactly once at SDK factory", async () => {
+    // Faithful to FyersAdapter.completeAuth(): it stores payload.access_token (raw).
+    const rawAccessToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.raw.payload";
+    const appId = "XCXXXXXXM-100";
+    const streamer = new FakeStreamer();
+    const factoryCalls: Array<{ token: string; logPath: string; logging: boolean }> = [];
+    const factory: FyersStreamerFactory = (token, logPath, logging) => {
+      factoryCalls.push({ token, logPath, logging });
+      return streamer;
+    };
+    const credentials = new FakeCredentials(rawAccessToken);
+    const driver = new FyersStreamDriver({
+      credentials,
+      appId,
+      now: () => new Date(NOW),
+      connectTimeoutMs: 1000,
+      streamerFactory: factory
+    });
+    const callbacks: DriverCallbacks = {
+      onObservation: () => {},
+      onConnectionState: () => {}
+    };
+    const pending = driver.start([sub("eq", EQUITY)], callbacks, new AbortController().signal);
+    await flush();
+    streamer.emit("connect");
+    await pending;
+    expect(factoryCalls).toHaveLength(1);
+    expect(factoryCalls[0]!.token).toBe(`${appId}:${rawAccessToken}`);
+    expect(factoryCalls[0]!.token).not.toContain(`${appId}:${appId}:`);
+    driver.stop();
+  });
+
+  test("fails closed when appId is missing", async () => {
+    const h = harness({ appId: null });
+    await expect(
+      h.driver.start([sub("eq", EQUITY)], h.callbacks, new AbortController().signal)
+    ).rejects.toThrow(/app ID is not configured/i);
+    expect(h.factoryCalls).toHaveLength(0);
+  });
+
+  test("fails closed when stored token is already combined appId:token", async () => {
+    const h = harness({ token: "XCXXXXXXM-100:already-combined" });
+    await expect(
+      h.driver.start([sub("eq", EQUITY)], h.callbacks, new AbortController().signal)
+    ).rejects.toThrow(/raw token/i);
+    expect(h.factoryCalls).toHaveLength(0);
+  });
+
+  test("token expiry reports typed terminal failure and does not trigger repeated same-process createDriver/getInstance", async () => {
+    // This test proves the driver emits a non-retryable terminal failure on token
+    // expiry and, when wired through the real StreamSupervisor, the supervisor does
+    // not create new driver instances / call getInstance repeatedly in the same process.
+    const { StreamSupervisor } = await import("../../apps/api/src/stream-supervisor");
+    const { MarketDataService } = await import("../../packages/market-core/src/index");
+
+    const streamer = new FakeStreamer();
+    let createDriverCalls = 0;
+    let factoryCalls = 0;
+    const factory: FyersStreamerFactory = (_token, _logPath, _logging) => {
+      factoryCalls++;
+      return streamer;
+    };
+
+    const service = new MarketDataService({
+      now: () => new Date(NOW),
+      policy: { openMaxAgeMs: 15_000, unknownMaxAgeMs: 5_000, maxRetainedObservationAgeMs: 60_000 },
+      maxInstruments: 10,
+      session: () => "OPEN"
+    });
+    service.track("eq");
+
+    const subscriptions = {
+      load: async () => ({ generation: 1, selections: [{ canonicalId: "eq", enabled: true }] }),
+      replace: async () => 1
+    };
+    const catalog = {
+      getInstrumentByCanonicalId: async () => ({ canonicalId: "eq" }),
+      listMappingsByCanonicalId: async () => [{ provider: "FYERS", status: "ACTIVE", nativeIdentifier: EQUITY }]
+    };
+
+    const supervisor = new StreamSupervisor({
+      service: service as any,
+      subscriptions: subscriptions as any,
+      catalog: catalog as any,
+      provider: "FYERS",
+      reconnect: { maxAttempts: 5, baseDelayMs: 1 },
+      random: () => 0,
+      createDriver: () => {
+        createDriverCalls++;
+        return new FyersStreamDriver({
+          credentials: new FakeCredentials("raw-access-token"),
+          appId: "appid",
+          now: () => new Date(NOW),
+          connectTimeoutMs: 1000,
+          streamerFactory: factory
+        });
+      }
+    });
+
+    const startPromise = supervisor.start();
+    await flush();
+    await flush();
+    // Driver connected
+    streamer.emit("connect");
+    await startPromise;
+    await flush();
+
+    expect(createDriverCalls).toBe(1);
+    expect(factoryCalls).toBe(1);
+
+    // Token expiry signal from SDK (error code -16 / expired token)
+    streamer.emit("error", { code: -16, message: "access token expired" });
+    await flush();
+    await Bun.sleep(20);
+    await flush();
+
+    const view = supervisor.getView();
+    expect(view.runtime.lastError).toContain("process restart required");
+    expect(view.runtime.connectionState).toBe("ERROR");
+    // Terminal failure: no repeated same-process driver creation / getInstance.
+    expect(createDriverCalls).toBe(1);
+    expect(factoryCalls).toBe(1);
+    expect(supervisor.getLimitedGeneration()).toBe(1);
+
+    supervisor.stop();
   });
 });

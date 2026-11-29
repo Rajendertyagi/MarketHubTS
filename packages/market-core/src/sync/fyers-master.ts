@@ -26,12 +26,16 @@ export const FYERS_SOURCE = "FYERS_SYMBOL_MASTER";
  * Exact scope tuples actually imported. `segment` is the source file segment.
  * FO futures (`optType === "XX"`) are declared together with the import itself
  * (WP5I §7.9): reconciliation only examines ACTIVE mappings whose
- * (exchange, segment, category) matches a tuple here. This is a bounded
- * product scope, not a full-exchange claim.
+ * (exchange, segment, category) matches a tuple here. BSE stock futures are
+ * explicitly out of product scope (PRODUCT_REQUIREMENTS.md §4.2) and are
+ * excluded from both import and reconciliation coverage so a previously-active
+ * BSE stock-futures mapping is never retired by a snapshot that correctly omits
+ * that out-of-scope category. This is a bounded product scope, not a
+ * full-exchange claim.
  */
 export const FYERS_COVERAGE: ProviderCoverageTuple[] = [
   { exchange: "NSE", segment: "NSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
-  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
+  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "INDEX_FUTURE"] },
   { exchange: "NSE", segment: "NSE_CM", instrumentCategories: ["EQUITY", "INDEX"] },
   { exchange: "BSE", segment: "BSE_CM", instrumentCategories: ["EQUITY", "INDEX"] }
 ];
@@ -515,12 +519,17 @@ export class FyersImportAccumulator {
       report.inScopeBySegment[segment] = (report.inScopeBySegment[segment] ?? 0) + 1;
     }
 
-    // Honest gaps: declared FO segment/category pairs with no imported future.
+    // Honest gaps: declared FO futures segment/category pairs with no imported
+    // future. Driven by declared coverage so out-of-scope pairs (e.g. BSE
+    // STOCK_FUTURE, excluded by PRODUCT_REQUIREMENTS.md §4.2) are not reported
+    // as gaps.
     const futuresGaps: string[] = [];
-    for (const segment of ["NSE_FO", "BSE_FO"]) {
-      for (const category of ["INDEX_FUTURE", "STOCK_FUTURE"]) {
-        if ((futuresBySegmentCategory[`${segment}/${category}`] ?? 0) === 0) {
-          futuresGaps.push(`${segment}/${category}`);
+    for (const tuple of FYERS_COVERAGE) {
+      if (tuple.segment !== "NSE_FO" && tuple.segment !== "BSE_FO") continue;
+      for (const category of tuple.instrumentCategories) {
+        if (category !== "INDEX_FUTURE" && category !== "STOCK_FUTURE") continue;
+        if ((futuresBySegmentCategory[`${tuple.segment}/${category}`] ?? 0) === 0) {
+          futuresGaps.push(`${tuple.segment}/${category}`);
         }
       }
     }

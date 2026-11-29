@@ -94,4 +94,102 @@ describe("UpstoxHistoricalAdapter", () => {
     (adapter as any).fetchImpl = async () => json({ status: "success", data: { candles: [] } });
     expect((await adapter.fetchCandles(request())).candles.length).toBe(0);
   });
+
+  test("multi-chunk 1m range splits into provider-compliant requests, merges, dedups, and preserves boundaries", async () => {
+    const calls: string[] = [];
+    const candle = (iso: string, close: number) => [iso, 10, 12, 9, close, 100, 5];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => {
+        const url = String(u);
+        calls.push(url);
+        // Return a boundary candle that will appear in adjacent chunks to prove dedup.
+        if (calls.length === 1) {
+          return json({ status: "success", data: { candles: [candle("2026-01-10T09:15:00+05:30", 101), candle("2026-01-31T09:15:00+05:30", 199)] } });
+        }
+        if (calls.length === 2) {
+          return json({ status: "success", data: { candles: [candle("2026-01-31T09:15:00+05:30", 299), candle("2026-02-10T09:15:00+05:30", 102)] } });
+        }
+        return json({ status: "success", data: { candles: [candle("2026-03-01T09:15:00+05:30", 103)] } });
+      }
+    });
+    const outcome = await adapter.fetchCandles(request({
+      interval: "1m",
+      fromMs: Date.parse("2026-01-01T00:00:00.000Z"),
+      toMs: Date.parse("2026-03-15T00:00:00.000Z")
+    }));
+    expect(calls.length).toBe(3);
+    // All requests are V3 1-minute endpoint.
+    for (const url of calls) expect(url).toContain("/v3/historical-candle/NSE_EQ%7CINE848E01016/minutes/1/");
+    // Boundaries: chunks cover the full requested range without gaps.
+    // Date params are IST YYYY-MM-DD path segments: .../{unit}/{interval}/{to}/{from}
+    const dateParams = calls.map((u) => {
+      const parts = u.split("/");
+      return { to: parts[parts.length - 2]!, from: parts[parts.length - 1]! };
+    });
+    expect(dateParams[0]!.from).toBe("2026-01-01");
+    expect(dateParams[2]!.to).toBe("2026-03-15");
+    // Contiguous coverage: no gap larger than 1 day between chunks
+    // (ms-level chunking can map to same/adjacent IST boundary date; dedup handles overlap).
+    for (let i = 1; i < dateParams.length; i++) {
+      const prevTo = Date.parse(`${dateParams[i - 1]!.to}T00:00:00Z`);
+      const nextFrom = Date.parse(`${dateParams[i]!.from}T00:00:00Z`);
+      expect(nextFrom).toBeLessThanOrEqual(prevTo + 2 * 24 * 60 * 60 * 1000);
+      expect(nextFrom).toBeGreaterThanOrEqual(prevTo); // no backward jump
+    }
+
+    // Dedup by tsMs: the 2026-01-31 candle appears in chunk 1 and 2, first wins.
+    const jan31 = outcome.candles.filter((c) => c.tsMs === Date.parse("2026-01-31T09:15:00+05:30"));
+    expect(jan31.length).toBe(1);
+    expect(jan31[0]!.close).toBe(199); // first-write-wins
+    // No fabricated candles: only the 4 unique timestamps we returned.
+    expect(outcome.candles.map((c) => c.close).sort((a, b) => a - b)).toEqual([101, 102, 103, 199]);
+    expect(outcome.candles.every((c) => c.provider === "UPSTOX")).toBe(true);
+  });
+
+  test("multi-chunk respects cooldown/throttle between chunks and does not issue further requests", async () => {
+    const calls: string[] = [];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => {
+        calls.push(String(u));
+        if (calls.length === 1) {
+          return json({ status: "success", data: { candles: [["2026-01-10T09:15:00+05:30", 10, 12, 9, 11, 100, 0]] } });
+        }
+        return json({}, 429, { "retry-after": "5" });
+      }
+    });
+    await expect(adapter.fetchCandles(request({
+      interval: "1m",
+      fromMs: Date.parse("2026-01-01T00:00:00.000Z"),
+      toMs: Date.parse("2026-03-15T00:00:00.000Z")
+    }))).rejects.toThrow("TRANSIENT_THROTTLE_429");
+    expect(calls.length).toBe(2); // first succeeded, second throttled, third not attempted
+    expect(adapter.getCooldown().notBeforeMs).toBe(NOW + 5000);
+  });
+
+  test("active futures historical candles (non-expired FO) use V3 endpoint and parse normally", async () => {
+    let url = "";
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => {
+        url = String(u);
+        return json({ status: "success", data: { candles: [["2026-01-02T09:15:00+05:30", 24000, 24100, 23900, 24050, 150000, 2500000]] } });
+      }
+    });
+    const outcome = await adapter.fetchCandles(request({
+      canonicalId: "v1|NSE|FO|FUT|CODE:NIFTY|EXP:2026-01-27",
+      nativeIdentifier: "NSE_FO|49231",
+      interval: "5m",
+      expired: false,
+      fromMs: Date.parse("2026-01-01T00:00:00.000Z"),
+      toMs: Date.parse("2026-01-05T00:00:00.000Z")
+    }));
+    expect(url).toContain("/v3/historical-candle/NSE_FO%7C49231/minutes/5/");
+    expect(url).not.toContain("/v2/expired-instruments");
+    expect(outcome.candles.length).toBe(1);
+    expect(outcome.candles[0]!.close).toBe(24050);
+    expect(outcome.candles[0]!.oi).toBe(2500000);
+    expect(outcome.candles[0]!.provider).toBe("UPSTOX");
+  });
 });

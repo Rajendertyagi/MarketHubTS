@@ -94,9 +94,9 @@ describe("FyersHistoricalAdapter", () => {
     expect(outcome.noData).toBe(true);
   });
 
-  test("422 is request-specific; 403 is entitlement; 429 sets Data API cooldown", async () => {
+  test("422 is classified as a clear date-limit/range result; 403 is entitlement; 429 sets Data API cooldown", async () => {
     const bad = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({ code: -50 }, 422) });
-    await expect(bad.fetchCandles(request())).rejects.toThrow("REQUEST_SPECIFIC_422");
+    await expect(bad.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
     const forbidden = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({}, 403) });
     await expect(forbidden.fetchCandles(request())).rejects.toThrow("ENTITLEMENT_REQUIRED");
     const throttled = new FyersHistoricalAdapter({ token: "t", now: () => NOW, fetchImpl: async () => json({}, 429, { "retry-after": "5" }) });
@@ -179,5 +179,105 @@ describe("FyersHistoricalAdapter", () => {
     expect(other.cooldown.dataApi.notBeforeMs).toBeNull();
     expect(other.cooldown.accountBlock.notBeforeMs).toBeNull();
     expect((await other.history.fetchCandles(request())).candles.length).toBe(0);
+  });
+
+  test("multi-chunk intraday range splits into 100-day requests, merges, dedups, and preserves boundaries", async () => {
+    const calls: URL[] = [];
+    const day = 24 * 60 * 60 * 1000;
+    const fromMs = Date.parse("2026-01-01T00:00:00.000Z");
+    const toMs = fromMs + 250 * day; // 250 days => 3 chunks (100,100,50)
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => {
+        const url = new URL(String(u));
+        calls.push(url);
+        const rf = Number(url.searchParams.get("range_from"));
+        // Return a boundary candle duplicated across chunk 1 and 2 to prove dedup.
+        if (calls.length === 1) {
+          // Second candle sits at the chunk boundary (same ts as chunk 2's first) to prove dedup.
+          return json({ s: "ok", candles: [[rf + 60, 10, 11, 9, 10.5, 100, 0], [rf + 86400 * 100 - 60, 20, 21, 19, 20.5, 200, 0]] });
+        }
+        if (calls.length === 2) {
+          return json({ s: "ok", candles: [[rf - 60, 20, 21, 19, 999, 200, 0], [rf + 3600, 30, 31, 29, 30.5, 300, 0]] });
+        }
+        return json({ s: "ok", candles: [[rf + 60, 40, 41, 39, 40.5, 400, 0]] });
+      }
+    });
+    const outcome = await adapter.fetchCandles(request({ interval: "5m", fromMs, toMs }));
+    expect(calls.length).toBe(3);
+    for (const url of calls) {
+      expect(`${url.origin}${url.pathname}`).toBe("https://api-t1.fyers.in/data/history");
+      expect(url.searchParams.get("resolution")).toBe("5");
+      expect(url.searchParams.get("date_format")).toBe("0");
+    }
+    // Boundaries: contiguous, no gap, full coverage.
+    const ranges = calls.map((u) => ({
+      from: Number(u.searchParams.get("range_from")),
+      to: Number(u.searchParams.get("range_to"))
+    }));
+    expect(ranges[0]!.from).toBe(Math.floor(fromMs / 1000));
+    expect(ranges[2]!.to).toBe(Math.floor(toMs / 1000));
+    for (let i = 1; i < ranges.length; i++) {
+      expect(ranges[i]!.from).toBe(ranges[i - 1]!.to + 1); // contiguous seconds, no overlap
+    }
+    // Each chunk span <= 100 days.
+    for (const r of ranges) expect(r.to - r.from).toBeLessThanOrEqual(100 * 24 * 60 * 60);
+
+    // Dedup by tsMs: boundary candle from chunk 2 has close 999 but first-write-wins keeps 20.5.
+    const boundaryTs = (ranges[1]!.from - 60) * 1000;
+    const dupes = outcome.candles.filter((c) => c.tsMs === boundaryTs);
+    expect(dupes.length).toBe(1);
+    expect(dupes[0]!.close).toBe(20.5);
+    // No fabricated candles: only 4 unique timestamps.
+    expect(outcome.candles.length).toBe(4);
+    expect(outcome.candles.every((c) => c.provider === "FYERS")).toBe(true);
+  });
+
+  test("multi-chunk respects cooldown/throttle between chunks and does not issue further requests", async () => {
+    const calls: string[] = [];
+    const day = 24 * 60 * 60 * 1000;
+    const fromMs = Date.parse("2026-01-01T00:00:00.000Z");
+    const toMs = fromMs + 250 * day;
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => {
+        calls.push(String(u));
+        if (calls.length === 1) {
+          return json({ s: "ok", candles: [[Math.floor(fromMs / 1000) + 60, 10, 11, 9, 10.5, 100, 0]] });
+        }
+        return json({}, 429, { "retry-after": "5" });
+      }
+    });
+    await expect(adapter.fetchCandles(request({ interval: "5m", fromMs, toMs }))).rejects.toThrow("TRANSIENT_THROTTLE_429");
+    expect(calls.length).toBe(2); // first succeeded, second throttled, third not attempted
+    expect(adapter.getCooldown().dataApi.notBeforeMs).toBe(NOW + 5000);
+  });
+
+  test("active futures historical candles (non-expired FO) use regular endpoint with cont_flag/oi_flag", async () => {
+    let url = "";
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => {
+        url = String(u);
+        return json({ s: "ok", candles: [[1767225600, 24000, 24100, 23900, 24050, 150000, 2500000]] });
+      }
+    });
+    const outcome = await adapter.fetchCandles(request({
+      canonicalId: "v1|NSE|FO|FUT|CODE:NIFTY|EXP:2026-05-26",
+      nativeIdentifier: "NSE:NIFTY26MAYFUT",
+      interval: "15m",
+      expired: false
+    }));
+    const parsed = new URL(url);
+    expect(`${parsed.origin}${parsed.pathname}`).toBe("https://api-t1.fyers.in/data/history");
+    expect(parsed.searchParams.get("symbol")).toBe("NSE:NIFTY26MAYFUT");
+    expect(parsed.searchParams.get("resolution")).toBe("15");
+    expect(parsed.searchParams.get("cont_flag")).toBe("1");
+    expect(parsed.searchParams.get("oi_flag")).toBe("1");
+    expect(parsed.searchParams.get("include_oi")).toBeNull();
+    expect(outcome.candles.length).toBe(1);
+    expect(outcome.candles[0]!.close).toBe(24050);
+    expect(outcome.candles[0]!.oi).toBe(2500000);
+    expect(outcome.candles[0]!.provider).toBe("FYERS");
   });
 });

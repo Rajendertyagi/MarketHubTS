@@ -47,6 +47,52 @@ function mapFyersResolution(interval: string, expired: boolean): string | null {
   return null;
 }
 
+/**
+ * FYERS historical-data per-request limits (official docs, accessed 2026-11-29):
+ * https://fyers.in/api-docs/v3/api/market-data/historical-data/
+ * - Intraday 1-240 min resolutions: up to 100 days per request
+ * - 1D/1W/1M resolutions: up to 366 days per request
+ * Seconds resolutions (30 trading days) are not part of canonical intervals.
+ */
+function fyersMaxChunkMs(interval: string): number {
+  if (interval === "1D" || interval === "1W" || interval === "1M") {
+    return 366 * 24 * 60 * 60 * 1000;
+  }
+  // Canonical intraday minute intervals (1m..240m).
+  return 100 * 24 * 60 * 60 * 1000;
+}
+
+function splitFyersRange(fromMs: number, toMs: number, maxChunkMs: number): Array<{ fromMs: number; toMs: number }> {
+  if (fromMs > toMs) return [{ fromMs, toMs }];
+  if (!Number.isFinite(maxChunkMs) || maxChunkMs <= 0) return [{ fromMs, toMs }];
+  const chunks: Array<{ fromMs: number; toMs: number }> = [];
+  let cursor = fromMs;
+  while (cursor <= toMs) {
+    const chunkEnd = Math.min(cursor + maxChunkMs - 1, toMs);
+    if (chunkEnd < cursor) {
+      chunks.push({ fromMs: cursor, toMs: cursor });
+      cursor = cursor + 1;
+      continue;
+    }
+    chunks.push({ fromMs: cursor, toMs: chunkEnd });
+    if (chunkEnd >= toMs) break;
+    const next = chunkEnd + 1;
+    if (next <= cursor) break;
+    cursor = next;
+  }
+  return chunks.length > 0 ? chunks : [{ fromMs, toMs }];
+}
+
+function mergeDedupCandles(chunks: HistoricalCandle[][]): HistoricalCandle[] {
+  const byTs = new Map<number, HistoricalCandle>();
+  for (const chunk of chunks) {
+    for (const candle of chunk) {
+      if (!byTs.has(candle.tsMs)) byTs.set(candle.tsMs, candle);
+    }
+  }
+  return [...byTs.values()].sort((a, b) => a.tsMs - b.tsMs);
+}
+
 /** FYERS category-scoped cooldown (Data APIs) plus a separate account-level REST block. */
 export type FyersCooldown = FyersRestCooldown;
 
@@ -78,13 +124,38 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
     const resolution = mapFyersResolution(request.interval, Boolean(request.expired));
     if (!resolution) throw new Error(`UNSUPPORTED_RESOLUTION:${request.interval}`);
 
+    const chunks = splitFyersRange(request.fromMs, request.toMs, fyersMaxChunkMs(request.interval));
+    const chunkCandles: HistoricalCandle[][] = [];
+    let allNoData = true;
+
+    for (const chunk of chunks) {
+      const chunkBlocked = fyersBlockReason(this.cooldown, this.now());
+      if (chunkBlocked === "ACCOUNT_BLOCK") throw new Error("FYERS_ACCOUNT_BLOCK");
+      if (chunkBlocked === "DATA_API_COOLDOWN") throw new Error("FYERS_DATA_API_COOLDOWN");
+
+      const outcome = await this.fetchSingleChunk(request, chunk.fromMs, chunk.toMs, native, resolution);
+      chunkCandles.push(outcome.candles);
+      if (outcome.noData !== true) allNoData = false;
+    }
+
+    const candles = mergeDedupCandles(chunkCandles);
+    return allNoData ? { candles, noData: true } : { candles };
+  }
+
+  private async fetchSingleChunk(
+    request: CandleRangeRequest,
+    fromMs: number,
+    toMs: number,
+    native: string,
+    resolution: string
+  ): Promise<HistoricalFetchOutcome> {
     const path = request.expired ? "/history/fno/expired/historical-data" : "/history";
     const params = new URLSearchParams({
       symbol: native,
       resolution,
       date_format: "0", // epoch seconds
-      range_from: String(Math.floor(request.fromMs / 1000)),
-      range_to: String(Math.floor(request.toMs / 1000))
+      range_from: String(Math.floor(fromMs / 1000)),
+      range_to: String(Math.floor(toMs / 1000))
     });
     if (request.expired) {
       params.set("include_oi", "1");
@@ -116,7 +187,7 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
     }
     if (!response.ok) {
       if (response.status === 403) throw new Error("ENTITLEMENT_REQUIRED");
-      if (response.status === 422) throw new Error("REQUEST_SPECIFIC_422");
+      if (response.status === 422) throw new Error("RANGE_EXCEEDS_PROVIDER_LIMIT:FYERS_HTTP_422");
       throw new Error(`FYERS_HTTP_${response.status}`);
     }
     let payload: unknown;

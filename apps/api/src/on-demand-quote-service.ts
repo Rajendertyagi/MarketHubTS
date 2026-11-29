@@ -26,6 +26,7 @@ import {
   fetchWithRetry,
   fetchWithTimeout,
   sanitizeError,
+  type CatalogRepository,
   type FetchLike
 } from "@markethub/market-core";
 
@@ -91,7 +92,10 @@ export type OnDemandFailureReason =
   | "NO_DATA"
   | "SYMBOL_ERROR"
   | "MALFORMED_RESPONSE"
-  | "HTTP_ERROR";
+  | "HTTP_ERROR"
+  | "MAPPING_MISMATCH"
+  | "MAPPING_NOT_FOUND"
+  | "MAPPING_INACTIVE";
 
 export interface OnDemandFailure {
   canonicalId: string;
@@ -117,6 +121,15 @@ export interface OnDemandQuoteServiceOptions {
   credentials: CredentialStore;
   /** Non-secret FYERS settings (app id, persisted token expiry). */
   settings?: ProviderSettings;
+  /**
+   * Canonical catalogue used to validate that each requested
+   * (provider, nativeIdentifier) maps to the supplied canonicalId before any
+   * provider fetch. When present, mismatched/inactive/missing mappings are
+   * rejected with a value-free failure and no fetch occurs. When omitted, the
+   * identity check is skipped (legacy/test seam); production composition must
+   * pass a catalogue so the invariant is enforced in real use.
+   */
+  catalog?: CatalogRepository;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: () => number;
@@ -134,6 +147,7 @@ function isRecord(value: unknown): value is Record<string, any> {
 
 function num(value: unknown): number | null {
   if (value === null || value === undefined) return null;
+  if (typeof value === "string" && value.trim() === "") return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -469,18 +483,52 @@ export class OnDemandQuoteService {
     }
     if (instruments.length === 0) return { snapshots: [], failures: invalidInstrumentFailures };
 
+    // Identity validation: when a catalogue seam is present, prove each
+    // (provider, nativeIdentifier) is an ACTIVE mapping for the supplied
+    // canonicalId before any credential read or provider fetch. This prevents a
+    // mismatched pair from returning one instrument's data under another
+    // instrument's identity. When no catalogue is injected (legacy/test seam),
+    // validation is skipped; production composition must pass a catalogue.
+    const validatedInstruments: OnDemandInstrument[] = [];
+    const identityFailures: OnDemandFailure[] = [];
+    if (this.options.catalog) {
+      const checks = await Promise.all(
+        instruments.map(async (instrument) => {
+          const mapping = await this.options.catalog!.getMapping(request.provider, instrument.nativeIdentifier);
+          return { instrument, mapping };
+        })
+      );
+      for (const { instrument, mapping } of checks) {
+        if (!mapping) {
+          identityFailures.push({ ...instrument, reason: "MAPPING_NOT_FOUND" });
+        } else if (mapping.canonicalId !== instrument.canonicalId) {
+          identityFailures.push({ ...instrument, reason: "MAPPING_MISMATCH" });
+        } else if (mapping.status !== "ACTIVE") {
+          identityFailures.push({ ...instrument, reason: "MAPPING_INACTIVE" });
+        } else {
+          validatedInstruments.push(instrument);
+        }
+      }
+    } else {
+      validatedInstruments.push(...instruments);
+    }
+
+    if (validatedInstruments.length === 0) {
+      return { snapshots: [], failures: [...invalidInstrumentFailures, ...identityFailures] };
+    }
+
     // Request-time credential retrieval: a rotated token is observed on the
     // next call without reconstructing this service or any other component.
     const credential = await this.readCredential(request.provider);
     if (!credential.ok) {
-      const result = allFailures(instruments, credential.reason);
-      result.failures.unshift(...invalidInstrumentFailures);
+      const result = allFailures(validatedInstruments, credential.reason);
+      result.failures.unshift(...invalidInstrumentFailures, ...identityFailures);
       return result;
     }
 
     const snapshots: OnDemandSnapshot[] = [];
-    const failures: OnDemandFailure[] = [];
-    for (const batch of chunk(instruments, this.batchLimit(request))) {
+    const failures: OnDemandFailure[] = [...invalidInstrumentFailures, ...identityFailures];
+    for (const batch of chunk(validatedInstruments, this.batchLimit(request))) {
       try {
         const outcome = await this.fetchBatch(request.provider, request.component, batch, credential.authorization);
         snapshots.push(...outcome.snapshots);
@@ -491,7 +539,6 @@ export class OnDemandQuoteService {
         failures.push(...allFailures(batch, reason).failures);
       }
     }
-    if (invalidInstrumentFailures.length > 0) failures.unshift(...invalidInstrumentFailures);
     return { snapshots, failures };
   }
 

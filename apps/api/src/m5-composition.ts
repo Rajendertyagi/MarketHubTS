@@ -141,9 +141,13 @@ export interface M5ReadServices {
 }
 
 export type M5ReadServicesRequest =
-  | { readonly mode: "locked" }
+  | { readonly mode: "locked"; catalog?: import("@markethub/market-core").CatalogRepository }
   | ({ readonly mode: "live" } & LiveRestProviderOptions & {
-    /** Required for Upstox futures-chain derivation from WP5I catalogue rows. */
+    /**
+     * Canonical catalogue. Required for Upstox futures-chain derivation from
+     * WP5I rows and for on-demand identity validation (WP5F) so a mismatched
+     * canonical/native pair cannot be fetched or mislabelled.
+     */
     catalog?: import("@markethub/market-core").CatalogRepository;
   });
 
@@ -162,7 +166,9 @@ export function createM5ReadServices(request: M5ReadServicesRequest): M5ReadServ
     ...(now ? { now } : {})
   };
   return {
-    onDemand: new OnDemandQuoteService({ credentials, settings, ...common }),
+    onDemand: new OnDemandQuoteService({
+      credentials, settings, ...(catalog ? { catalog } : {}), ...common
+    }),
     futuresChain: new FuturesChainService({
       credentials, settings, ...(catalog ? { catalog } : {}), ...common
     })

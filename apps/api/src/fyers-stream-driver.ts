@@ -60,6 +60,11 @@ export function fyersDepthForBundle(instrumentClass: FyersInstrumentClass): bool
 
 export interface FyersDriverOptions {
   credentials: CredentialStore;
+  /**
+   * FYERS app ID used to compose the SDK token as `appId:accessToken`.
+   * The stored credential remains the raw OAuth access token.
+   */
+  appId?: string;
   logPath?: string;
   now?: () => Date;
   streamerFactory?: FyersStreamerFactory;
@@ -115,6 +120,7 @@ export class FyersStreamDriver implements StreamingDriver {
       ?? ((subscription) => fyersInstrumentClass(subscription.nativeIdentifier));
     this.stream = new FyersMarketDataStream({
       credentials: options.credentials,
+      ...(options.appId ? { appId: options.appId } : {}),
       ...(options.logPath ? { logPath: options.logPath } : {}),
       ...(options.now ? { now: options.now } : {}),
       ...(options.streamerFactory ? { streamerFactory: options.streamerFactory } : {}),

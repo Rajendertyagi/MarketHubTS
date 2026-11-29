@@ -187,7 +187,8 @@ describe("provider driver factory — live mode construction with injected seams
     const streamer = new FakeFyersStreamer();
     const driver = createFyersDriver({
       mode: "live",
-      credentials: new FakeCredentials("appid:test-token"),
+      credentials: new FakeCredentials("raw-access-token"),
+      appId: "appid",
       now: () => new Date(NOW),
       streamerFactory: () => streamer
     });
@@ -300,7 +301,7 @@ function compositionHarness(modes: { upstox?: "live" | "locked"; fyers?: "live" 
   const fyersDriver = fyersMode === "locked"
     ? createFyersDriver({ mode: "locked" })
     : createFyersDriver({
-      mode: "live", credentials: new FakeCredentials("appid:test-token"), now: () => new Date(NOW),
+      mode: "live", credentials: new FakeCredentials("raw-access-token"), appId: "appid", now: () => new Date(NOW),
       streamerFactory: () => fyersStreamer
     });
   const reconnect = { maxAttempts: 0, baseDelayMs: 1 };

@@ -144,6 +144,22 @@ export interface UnmappedFuturesNotice {
   note: string;
 }
 
+/**
+ * Honest handling of a contract whose expiry is present but invalid/malformed
+ * and cannot be converted to a source-driven calendar date. The contract is
+ * excluded from the current chain rather than returned with a fabricated or
+ * null-as-current expiry.
+ */
+export interface InvalidFuturesNotice {
+  provider: ProviderId;
+  canonicalId: string | null;
+  nativeIdentifier: string;
+  /** Raw provider expiry value as received (epoch seconds/string), when safe to echo. */
+  rawExpiry: unknown;
+  reason: "INVALID_EXPIRY";
+  note: string;
+}
+
 export interface FuturesChainResult {
   provider: ProviderId;
   underlyingSymbol: string;
@@ -155,6 +171,8 @@ export interface FuturesChainResult {
   expired: ExpiredFuturesNotice[];
   /** Imported futures rows that could not be quoted (no active UPSTOX mapping). */
   unmapped: UnmappedFuturesNotice[];
+  /** Contracts excluded because their expiry was present but invalid/malformed. */
+  invalid: InvalidFuturesNotice[];
   receivedAtMs: number;
 }
 
@@ -262,6 +280,22 @@ function unmappedNotice(
   };
 }
 
+function invalidExpiryNotice(
+  provider: ProviderId,
+  canonicalId: string | null,
+  nativeIdentifier: string,
+  rawExpiry: unknown
+): InvalidFuturesNotice {
+  return {
+    provider,
+    canonicalId,
+    nativeIdentifier,
+    rawExpiry,
+    reason: "INVALID_EXPIRY",
+    note: "Contract excluded from the current chain because its expiry is present but invalid/malformed; expiry was not fabricated."
+  };
+}
+
 // --- The service ---
 
 export class FuturesChainService {
@@ -366,6 +400,7 @@ export class FuturesChainService {
 
     const contracts: FuturesChainContract[] = [];
     const expired: ExpiredFuturesNotice[] = [];
+    const invalid: InvalidFuturesNotice[] = [];
     for (const entry of body.data) {
       if (!isRecord(entry)) continue;
       const nativeIdentifier = typeof entry.symbol === "string" ? entry.symbol : "";
@@ -374,9 +409,13 @@ export class FuturesChainService {
       if (entry.expiry === "" || entry.expiry === undefined || entry.expiry === null) continue;
 
       const expiryDate = epochSecondsToIsoDate(entry.expiry);
-      if (request.expiryDate !== undefined && expiryDate !== request.expiryDate) continue;
       const canonicalId = await this.resolveCanonicalId("FYERS", nativeIdentifier);
-      if (expiryDate !== null && expiryDate < today) {
+      if (expiryDate === null) {
+        invalid.push(invalidExpiryNotice("FYERS", canonicalId, nativeIdentifier, entry.expiry));
+        continue;
+      }
+      if (request.expiryDate !== undefined && expiryDate !== request.expiryDate) continue;
+      if (expiryDate < today) {
         expired.push(expiredNotice("FYERS", canonicalId, nativeIdentifier, expiryDate));
         continue;
       }
@@ -404,6 +443,7 @@ export class FuturesChainService {
       contracts,
       expired,
       unmapped: [],
+      invalid,
       receivedAtMs
     };
   }
@@ -561,6 +601,7 @@ export class FuturesChainService {
       contracts,
       expired,
       unmapped,
+      invalid: [],
       receivedAtMs
     };
   }

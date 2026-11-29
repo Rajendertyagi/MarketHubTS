@@ -20,11 +20,15 @@ export const UPSTOX_SOURCE = "UPSTOX_BOD_MASTER";
  * of the same declaration as the import itself (WP5I §7.9): reconciliation
  * only examines ACTIVE mappings whose (exchange, segment, category) matches a
  * tuple here, so the tuple change and the futures import must land together.
+ * BSE stock futures are explicitly out of product scope
+ * (PRODUCT_REQUIREMENTS.md §4.2) and are excluded from both import and
+ * reconciliation coverage so a previously-active BSE stock-futures mapping is
+ * never retired by a snapshot that correctly omits that out-of-scope category.
  * This is a bounded product scope, not a full-exchange claim.
  */
 export const UPSTOX_COVERAGE: ProviderCoverageTuple[] = [
   { exchange: "NSE", segment: "NSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
-  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
+  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "INDEX_FUTURE"] },
   { exchange: "NSE", segment: "NSE_EQ", instrumentCategories: ["EQUITY"] },
   { exchange: "NSE", segment: "NSE_INDEX", instrumentCategories: ["INDEX"] },
   { exchange: "BSE", segment: "BSE_EQ", instrumentCategories: ["EQUITY"] },
@@ -269,9 +273,18 @@ export class UpstoxImportAccumulator {
     // its underlying key to the referenced set, even if the row later fails
     // exchange/key validation. WP5I extends this to accepted futures rows so a
     // futures-only underlying is imported even when no option references it.
+    // BSE stock futures are out of product scope regardless of underlying
+    // symbol (PRODUCT_REQUIREMENTS.md §4.2); do not let them force-import an
+    // underlying that no in-scope option/future references.
     if (isFoOption || futureCategory) {
-      const underlyingKey = str(row.underlying_key);
-      if (underlyingKey) this.referencedUnderlyingKeys.add(underlyingKey);
+      const exchange = exchangeOf(row);
+      const outOfUniverseStockFuture = futureCategory === "STOCK_FUTURE"
+        && exchange !== undefined
+        && !isFutureUnderlyingInProductUniverse(futureCategory, exchange, "");
+      if (!outOfUniverseStockFuture) {
+        const underlyingKey = str(row.underlying_key);
+        if (underlyingKey) this.referencedUnderlyingKeys.add(underlyingKey);
+      }
     }
 
     if (category) {
@@ -495,6 +508,15 @@ export class UpstoxImportAccumulator {
     // shared report so `validateCompleteImportReport` blocks reconciliation.
     for (const f of this.futureCandidates) {
       const { row, segment, exchange, instrumentKey, instrumentType, category } = f;
+      // BSE stock futures are out of product scope regardless of underlying
+      // symbol (PRODUCT_REQUIREMENTS.md §4.2). Gate before underlying
+      // resolution so an excluded row cannot force-import its underlying or be
+      // misreported as unresolved when the underlying was correctly not imported.
+      if (category === "STOCK_FUTURE" && !isFutureUnderlyingInProductUniverse(category, exchange, "")) {
+        report.skippedOutOfScope++;
+        this.noteFutureSkip("FUTURE_UNDERLYING_OUT_OF_UNIVERSE");
+        continue;
+      }
       const underlyingKey = str(row.underlying_key);
       const underlyingCanonicalId = underlyingKey ? underlyingIdByInstrumentKey.get(underlyingKey) : undefined;
       if (!underlyingCanonicalId) {
@@ -598,13 +620,17 @@ export class UpstoxImportAccumulator {
       report.inScopeBySegment[segment] = (report.inScopeBySegment[segment] ?? 0) + 1;
     }
 
-    // Honest gaps: declared FO segment/category pairs with no imported future.
-    // This is a bounded scope report, never a full-exchange coverage claim.
+    // Honest gaps: declared FO futures segment/category pairs with no imported
+    // future. Driven by declared coverage so out-of-scope pairs (e.g. BSE
+    // STOCK_FUTURE, excluded by PRODUCT_REQUIREMENTS.md §4.2) are not reported
+    // as gaps. This is a bounded scope report, never a full-exchange claim.
     const futuresGaps: string[] = [];
-    for (const segment of ["NSE_FO", "BSE_FO"]) {
-      for (const category of ["INDEX_FUTURE", "STOCK_FUTURE"]) {
-        if ((futuresBySegmentCategory[`${segment}/${category}`] ?? 0) === 0) {
-          futuresGaps.push(`${segment}/${category}`);
+    for (const tuple of UPSTOX_COVERAGE) {
+      if (tuple.segment !== "NSE_FO" && tuple.segment !== "BSE_FO") continue;
+      for (const category of tuple.instrumentCategories) {
+        if (category !== "INDEX_FUTURE" && category !== "STOCK_FUTURE") continue;
+        if ((futuresBySegmentCategory[`${tuple.segment}/${category}`] ?? 0) === 0) {
+          futuresGaps.push(`${tuple.segment}/${category}`);
         }
       }
     }
