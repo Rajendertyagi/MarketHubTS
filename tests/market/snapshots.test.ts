@@ -51,15 +51,38 @@ class FailingOptionProvider implements OptionChainProvider {
   }
 }
 
-function fakeCatalog(mappings: Array<{ provider: string; nativeIdentifier: string; canonicalId: string; status: string }>) {
+function fakeCatalog(
+  mappings: Array<{ provider: string; nativeIdentifier: string; canonicalId: string; status: string }>,
+  instruments: Array<Record<string, unknown>> = [eligibleIndexInstrument()]
+) {
   return {
     async getMapping(provider: string, nativeIdentifier: string) {
       return mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
     },
     async listMappingsByCanonicalId(canonicalId: string) {
       return mappings.filter((m) => m.canonicalId === canonicalId);
+    },
+    async getInstrumentByCanonicalId(canonicalId: string) {
+      return instruments.find((i) => i.canonicalId === canonicalId) ?? null;
     }
   } as any;
+}
+
+function eligibleIndexInstrument(overrides: Record<string, unknown> = {}) {
+  return {
+    canonicalId: UNDERLYING,
+    identityKey: UNDERLYING,
+    identityVersion: 1,
+    exchange: "NSE",
+    segment: "INDEX",
+    marketType: "INDEX",
+    instrumentCategory: "INDEX",
+    canonicalSymbol: "NIFTY50",
+    displayName: "NIFTY 50",
+    tradingStatus: "ACTIVE",
+    lifecycleStatus: "ACTIVE",
+    ...overrides
+  };
 }
 
 function harness(providers: OptionChainProvider[], catalog?: any) {
@@ -432,6 +455,151 @@ describe("OptionChainSnapshotService", () => {
       expect(result.snapshot!.provenance.notes).toContain("REST retrieval");
       expect(result.snapshot!.provenance.notes).toContain("not a streaming observation");
       expect(result.snapshot!.provenance.source).not.toBe("provider-feed");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  // --- P0: option-chain underlying eligibility validation ---
+
+  test("derivative contract as option-chain underlying fails closed with zero provider calls (canonical-resolution path)", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const derivativeId = "v1|NSE|FO|INDEX_OPTION|CODE:NIFTY50|2026-01-29|25000|CE";
+    const catalog = fakeCatalog(
+      [{ provider: "FYERS", nativeIdentifier: "NSE:NIFTY26JAN25000CE", canonicalId: derivativeId, status: "ACTIVE" }],
+      [eligibleIndexInstrument({ canonicalId: derivativeId, identityKey: derivativeId, instrumentCategory: "INDEX_OPTION", segment: "FO", marketType: "DERIVATIVE", canonicalSymbol: "NIFTY50" })]
+    );
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: derivativeId, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE");
+      expect(fyers.calls.length).toBe(0);
+      expect(h.service.listSnapshots().length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("derivative contract as option-chain underlying fails closed with zero provider calls (explicit nativeIdentifier path)", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const derivativeId = "v1|NSE|FO|STOCK_FUTURE|CODE:RELIANCE|2026-01-29";
+    const catalog = fakeCatalog(
+      [{ provider: "FYERS", nativeIdentifier: "NSE:RELIANCE26JANFUT", canonicalId: derivativeId, status: "ACTIVE" }],
+      [eligibleIndexInstrument({ canonicalId: derivativeId, identityKey: derivativeId, instrumentCategory: "STOCK_FUTURE", segment: "FO", marketType: "DERIVATIVE", canonicalSymbol: "RELIANCE", exchange: "NSE" })]
+    );
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: derivativeId, expiryDate: "2026-01-29", provider: "FYERS",
+        nativeIdentifier: "NSE:RELIANCE26JANFUT"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("unsupported instrument category fails closed with zero provider calls", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const unsupportedId = "v1|NSE|CASH|UNKNOWN|CODE:WEIRD";
+    const catalog = fakeCatalog(
+      [{ provider: "FYERS", nativeIdentifier: "NSE:WEIRD", canonicalId: unsupportedId, status: "ACTIVE" }],
+      [eligibleIndexInstrument({ canonicalId: unsupportedId, identityKey: unsupportedId, instrumentCategory: "UNKNOWN", segment: "CASH", marketType: "CASH", canonicalSymbol: "WEIRD" })]
+    );
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: unsupportedId, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("out-of-scope underlying fails closed with zero provider calls", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const bankexId = "v1|BSE|INDEX|INDEX|CODE:BANKEX";
+    const catalog = fakeCatalog(
+      [{ provider: "FYERS", nativeIdentifier: "BSE:BANKEX-INDEX", canonicalId: bankexId, status: "ACTIVE" }],
+      [eligibleIndexInstrument({ canonicalId: bankexId, identityKey: bankexId, exchange: "BSE", instrumentCategory: "INDEX", canonicalSymbol: "BANKEX", displayName: "BANKEX" })]
+    );
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: bankexId, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_UNDERLYING_OUT_OF_SCOPE");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("BSE equity underlying is out of scope for option chain and fails closed", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const bseEqId = "v1|BSE|CASH|EQUITY|CODE:RELIANCE";
+    const catalog = fakeCatalog(
+      [{ provider: "FYERS", nativeIdentifier: "BSE:RELIANCE-A", canonicalId: bseEqId, status: "ACTIVE" }],
+      [eligibleIndexInstrument({ canonicalId: bseEqId, identityKey: bseEqId, exchange: "BSE", segment: "CASH", marketType: "CASH", instrumentCategory: "EQUITY", canonicalSymbol: "RELIANCE" })]
+    );
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: bseEqId, expiryDate: "2026-01-29", provider: "FYERS",
+        nativeIdentifier: "BSE:RELIANCE-A"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_UNDERLYING_OUT_OF_SCOPE");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("unresolvable underlying instrument fails closed with zero provider calls", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const missingId = "v1|NSE|INDEX|INDEX|CODE:MISSING";
+    const catalog = fakeCatalog(
+      [{ provider: "FYERS", nativeIdentifier: "NSE:MISSING-INDEX", canonicalId: missingId, status: "ACTIVE" }],
+      [] // no instruments
+    );
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: missingId, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("inactive underlying instrument fails closed with zero provider calls", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const catalog = fakeCatalog(
+      [{ provider: "FYERS", nativeIdentifier: "NSE:NIFTY26JANFUT", canonicalId: UNDERLYING, status: "ACTIVE" }],
+      [eligibleIndexInstrument({ tradingStatus: "INACTIVE" })]
+    );
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("missing native mapping fails closed with zero provider calls (explicit nativeIdentifier path)", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const catalog = fakeCatalog([], [eligibleIndexInstrument()]);
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS",
+        nativeIdentifier: "NSE:NOT-MAPPED"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_MAPPING_NOT_FOUND");
+      expect(fyers.calls.length).toBe(0);
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 });

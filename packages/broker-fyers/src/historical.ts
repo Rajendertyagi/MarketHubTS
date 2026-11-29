@@ -23,12 +23,15 @@ export interface FyersHistoricalOptions {
   cooldown?: FyersRestCooldown;
 }
 
-/** Parse a numeric field strictly: null/undefined/empty/whitespace -> null, non-finite -> null. */
+/** Parse a numeric field strictly: only finite numbers and non-empty numeric strings; booleans/objects/arrays/other types -> null. */
 function num(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "string" && value.trim() === "") return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") {
+    if (value.trim() === "") return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 /** Volume/OI: finite integer >= 0, else null (never fabricated). */

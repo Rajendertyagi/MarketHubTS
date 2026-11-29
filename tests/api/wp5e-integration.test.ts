@@ -54,14 +54,33 @@ function fakeSettings(values: Record<string, string> = {}): ProviderSettings {
 }
 
 function fakeCatalog(
-  mappings: Array<{ provider: string; nativeIdentifier: string; canonicalId: string; status: string }>
-): { getMapping(provider: string, nativeIdentifier: string): Promise<any>; listMappingsByCanonicalId(canonicalId: string): Promise<any[]> } {
+  mappings: Array<{ provider: string; nativeIdentifier: string; canonicalId: string; status: string }>,
+  instruments: Array<Record<string, unknown>> = []
+): { getMapping(provider: string, nativeIdentifier: string): Promise<any>; listMappingsByCanonicalId(canonicalId: string): Promise<any[]>; getInstrumentByCanonicalId(canonicalId: string): Promise<any> } {
   return {
     async getMapping(provider: string, nativeIdentifier: string) {
       return mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
     },
     async listMappingsByCanonicalId(canonicalId: string) {
       return mappings.filter((m) => m.canonicalId === canonicalId);
+    },
+    async getInstrumentByCanonicalId(canonicalId: string) {
+      const found = instruments.find((i) => i.canonicalId === canonicalId);
+      if (found) return found;
+      // Default eligible NSE equity for tests that only care about mapping resolution.
+      return {
+        canonicalId,
+        identityKey: canonicalId,
+        identityVersion: 1,
+        exchange: "NSE",
+        segment: "CASH",
+        marketType: "CASH",
+        instrumentCategory: "EQUITY",
+        canonicalSymbol: "SBIN",
+        displayName: "SBIN",
+        tradingStatus: "ACTIVE",
+        lifecycleStatus: "ACTIVE"
+      };
     }
   };
 }

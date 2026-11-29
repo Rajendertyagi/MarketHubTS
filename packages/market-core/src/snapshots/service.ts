@@ -4,6 +4,7 @@ import type {
 } from "@markethub/contracts";
 import type { CatalogRepository } from "../types";
 import type { RetentionReader } from "../historical/service";
+import { isDerivativeUnderlyingInProductScope } from "../sync/product-scope";
 import {
   decodeSnapshotCursor, encodeSnapshotCursor,
   type SnapshotPageResult, type SnapshotPageSelector
@@ -187,12 +188,16 @@ export class OptionChainSnapshotService {
       if (mapping.status !== "ACTIVE") {
         return { error: "OPTION_CHAIN_MAPPING_INACTIVE" };
       }
+      const eligibilityError = await this.validateOptionChainUnderlying(request.underlyingCanonicalId);
+      if (eligibilityError) return { error: eligibilityError };
       return { request };
     }
 
     const mappings = await catalog.listMappingsByCanonicalId(request.underlyingCanonicalId);
     const active = mappings.filter((m) => m.provider === providerId && m.status === "ACTIVE");
     if (active.length === 1) {
+      const eligibilityError = await this.validateOptionChainUnderlying(request.underlyingCanonicalId);
+      if (eligibilityError) return { error: eligibilityError };
       return { request: { ...request, nativeIdentifier: active[0]!.nativeIdentifier } };
     }
     if (active.length > 1) {
@@ -203,6 +208,33 @@ export class OptionChainSnapshotService {
       return { error: "OPTION_CHAIN_MAPPING_INACTIVE" };
     }
     return { error: "OPTION_CHAIN_MAPPING_NOT_FOUND" };
+  }
+
+  /**
+   * Validate that the canonical instrument is an eligible option-chain underlying.
+   * Only active NSE equities, approved NSE indices, and BSE SENSEX are allowed.
+   * Returns a value-free error code, or null when eligible. Must be called before
+   * any adapter/network/credential work.
+   */
+  private async validateOptionChainUnderlying(underlyingCanonicalId: string): Promise<string | null> {
+    const catalog = this.options.catalog;
+    if (!catalog) return null;
+    if (typeof catalog.getInstrumentByCanonicalId !== "function") {
+      return "OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE";
+    }
+    const instrument = await catalog.getInstrumentByCanonicalId(underlyingCanonicalId);
+    if (!instrument) return "OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE";
+    if (instrument.instrumentCategory !== "INDEX" && instrument.instrumentCategory !== "EQUITY") {
+      return "OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE";
+    }
+    if (instrument.tradingStatus !== "ACTIVE") {
+      return "OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE";
+    }
+    const scopeCategory = instrument.instrumentCategory === "INDEX" ? "INDEX_OPTION" : "STOCK_OPTION";
+    if (!isDerivativeUnderlyingInProductScope(scopeCategory, instrument.exchange, instrument.canonicalSymbol)) {
+      return "OPTION_CHAIN_UNDERLYING_OUT_OF_SCOPE";
+    }
+    return null;
   }
 
   private async capture(request: OptionChainRequest, configId: string | null): Promise<CaptureResult> {

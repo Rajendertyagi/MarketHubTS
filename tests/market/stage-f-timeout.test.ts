@@ -13,7 +13,7 @@ import {
   type DriverCallbacks, type DriverSubscription, type OperationOutcome,
   type ReconnectTimerScheduler, type StreamingDriver
 } from "../../apps/api/src/stream-supervisor";
-import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
+import { closeDatabaseHandle, removeTempDirAsync } from "../helpers/fs-cleanup";
 
 const A = "v1|NSE|INDEX|INDEX|CODE:NIFTY50";
 const B = "v1|NSE|INDEX|INDEX|CODE:NIFTYBANK";
@@ -176,10 +176,10 @@ function harness(opts: HarnessOptions = {}) {
     while (instances.length <= n) await new Promise<void>((resolve) => instanceWaiters.push(resolve));
     return instances[n]!;
   };
-  const cleanup = () => {
+  const cleanup = async () => {
     supervisor.stop();
     closeDatabaseHandle(handle);
-    removeTempDir(dir);
+    await removeTempDirAsync(dir);
   };
   return { subscriptions, service, supervisor, timer, reconnectTimer, seed, instances, waitForInstance, cleanup };
 }
@@ -209,7 +209,7 @@ describe("Stage F — mandatory signal and fresh-instance factory", () => {
     await h.supervisor.replaceSubscriptions([{ canonicalId: A, enabled: true }, { canonicalId: B, enabled: true }]);
     expect(driver.updateSignals.length).toBe(1);
     expect(driver.updateSignals[0]).toBeInstanceOf(AbortSignal);
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("every restart after a disconnect uses a fresh instance", async () => {
@@ -230,7 +230,7 @@ describe("Stage F — mandatory signal and fresh-instance factory", () => {
     expect(h.instances.length).toBe(2);
     expect(h.instances[1]!.starts.length).toBe(1);
     expect(h.instances[0]!.starts.length).toBe(1); // old instance never reused
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("failed start retires its instance and retries with a fresh one", async () => {
@@ -251,7 +251,7 @@ describe("Stage F — mandatory signal and fresh-instance factory", () => {
     h.reconnectTimer.fire(t.handle as unknown as ReturnType<typeof setTimeout>);
     await flush();
     expect(h.instances.length).toBe(2);
-    h.cleanup();
+    await h.cleanup();
   });
 });
 
@@ -269,7 +269,7 @@ describe("Stage F — timeout retires the instance in both quiescence branches",
     expect(h.supervisor.getView().runtime.generation).toBe(0);
     expect(h.supervisor.getView().runtime.connectionState).toBe("ERROR");
     await p;
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("pending at quiescence expiry: one stop, quarantine, timed-out outcome", async () => {
@@ -287,7 +287,7 @@ describe("Stage F — timeout retires the instance in both quiescence branches",
     expect(h.supervisor.getLastOperationOutcome()).toMatchObject({ kind: "timed-out" });
     expect(h.supervisor.getView().runtime.generation).toBe(0);
     await p;
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("late settlement after retirement is inert and does not double-stop", async () => {
@@ -306,7 +306,7 @@ describe("Stage F — timeout retires the instance in both quiescence branches",
     await flush();
     expect(driver.stopCount).toBe(1);
     await p;
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("a timed-out update cannot leave the service reporting STREAMING", async () => {
@@ -328,7 +328,7 @@ describe("Stage F — timeout retires the instance in both quiescence branches",
     h.timer.fire(quiescence.handle as unknown as ReturnType<typeof setTimeout>);
     await replace;
     expect(h.service.getConnectionStatus("UPSTOX")?.state).toBe("ERROR");
-    h.cleanup();
+    await h.cleanup();
   });
 });
 
@@ -408,7 +408,7 @@ describe("Stage F — timeout unresolved-operation recovery", () => {
     oldCallbacks.onConnectionState("STREAMING");
     expect(h.service.revision).toBe(revisionBefore);
     expect(h.supervisor.getView().runtime.connectionState).toBe(stateBefore);
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("late rejection of a quarantined timed-out driver is inert with no unhandled rejection", async () => {
@@ -443,7 +443,7 @@ describe("Stage F — timeout unresolved-operation recovery", () => {
     oldCallbacks.onConnectionState("ERROR", "late error");
     expect(h.service.revision).toBe(revisionBefore);
     expect(h.supervisor.getView().runtime.connectionState).toBe(stateBefore);
-    h.cleanup();
+    await h.cleanup();
   });
 });
 
@@ -484,7 +484,7 @@ describe("Stage F — callback-triggered retirement while an operation is pendin
     oldCallbacks.onConnectionState("STREAMING");
     expect(h.service.revision).toBe(revision);
     await p;
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("ERROR during pending update: callback-retired, one stop, one retry", async () => {
@@ -505,7 +505,7 @@ describe("Stage F — callback-triggered retirement while an operation is pendin
     expect(h.instances[0]!.stopCount).toBe(1);
     expect(h.supervisor.getLastOperationOutcome()).toMatchObject({ kind: "callback-retired", reason: "ERROR" });
     expect(h.supervisor.getView().runtime.generation).toBe(1);
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("callbacks during quiescence are inert", async () => {
@@ -524,7 +524,7 @@ describe("Stage F — callback-triggered retirement while an operation is pendin
     const quiescence = h.timer.tasks.filter((t) => t.handle !== timeout.handle).at(-1)!;
     h.timer.fire(quiescence.handle as unknown as ReturnType<typeof setTimeout>);
     await p;
-    h.cleanup();
+    await h.cleanup();
   });
 });
 
@@ -546,7 +546,7 @@ describe("Stage F — retry exhaustion after ERROR and DISCONNECTED", () => {
     const view = h.supervisor.getView();
     expect(view.runtime.connectionState).toBe("ERROR");
     expect(view.runtime.lastError).toContain("exhausted");
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("repeated DISCONNECTED callbacks without error strings use a fallback message", async () => {
@@ -566,7 +566,7 @@ describe("Stage F — retry exhaustion after ERROR and DISCONNECTED", () => {
     const view = h.supervisor.getView();
     expect(view.runtime.connectionState).toBe("ERROR");
     expect(view.runtime.lastError).toContain("disconnected");
-    h.cleanup();
+    await h.cleanup();
   });
 });
 
@@ -582,7 +582,7 @@ describe("Stage F — shutdown and locked boundary", () => {
     expect(h.supervisor.getView().runtime.generation).toBe(0);
     expect(h.supervisor.getView().runtime.connectionState).toBe("NOT_STARTED");
     await p;
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("timeout/shutdown race: shutdown releases the quiescing op with shutdown outcome", async () => {
@@ -605,7 +605,7 @@ describe("Stage F — shutdown and locked boundary", () => {
     await flush();
     expect(driver.stopCount).toBe(1);
     expect(h.supervisor.getLastOperationOutcome()).toMatchObject({ kind: "shutdown" });
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("shutdown of a pending update resolves shutdown without advancing applied generation", async () => {
@@ -626,7 +626,7 @@ describe("Stage F — shutdown and locked boundary", () => {
     await replace;
     expect(h.supervisor.getView().runtime.generation).toBe(1); // unchanged
     expect(h.supervisor.getView().runtime.connectionState).toBe("NOT_STARTED");
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("repeated successful starts without STREAMING still exhaust the retry budget", async () => {
@@ -647,7 +647,7 @@ describe("Stage F — shutdown and locked boundary", () => {
     const view = h.supervisor.getView();
     expect(view.runtime.connectionState).toBe("ERROR");
     expect(view.runtime.lastError).toContain("exhausted");
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("locked driver fails safely with no retries and no real connection", async () => {
@@ -673,7 +673,7 @@ describe("Stage F — shutdown and locked boundary", () => {
     expect(view.runtime.connectionState).toBe("ERROR");
     expect(view.runtime.lastError).toContain("locked");
     expect(h.reconnectTimer.active.length).toBe(0);
-    h.cleanup();
+    await h.cleanup();
   });
 
   test("factory failure is retried, not classified as locked", async () => {
@@ -695,6 +695,6 @@ describe("Stage F — shutdown and locked boundary", () => {
     await flush();
     expect(calls).toBe(2);
     expect(h.supervisor.getView().runtime.generation).toBe(1);
-    h.cleanup();
+    await h.cleanup();
   });
 });

@@ -385,19 +385,22 @@ export class FuturesChainService {
       if (!/^(NSE|BSE):.+$/.test(trimmed)) {
         throw new Error("FYERS_INVALID_SYMBOL: symbol must be an NSE/BSE underlying symbol");
       }
-      // Defensive: if the native symbol resolves to a catalogue instrument, apply
-      // the same eligibility/scope checks. Missing catalogue/mapping is not fatal
-      // here to preserve existing valid native-symbol flows.
       const catalog = this.options.catalog;
-      if (catalog) {
-        const mapping = await catalog.getMapping("FYERS", trimmed);
-        if (mapping) {
-          const instrument = await catalog.getInstrumentByCanonicalId(mapping.canonicalId);
-          if (instrument) {
-            validateEligibleUnderlying(instrument);
-          }
-        }
+      if (!catalog) {
+        throw new Error("FUTURES_UNDERLYING_NOT_FOUND: no catalogue available to resolve native symbol");
       }
+      const mapping = await catalog.getMapping("FYERS", trimmed);
+      if (!mapping) {
+        throw new Error("FUTURES_UNDERLYING_NOT_FOUND: no active mapping for native symbol");
+      }
+      if (mapping.status !== "ACTIVE") {
+        throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: mapping is not active");
+      }
+      const instrument = await catalog.getInstrumentByCanonicalId(mapping.canonicalId);
+      if (!instrument) {
+        throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: underlying instrument not found in catalogue");
+      }
+      validateEligibleUnderlying(instrument);
     }
 
     // Request-time credential retrieval (§7.2.1): never freeze a token in a
@@ -537,16 +540,18 @@ export class FuturesChainService {
       underlyingCanonicalId = instrument.canonicalId;
     } else {
       const mapping = await catalog.getMapping("UPSTOX", trimmed);
-      if (mapping) underlyingCanonicalId = mapping.canonicalId;
-      if (!underlyingCanonicalId) {
-        throw new Error("UPSTOX_UNDERLYING_NOT_FOUND: underlying has no UPSTOX catalogue mapping");
+      if (!mapping) {
+        throw new Error("FUTURES_UNDERLYING_NOT_FOUND: no active mapping for native symbol");
       }
-      // Defensive: if the native symbol resolves to a catalogue instrument, apply
-      // the same eligibility/scope checks.
+      if (mapping.status !== "ACTIVE") {
+        throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: mapping is not active");
+      }
+      underlyingCanonicalId = mapping.canonicalId;
       const instrument = await catalog.getInstrumentByCanonicalId(underlyingCanonicalId);
-      if (instrument) {
-        validateEligibleUnderlying(instrument);
+      if (!instrument) {
+        throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: underlying instrument not found in catalogue");
       }
+      validateEligibleUnderlying(instrument);
     }
 
     // Derive the chain from imported futures rows ONLY (WP5I §7.9): live JSON

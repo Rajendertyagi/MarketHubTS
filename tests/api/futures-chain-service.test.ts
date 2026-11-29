@@ -296,16 +296,23 @@ function upstoxRequest(overrides: Partial<FuturesChainRequest> = {}): FuturesCha
   return { provider: "UPSTOX", underlying: INDEX_NATIVE, ...overrides };
 }
 
+function fyersDefaultCatalog(): FakeCatalog {
+  return new FakeCatalog(
+    [indexUnderlying()],
+    [mapping("FYERS", "NSE:NIFTY50-INDEX", INDEX_CANON)]
+  );
+}
+
 function fyersService(
   fetchImpl: FetchLike,
   credentials: FakeCredentials = new FakeCredentials(FY_TOKEN_A),
   settings: FakeSettings = new FakeSettings({ [FYERS_APP_ID_SETTING]: APP_ID }),
-  catalog?: FakeCatalog
+  catalog: FakeCatalog = fyersDefaultCatalog()
 ): FuturesChainService {
   return new FuturesChainService({
     credentials,
     settings,
-    ...(catalog ? { catalog: catalog.asRepository() } : {}),
+    catalog: catalog.asRepository(),
     fetchImpl,
     now: () => NOW
   });
@@ -523,7 +530,7 @@ describe("WP5G futures-chain service", () => {
     const emptyCatalog = new FakeCatalog([indexUnderlying()], [mapping("UPSTOX", INDEX_NATIVE, INDEX_CANON)]);
     const service = upstoxService(fetch.handler, new FakeCredentials(UP_TOKEN_A), emptyCatalog);
     await expect(service.read(upstoxRequest())).rejects.toThrow(/UPSTOX_FUTURES_NOT_AVAILABLE/);
-    await expect(service.read(upstoxRequest({ underlying: "UNKNOWN" }))).rejects.toThrow(/UPSTOX_UNDERLYING_NOT_FOUND/);
+    await expect(service.read(upstoxRequest({ underlying: "UNKNOWN" }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_FOUND/);
   });
 
   test("missing/invalid symbol fails closed before any credential read or network call", async () => {
@@ -739,7 +746,13 @@ describe("WP5G futures-chain service", () => {
   });
 
   test("FYERS canonical-id enrichment uses the catalogue mapping when available", async () => {
-    const catalog = new FakeCatalog([], [mapping("FYERS", "NSE:NIFTY26SEPFUT", IDX_FUT_CANON)]);
+    const catalog = new FakeCatalog(
+      [indexUnderlying()],
+      [
+        mapping("FYERS", "NSE:NIFTY50-INDEX", INDEX_CANON),
+        mapping("FYERS", "NSE:NIFTY26SEPFUT", IDX_FUT_CANON)
+      ]
+    );
     const fetch = new FakeFetch(() => json(fyersChain()));
     const result = await fyersService(fetch.handler, new FakeCredentials(FY_TOKEN_A), undefined, catalog).read(fyersRequest());
     expect(result.contracts[0].canonicalId).toBe(IDX_FUT_CANON);
@@ -1049,5 +1062,142 @@ describe("WP5G futures-chain service", () => {
     const result = await upstoxService(fetch.handler).read(upstoxRequest({ underlying: STOCK_NATIVE }));
     expect(result.contracts).toHaveLength(1);
     expect(result.contracts[0].canonicalId).toBe(STK_FUT_CANON);
+  });
+
+  // --- P0-2: native-symbol futures-chain validation must fail closed ---
+
+  test("FYERS native: missing mapping fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const catalog = new FakeCatalog([indexUnderlying()], []); // no mapping
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+    await expect(service.read(fyersRequest({ underlying: "NSE:NIFTY50-INDEX" }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_FOUND/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("FYERS native: inactive mapping fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const catalog = new FakeCatalog([indexUnderlying()], [
+      { ...mapping("FYERS", "NSE:NIFTY50-INDEX", INDEX_CANON), status: "INACTIVE" }
+    ]);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+    await expect(service.read(fyersRequest({ underlying: "NSE:NIFTY50-INDEX" }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("FYERS native: unresolvable instrument fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const catalog = new FakeCatalog([], [mapping("FYERS", "NSE:NIFTY50-INDEX", INDEX_CANON)]); // mapping but no instrument
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+    await expect(service.read(fyersRequest({ underlying: "NSE:NIFTY50-INDEX" }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("FYERS native: derivative contract as underlying fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const derivative = future(IDX_FUT_CANON, "INDEX_FUTURE", INDEX_CANON, "2026-12-31", IDX_FUT_NATIVE);
+    const catalog = new FakeCatalog([derivative], [mapping("FYERS", "NSE:NIFTY26DECFUT", IDX_FUT_CANON)]);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+    await expect(service.read(fyersRequest({ underlying: "NSE:NIFTY26DECFUT" }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("FYERS native: out-of-scope underlying fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const bankexCanon = "v1|BSE|INDEX|INDEX|CODE:BANKEX";
+    const bankex: CanonicalInstrument = {
+      canonicalId: bankexCanon, identityKey: bankexCanon, identityVersion: 1,
+      exchange: "BSE", segment: "INDEX", marketType: "INDEX", instrumentCategory: "INDEX",
+      canonicalSymbol: "BANKEX", displayName: "BANKEX", stableIdentifier: "BSE:BANKEX-INDEX",
+      tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE"
+    };
+    const catalog = new FakeCatalog([bankex], [mapping("FYERS", "BSE:BANKEX-INDEX", bankexCanon)]);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+    await expect(service.read(fyersRequest({ underlying: "BSE:BANKEX-INDEX" }))).rejects.toThrow(/FUTURES_UNDERLYING_OUT_OF_SCOPE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("FYERS native: no catalogue configured fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const service = new FuturesChainService({
+      credentials,
+      settings: new FakeSettings({ [FYERS_APP_ID_SETTING]: APP_ID }),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
+    await expect(service.read(fyersRequest({ underlying: "NSE:NIFTY50-INDEX" }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_FOUND/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("Upstox native: missing mapping fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const catalog = new FakeCatalog([indexUnderlying()], []); // no mapping
+    const service = upstoxService(fetch.handler, credentials, catalog);
+    await expect(service.read(upstoxRequest({ underlying: INDEX_NATIVE }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_FOUND/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("Upstox native: inactive mapping fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const catalog = new FakeCatalog([indexUnderlying()], [
+      { ...mapping("UPSTOX", INDEX_NATIVE, INDEX_CANON), status: "INACTIVE" }
+    ]);
+    const service = upstoxService(fetch.handler, credentials, catalog);
+    await expect(service.read(upstoxRequest({ underlying: INDEX_NATIVE }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("Upstox native: unresolvable instrument fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const catalog = new FakeCatalog([], [mapping("UPSTOX", INDEX_NATIVE, INDEX_CANON)]); // mapping but no instrument
+    const service = upstoxService(fetch.handler, credentials, catalog);
+    await expect(service.read(upstoxRequest({ underlying: INDEX_NATIVE }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("Upstox native: derivative contract as underlying fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const derivative = future(IDX_FUT_CANON, "INDEX_FUTURE", INDEX_CANON, "2026-12-31", IDX_FUT_NATIVE);
+    const catalog = new FakeCatalog([derivative], [mapping("UPSTOX", IDX_FUT_NATIVE, IDX_FUT_CANON, { instrument_key: IDX_FUT_NATIVE })]);
+    const service = upstoxService(fetch.handler, credentials, catalog);
+    await expect(service.read(upstoxRequest({ underlying: IDX_FUT_NATIVE }))).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("Upstox native: out-of-scope underlying fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const bankexCanon = "v1|BSE|INDEX|INDEX|CODE:BANKEX";
+    const bankexNative = "BSE_INDEX|BANKEX";
+    const bankex: CanonicalInstrument = {
+      canonicalId: bankexCanon, identityKey: bankexCanon, identityVersion: 1,
+      exchange: "BSE", segment: "INDEX", marketType: "INDEX", instrumentCategory: "INDEX",
+      canonicalSymbol: "BANKEX", displayName: "BANKEX", stableIdentifier: bankexNative,
+      tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE"
+    };
+    const catalog = new FakeCatalog([bankex], [mapping("UPSTOX", bankexNative, bankexCanon)]);
+    const service = upstoxService(fetch.handler, credentials, catalog);
+    await expect(service.read(upstoxRequest({ underlying: bankexNative }))).rejects.toThrow(/FUTURES_UNDERLYING_OUT_OF_SCOPE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
   });
 });

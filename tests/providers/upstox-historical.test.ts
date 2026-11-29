@@ -390,4 +390,45 @@ describe("UpstoxHistoricalAdapter", () => {
     expect(candles[0]!.provenance.notes).toContain("not a streaming observation");
     expect(candles[0]!.provenance.source).not.toBe("provider-feed");
   });
+
+  test("numeric helpers reject booleans/objects/arrays and accept numeric strings and valid numbers", async () => {
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ status: "success", data: { candles: [
+        // booleans/objects/arrays in OHLC -> row skipped (never coerced to 0/1)
+        ["2026-01-02T00:00:00+05:30", false, 12, 9, 11, 1000, 50],
+        ["2026-01-03T00:00:00+05:30", 10, true, 9, 11, 1000, 50],
+        ["2026-01-04T00:00:00+05:30", 10, 12, [], 11, 1000, 50],
+        ["2026-01-05T00:00:00+05:30", 10, 12, 9, {}, 1000, 50],
+        // booleans/objects/arrays in volume/OI -> null (never 0)
+        ["2026-01-06T00:00:00+05:30", 10, 12, 9, 11, false, true],
+        ["2026-01-07T00:00:00+05:30", 10, 12, 9, 11, [], {}],
+        // numeric strings and valid numbers accepted
+        ["2026-01-08T00:00:00+05:30", "10.5", "12", "9", "11.25", "1000", "50"],
+        ["2026-01-09T00:00:00+05:30", 10, 12, 9, 11, 1000, 50]
+      ] } })
+    });
+    const candles = (await adapter.fetchCandles(request())).candles;
+    expect(candles.length).toBe(4);
+    // rows with boolean/object/array OHLC skipped
+    expect(candles.some((c) => c.open === 0 || c.open === 1)).toBe(false);
+    expect(candles.some((c) => c.high === 1)).toBe(false);
+    expect(candles.some((c) => c.low === 0)).toBe(false);
+    // boolean/object/array volume/OI become null
+    expect(candles[0]!.volume).toBeNull();
+    expect(candles[0]!.oi).toBeNull();
+    expect(candles[1]!.volume).toBeNull();
+    expect(candles[1]!.oi).toBeNull();
+    // numeric strings accepted
+    expect(candles[2]!.open).toBe(10.5);
+    expect(candles[2]!.high).toBe(12);
+    expect(candles[2]!.low).toBe(9);
+    expect(candles[2]!.close).toBe(11.25);
+    expect(candles[2]!.volume).toBe(1000);
+    expect(candles[2]!.oi).toBe(50);
+    // valid numbers accepted
+    expect(candles[3]!.open).toBe(10);
+    expect(candles[3]!.volume).toBe(1000);
+    expect(candles[3]!.oi).toBe(50);
+  });
 });

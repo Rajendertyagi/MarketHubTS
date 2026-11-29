@@ -1,4 +1,5 @@
 import { rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 
 function sleepSync(ms: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -64,16 +65,22 @@ export function removeTempDir(dir: string, attempts = 40, delayMs = 50): void {
  * full-suite parallel load the finalizers are starved past the retry budget and
  * `rmSync` keeps seeing EBUSY on the SQLite file (and its WAL sidecars).
  *
- * Yielding with `await Bun.sleep()` between GC-forced attempts lets those
- * finalizers run, so the handle is released and removal succeeds. The retry
- * count is unchanged — the fix is the event-loop yield, not more retries.
+ * This helper uses async `rm` from `node:fs/promises` and yields with
+ * `await Bun.sleep()` between GC-forced attempts so finalizers can run
+ * concurrently with the retry loop. The outer loop owns retries
+ * (`maxRetries: 0` on the `rm` call) to keep the event loop free throughout.
+ *
+ * Default budget is 60 attempts × 100ms (6s). This is intentionally larger
+ * than the sync helper's 40 × 50ms because the async path is used under heavy
+ * parallel full-suite load where GC finalization can be delayed; the extra
+ * headroom is cheap (the loop yields, not blocks) and avoids flaky EBUSY.
  */
-export async function removeTempDirAsync(dir: string, attempts = 40, delayMs = 50): Promise<void> {
+export async function removeTempDirAsync(dir: string, attempts = 60, delayMs = 100): Promise<void> {
   let lastError: unknown;
   for (let i = 0; i < attempts; i++) {
     forceGc();
     try {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      await rm(dir, { recursive: true, force: true, maxRetries: 0 });
       return;
     } catch (error) {
       lastError = error;

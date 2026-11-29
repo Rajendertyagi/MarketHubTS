@@ -335,4 +335,41 @@ describe("FyersHistoricalAdapter", () => {
     expect(candles[0]!.provenance.notes).toContain("not a streaming observation");
     expect(candles[0]!.provenance.source).not.toBe("provider-feed");
   });
+
+  test("numeric helpers reject booleans/objects/arrays and accept numeric strings and valid numbers", async () => {
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "ok", candles: [
+        // booleans/objects/arrays in OHLC -> row skipped (never coerced to 0/1)
+        [1767225600, false, 102, 99, 101, 1000, 50],
+        [1767312000, 100, true, 99, 101, 1000, 50],
+        [1767398400, 100, 102, [], 101, 1000, 50],
+        [1767484800, 100, 102, 99, {}, 1000, 50],
+        // booleans/objects/arrays in volume/OI -> null (never 0)
+        [1767571200, 100, 102, 99, 101, false, true],
+        [1767657600, 100, 102, 99, 101, [], {}],
+        // numeric strings and valid numbers accepted
+        [1767744000, "100.5", "102", "99", "101.25", "1000", "50"],
+        [1767830400, 100, 102, 99, 101, 1000, 50]
+      ] })
+    });
+    const candles = (await adapter.fetchCandles(request())).candles;
+    expect(candles.length).toBe(4);
+    expect(candles.some((c) => c.open === 0 || c.open === 1)).toBe(false);
+    expect(candles.some((c) => c.high === 1)).toBe(false);
+    expect(candles.some((c) => c.low === 0)).toBe(false);
+    expect(candles[0]!.volume).toBeNull();
+    expect(candles[0]!.oi).toBeNull();
+    expect(candles[1]!.volume).toBeNull();
+    expect(candles[1]!.oi).toBeNull();
+    expect(candles[2]!.open).toBe(100.5);
+    expect(candles[2]!.high).toBe(102);
+    expect(candles[2]!.low).toBe(99);
+    expect(candles[2]!.close).toBe(101.25);
+    expect(candles[2]!.volume).toBe(1000);
+    expect(candles[2]!.oi).toBe(50);
+    expect(candles[3]!.open).toBe(100);
+    expect(candles[3]!.volume).toBe(1000);
+    expect(candles[3]!.oi).toBe(50);
+  });
 });
