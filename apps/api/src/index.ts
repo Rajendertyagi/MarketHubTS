@@ -431,6 +431,7 @@ async function main() {
     settings: appSettings,
     historicalProviders: restProviders.historical,
     optionChainProviders: restProviders.optionChain,
+    catalog,
     writeGuard: writeCoordinator ?? undefined
   });
 

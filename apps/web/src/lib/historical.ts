@@ -9,6 +9,7 @@ import {
   type CandleGap,
   type CandleRangeNote,
   type CandleRangeRequest,
+  type DataUnavailableReport,
   type HistoricalCandle,
   type HistoricalSyncConfig,
   type RetentionCleanupResult,
@@ -28,7 +29,7 @@ export class HistoricalHttpError extends Error {
 function classify(status: number): HistoricalErrorKind {
   if (status === 403) return "forbidden";
   if (status === 400) return "validation";
-  if (status === 422) return "unavailable";
+  if (status === 422 || status === 503) return "unavailable";
   return "internal";
 }
 
@@ -141,4 +142,66 @@ export async function runRetentionCleanup(): Promise<RetentionCleanupResult> {
   const payload = await readPayload(response);
   if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
   return retentionCleanupResultSchema.parse(payload);
+}
+
+export interface FetchOnDemandResult {
+  candles: HistoricalCandle[];
+  gaps: CandleGap[];
+  unavailable: DataUnavailableReport[];
+  conflicts: number;
+  providersTried: string[];
+}
+
+function parseUnavailableReports(value: unknown): DataUnavailableReport[] {
+  if (!Array.isArray(value)) throw new HistoricalHttpError("internal", "Invalid on-demand fetch payload");
+  return value.map((entry) => {
+    if (!entry || typeof entry !== "object") throw new HistoricalHttpError("internal", "Invalid on-demand fetch payload");
+    const r = entry as Record<string, unknown>;
+    if (
+      typeof r.canonicalId !== "string"
+      || typeof r.interval !== "string"
+      || typeof r.fromMs !== "number"
+      || typeof r.toMs !== "number"
+      || typeof r.provider !== "string"
+      || typeof r.reasonCode !== "string"
+      || typeof r.detail !== "string"
+    ) {
+      throw new HistoricalHttpError("internal", "Invalid on-demand fetch payload");
+    }
+    return {
+      canonicalId: r.canonicalId,
+      interval: r.interval as DataUnavailableReport["interval"],
+      fromMs: r.fromMs,
+      toMs: r.toMs,
+      provider: r.provider as DataUnavailableReport["provider"],
+      reasonCode: r.reasonCode as DataUnavailableReport["reasonCode"],
+      detail: r.detail
+    };
+  });
+}
+
+export async function fetchOnDemandCandles(request: CandleRangeRequest): Promise<FetchOnDemandResult> {
+  const response = await fetch("/api/historical/fetch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      canonicalId: request.canonicalId,
+      interval: request.interval,
+      fromMs: request.fromMs,
+      toMs: request.toMs
+    })
+  });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const p = payload as { candles?: unknown; gaps?: unknown; unavailable?: unknown; conflicts?: unknown; providersTried?: unknown };
+  if (!Array.isArray(p.candles) || !Array.isArray(p.gaps) || !Array.isArray(p.providersTried) || typeof p.conflicts !== "number") {
+    throw new HistoricalHttpError("internal", "Invalid on-demand fetch payload");
+  }
+  return {
+    candles: p.candles.map((c) => historicalCandleSchema.parse(c) as HistoricalCandle),
+    gaps: p.gaps.map((g) => candleGapSchema.parse(g) as CandleGap),
+    unavailable: parseUnavailableReports(p.unavailable),
+    conflicts: p.conflicts,
+    providersTried: p.providersTried.filter((v): v is string => typeof v === "string")
+  };
 }

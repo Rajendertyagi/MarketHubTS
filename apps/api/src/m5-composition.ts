@@ -5,7 +5,7 @@ import type {
 } from "@markethub/contracts";
 import {
   HistoricalCandleService, OptionChainSnapshotService,
-  type CandleStore, type FetchLike, type HistoricalProvider,
+  type CandleStore, type CatalogRepository, type FetchLike, type HistoricalProvider,
   type OptionChainProvider, type RetentionReader, type SnapshotStore
 } from "@markethub/market-core";
 import { createFyersRestCooldown } from "@markethub/broker-fyers";
@@ -102,6 +102,8 @@ export interface M5ServiceConstructionOptions {
   optionChainProviders: OptionChainProvider[];
   writeGuard?: CatalogWriteGuard | undefined;
   now?: () => number;
+  /** Canonical catalog seam; production composition must pass it so snapshot capture can resolve native identifiers. */
+  catalog?: CatalogRepository;
 }
 
 /**
@@ -118,6 +120,7 @@ export function createM5Services(options: M5ServiceConstructionOptions): {
       candles: options.candles,
       settings: options.settings,
       providers: options.historicalProviders,
+      ...(options.catalog ? { catalog: options.catalog } : {}),
       ...(options.writeGuard ? { writeGuard: options.writeGuard } : {}),
       ...(options.now ? { now: options.now } : {})
     }),
@@ -125,6 +128,7 @@ export function createM5Services(options: M5ServiceConstructionOptions): {
       snapshots: options.snapshots,
       settings: options.settings,
       providers: options.optionChainProviders,
+      ...(options.catalog ? { catalog: options.catalog } : {}),
       ...(options.writeGuard ? { writeGuard: options.writeGuard } : {}),
       ...(options.now ? { now: options.now } : {})
     })

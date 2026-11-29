@@ -14,7 +14,8 @@ import {
   fetchWithRetry,
   sanitizeError,
   type CatalogRepository,
-  type FetchLike
+  type FetchLike,
+  isDerivativeUnderlyingInProductScope
 } from "@markethub/market-core";
 import { UPSTOX_QUOTE_BATCH_LIMIT } from "./on-demand-quote-service";
 
@@ -296,6 +297,24 @@ function invalidExpiryNotice(
   };
 }
 
+/**
+ * Validate that a canonical instrument is an eligible futures-chain underlying.
+ * Rejects derivative contracts, inactive instruments, and out-of-scope
+ * underlyings before any credential read or network call. Errors are value-free.
+ */
+function validateEligibleUnderlying(instrument: CanonicalInstrument): void {
+  if (instrument.instrumentCategory !== "INDEX" && instrument.instrumentCategory !== "EQUITY") {
+    throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: underlying must be an INDEX or EQUITY instrument");
+  }
+  if (instrument.tradingStatus !== "ACTIVE") {
+    throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: underlying instrument is not active");
+  }
+  const scopeCategory = instrument.instrumentCategory === "INDEX" ? "INDEX_FUTURE" : "STOCK_FUTURE";
+  if (!isDerivativeUnderlyingInProductScope(scopeCategory, instrument.exchange, instrument.canonicalSymbol)) {
+    throw new Error("FUTURES_UNDERLYING_OUT_OF_SCOPE: underlying is outside approved product scope");
+  }
+}
+
 // --- The service ---
 
 export class FuturesChainService {
@@ -344,6 +363,11 @@ export class FuturesChainService {
         throw new Error("FYERS_UNDERLYING_NOT_FOUND: no active FYERS mapping for canonical id");
       }
       trimmed = native.trim();
+      const instrument = await catalog.getInstrumentByCanonicalId(canonicalId);
+      if (!instrument) {
+        throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: underlying instrument not found in catalogue");
+      }
+      validateEligibleUnderlying(instrument);
       // Resolved native symbol must still be an in-scope NSE/BSE underlying.
       if (!/^(NSE|BSE):.+$/.test(trimmed)) {
         throw new Error("FYERS_INVALID_SYMBOL: symbol must be an NSE/BSE underlying symbol");
@@ -360,6 +384,19 @@ export class FuturesChainService {
       // Reject a clearly invalid symbol locally before any credential read or network call.
       if (!/^(NSE|BSE):.+$/.test(trimmed)) {
         throw new Error("FYERS_INVALID_SYMBOL: symbol must be an NSE/BSE underlying symbol");
+      }
+      // Defensive: if the native symbol resolves to a catalogue instrument, apply
+      // the same eligibility/scope checks. Missing catalogue/mapping is not fatal
+      // here to preserve existing valid native-symbol flows.
+      const catalog = this.options.catalog;
+      if (catalog) {
+        const mapping = await catalog.getMapping("FYERS", trimmed);
+        if (mapping) {
+          const instrument = await catalog.getInstrumentByCanonicalId(mapping.canonicalId);
+          if (instrument) {
+            validateEligibleUnderlying(instrument);
+          }
+        }
       }
     }
 
@@ -493,13 +530,23 @@ export class FuturesChainService {
     let underlyingCanonicalId: string | null = null;
     if (request.underlyingIsCanonicalId) {
       const instrument = await catalog.getInstrumentByCanonicalId(trimmed);
-      if (instrument) underlyingCanonicalId = instrument.canonicalId;
+      if (!instrument) {
+        throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: underlying instrument not found in catalogue");
+      }
+      validateEligibleUnderlying(instrument);
+      underlyingCanonicalId = instrument.canonicalId;
     } else {
       const mapping = await catalog.getMapping("UPSTOX", trimmed);
       if (mapping) underlyingCanonicalId = mapping.canonicalId;
-    }
-    if (!underlyingCanonicalId) {
-      throw new Error("UPSTOX_UNDERLYING_NOT_FOUND: underlying has no UPSTOX catalogue mapping");
+      if (!underlyingCanonicalId) {
+        throw new Error("UPSTOX_UNDERLYING_NOT_FOUND: underlying has no UPSTOX catalogue mapping");
+      }
+      // Defensive: if the native symbol resolves to a catalogue instrument, apply
+      // the same eligibility/scope checks.
+      const instrument = await catalog.getInstrumentByCanonicalId(underlyingCanonicalId);
+      if (instrument) {
+        validateEligibleUnderlying(instrument);
+      }
     }
 
     // Derive the chain from imported futures rows ONLY (WP5I §7.9): live JSON

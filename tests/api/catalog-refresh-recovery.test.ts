@@ -381,7 +381,7 @@ describe("G0-D — crash recovery, writer ownership and shutdown", () => {
       expect(runs.length).toBe(1);
       expect(runs[0]!.runId).toBe(runId); // exact parent-generated ID
       const instrumentsBefore = rowCount(handle.sqlite, "canonical_instruments");
-      expect(instrumentsBefore).toBe(9); // WP5I: 8 option/cash rows + 1 imported FUTSTK
+      expect(instrumentsBefore).toBe(7); // P0 scope: BSE stock option + unreferenced BSE EQ excluded (WP5I FUTSTK still included)
 
       // Simulated parent restart: token still present (parent never settled).
       const restarted = new CatalogWriteOwnership(handle.sqlite, dbPath);
@@ -654,7 +654,7 @@ describe("G0-D — crash recovery, writer ownership and shutdown", () => {
         runId: "new-run", provider: "UPSTOX", nowIso: NOW, intentKey: "g0d", generation: 2
       });
       expect(newResult.terminal!.type === "result" && newResult.terminal!.status).toBe("COMPLETED");
-      expect(rowCount(handle.sqlite, "canonical_instruments")).toBe(9); // WP5I: includes the imported FUTSTK
+      expect(rowCount(handle.sqlite, "canonical_instruments")).toBe(7); // P0 scope: BSE stock option + unreferenced BSE EQ excluded (WP5I FUTSTK still included)
       const runs = await new SqliteCatalogRepository(handle.db, handle.sqlite).listSyncRuns({ status: "COMPLETED" });
       expect(runs.length).toBe(1); // exactly one writer, no duplicate reconciliation
       expect(runs[0]!.runId).toBe("new-run");

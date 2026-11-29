@@ -51,12 +51,27 @@ class FailingOptionProvider implements OptionChainProvider {
   }
 }
 
-function harness(providers: OptionChainProvider[]) {
+function fakeCatalog(mappings: Array<{ provider: string; nativeIdentifier: string; canonicalId: string; status: string }>) {
+  return {
+    async getMapping(provider: string, nativeIdentifier: string) {
+      return mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
+    },
+    async listMappingsByCanonicalId(canonicalId: string) {
+      return mappings.filter((m) => m.canonicalId === canonicalId);
+    }
+  } as any;
+}
+
+function harness(providers: OptionChainProvider[], catalog?: any) {
   const dir = mkdtempSync(join(tmpdir(), "mh-snapshots-"));
   const handle = openDatabase({ dbPath: join(dir, "s.sqlite"), migrate: true });
   const snapshots = new SnapshotRepository(handle.db, handle.sqlite);
   const settings = new AppSettings(handle.db);
-  const service = new OptionChainSnapshotService({ snapshots, settings, providers, now: () => Date.parse("2026-01-01T00:00:00.000Z") });
+  const service = new OptionChainSnapshotService({
+    snapshots, settings, providers,
+    now: () => Date.parse("2026-01-01T00:00:00.000Z"),
+    ...(catalog ? { catalog } : {})
+  });
   return { dir, handle, snapshots, settings, service };
 }
 
@@ -263,6 +278,160 @@ describe("OptionChainSnapshotService", () => {
       expect(result.snapshot?.provider).toBe("UPSTOX");
       expect(upstox.calls[0]!.provider).toBe("UPSTOX"); // request provider, not saved config's FYERS
       expect(h.service.getCaptureConfig("cfg-1")).toEqual(saved); // unchanged
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  // --- P0: catalogue-backed native identifier resolution/validation ---
+
+  test("WebUI-shaped request resolves native identifier from ACTIVE catalog mapping", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const catalog = fakeCatalog([
+      { provider: "FYERS", nativeIdentifier: "NSE:NIFTY26JANFUT", canonicalId: UNDERLYING, status: "ACTIVE" }
+    ]);
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.error).toBeNull();
+      expect(result.snapshot?.provider).toBe("FYERS");
+      expect(fyers.calls.length).toBe(1);
+      expect(fyers.calls[0]!.nativeIdentifier).toBe("NSE:NIFTY26JANFUT");
+      expect(fyers.calls[0]!.underlyingCanonicalId).toBe(UNDERLYING);
+      expect(fyers.calls[0]!.provider).toBe("FYERS");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("missing mapping fails closed with no adapter call", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const catalog = fakeCatalog([]);
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_MAPPING_NOT_FOUND");
+      expect(fyers.calls.length).toBe(0);
+      expect(h.service.listSnapshots().length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("inactive mapping fails closed with no adapter call", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const catalog = fakeCatalog([
+      { provider: "FYERS", nativeIdentifier: "NSE:NIFTY26JANFUT", canonicalId: UNDERLYING, status: "INACTIVE" }
+    ]);
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_MAPPING_INACTIVE");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("explicit nativeIdentifier is validated against catalog and mismatch fails closed", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const catalog = fakeCatalog([
+      { provider: "FYERS", nativeIdentifier: "NSE:OTHER", canonicalId: "v1|NSE|INDEX|INDEX|CODE:OTHER", status: "ACTIVE" }
+    ]);
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS",
+        nativeIdentifier: "NSE:OTHER"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_MAPPING_MISMATCH");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("explicit nativeIdentifier still works and is validated when catalog present", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const catalog = fakeCatalog([
+      { provider: "FYERS", nativeIdentifier: "NSE:NIFTY26JANFUT", canonicalId: UNDERLYING, status: "ACTIVE" }
+    ]);
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS",
+        nativeIdentifier: "NSE:NIFTY26JANFUT"
+      });
+      expect(result.error).toBeNull();
+      expect(result.snapshot?.provider).toBe("FYERS");
+      expect(fyers.calls.length).toBe(1);
+      expect(fyers.calls[0]!.nativeIdentifier).toBe("NSE:NIFTY26JANFUT");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("explicit nativeIdentifier with inactive catalog mapping fails closed", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const catalog = fakeCatalog([
+      { provider: "FYERS", nativeIdentifier: "NSE:NIFTY26JANFUT", canonicalId: UNDERLYING, status: "INACTIVE" }
+    ]);
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS",
+        nativeIdentifier: "NSE:NIFTY26JANFUT"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_MAPPING_INACTIVE");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("catalog resolution is per-provider when provider omitted", async () => {
+    const upstox = new FakeOptionProvider("UPSTOX");
+    const fyers = new FakeOptionProvider("FYERS");
+    const catalog = fakeCatalog([
+      { provider: "UPSTOX", nativeIdentifier: "NSE_FO|UPSTOX-NIFTY", canonicalId: UNDERLYING, status: "ACTIVE" },
+      { provider: "FYERS", nativeIdentifier: "NSE:NIFTY-FYERS", canonicalId: UNDERLYING, status: "ACTIVE" }
+    ]);
+    const h = harness([upstox, fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29"
+      });
+      expect(result.error).toBeNull();
+      expect(result.snapshot?.provider).toBe("UPSTOX");
+      expect(upstox.calls.length).toBe(1);
+      expect(upstox.calls[0]!.nativeIdentifier).toBe("NSE_FO|UPSTOX-NIFTY");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("without catalog, capture passes request through unchanged (legacy behavior)", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const h = harness([fyers]); // no catalog
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.error).toBeNull();
+      expect(fyers.calls.length).toBe(1);
+      expect(fyers.calls[0]!.nativeIdentifier).toBeUndefined();
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("P1-B: REST snapshot capture carries provider-rest provenance, not streaming feed", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const h = harness([fyers]);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.error).toBeNull();
+      expect(result.snapshot).not.toBeNull();
+      expect(result.snapshot!.provenance.source).toBe("provider-rest");
+      expect(result.snapshot!.provenance.provider).toBe("FYERS");
+      expect(result.snapshot!.provenance.notes).toContain("REST retrieval");
+      expect(result.snapshot!.provenance.notes).toContain("not a streaming observation");
+      expect(result.snapshot!.provenance.source).not.toBe("provider-feed");
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 });

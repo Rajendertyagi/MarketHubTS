@@ -40,6 +40,10 @@ const OPTS = { now: NOW, sourceVersion: "wp2-fixture-v1" };
  * FO `XX` futures rows to the same fixture, so the option/cash-only fields
  * below are still asserted against the independent golden, while the totals
  * and hash that necessarily include futures use POST_WP5I_FYERS.
+ *
+ * P0 product-scope fix: BSE stock derivatives are out of scope. The shared
+ * fixture's BSE TCS stock option and its BSE EQ underlying are now rejected,
+ * so option/underlying counts and totals are updated honestly below.
  */
 const GOLDEN_FYERS = {
   batchIdentifiers: 0,
@@ -47,17 +51,17 @@ const GOLDEN_FYERS = {
   unresolvedUnderlyings: 0,
   duplicateIdentities: 0,
   mappingConflicts: 0,
-  inScopeOptions: 5,
-  inScopeUnderlyings: 4
+  inScopeOptions: 4,
+  inScopeUnderlyings: 3
 };
 
 /** Recomputed from the WP5I importer; includes the in-scope NSE XX future. */
 const POST_WP5I_FYERS = {
-  instruments: 10,
-  mappings: 10,
-  activeNativeIdentifiers: 9,
-  skippedOutOfScope: 1,
-  hash: "efd43ecfbc9dcbeaf33771811791163969de7fd2492d322efa73c762e3515674"
+  instruments: 8,
+  mappings: 8,
+  activeNativeIdentifiers: 7,
+  skippedOutOfScope: 3,
+  hash: "03ac863e544ac6cada0177c73fdf94929b96c416de545e4ed6fc7ef095d5a807"
 };
 
 function clone<T>(value: T): T {
@@ -180,10 +184,16 @@ function largeFyersFiles(pairs: number) {
   const BSE_FO: Record<string, unknown> = {};
   const NSE_CM: Record<string, unknown> = {};
   const BSE_CM: Record<string, unknown> = {};
+  // Single BSE SENSEX underlying for in-scope BSE index options (BSE stock
+  // derivatives are out of product scope; SENSEX is the only in-scope BSE index).
+  BSE_CM["BSE:SENSEX-INDEX"] = {
+    fyToken: "102000000000", exToken: 9998, exSymbol: "SENSEX", exSeries: "XX",
+    symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", isin: "",
+    tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX"
+  };
   for (let i = 0; i < pairs; i++) {
     const n = String(i).padStart(6, "0");
     const nseUnder = `10100000${n}`;
-    const bseUnder = `10200000${n}`;
     NSE_CM[`NSE:SYN${n}-EQ`] = {
       fyToken: nseUnder, exToken: 10000 + i, exSymbol: `NSYN${n}`, exSeries: "EQ",
       symTicker: `NSE:SYN${n}-EQ`, exchangeName: "NSE", optType: "XX", isin: `INEN${n}`,
@@ -196,17 +206,12 @@ function largeFyersFiles(pairs: number) {
       strikePrice: 100 + i, minLotSize: 250, tickSize: 0.05, qtyFreeze: "10000",
       tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: `29 Dec 26 ${100 + i} CE`
     };
-    BSE_CM[`BSE:SYN${n}-EQ`] = {
-      fyToken: bseUnder, exToken: 30000 + i, exSymbol: `BSYN${n}`, exSeries: "EQ",
-      symTicker: `BSE:SYN${n}-EQ`, exchangeName: "BSE", optType: "XX", isin: `INEB${n}`,
-      tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: `BSE Syn ${n}`
-    };
-    BSE_FO[`BSE:SYN${n}26DEC200PE`] = {
-      fyToken: `20200000${n}`, exToken: 40000 + i, exSymbol: `BSYN${n}`,
-      symTicker: `BSE:SYN${n}26DEC200PE`, exchangeName: "BSE", optType: "PE",
-      underSym: `BSYN${n}`, underFyTok: bseUnder, expiryDate: "1798539000",
-      strikePrice: 200 + i, minLotSize: 100, tickSize: 0.05, qtyFreeze: "5000",
-      tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: `29 Dec 26 ${200 + i} PE`
+    BSE_FO[`BSE:SENSEX26DEC${80000 + i}PE`] = {
+      fyToken: `20200000${n}`, exToken: 40000 + i, exSymbol: "SENSEX",
+      symTicker: `BSE:SENSEX26DEC${80000 + i}PE`, exchangeName: "BSE", optType: "PE",
+      underSym: "SENSEX", underFyTok: "102000000000", expiryDate: "1798539000",
+      strikePrice: 80000 + i, minLotSize: 20, tickSize: 0.05, qtyFreeze: "3000",
+      tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: `29 Dec 26 ${80000 + i} PE`
     };
   }
   return { NSE_FO, BSE_FO, NSE_CM, BSE_CM };
@@ -257,16 +262,19 @@ describe("WP2-B FYERS bounded ingestion", () => {
 
     expect(applied).toEqual(["FYERS"]);
     const batch = batches[0];
-    expect(batch.instruments.length).toBe(pairs * 4);
-    expect(batch.mappings.length).toBe(pairs * 4);
-    expect(reconciliations[0].activeNativeIdentifiers.size).toBe(pairs * 4);
-    expect(batch.metadata.counts).toEqual({ options: pairs * 2, futures: 0, underlyings: pairs * 2 });
+    // BSE stock derivatives are out of product scope; BSE side uses in-scope
+    // SENSEX index options sharing one BSE_INDEX underlying.
+    const expectedRows = 1 + pairs * 3;
+    expect(batch.instruments.length).toBe(expectedRows);
+    expect(batch.mappings.length).toBe(expectedRows);
+    expect(reconciliations[0].activeNativeIdentifiers.size).toBe(expectedRows);
+    expect(batch.metadata.counts).toEqual({ options: pairs * 2, futures: 0, underlyings: pairs + 1 });
 
     // Deterministic §7.4.4 evidence: the transient parser high-water mark is
     // bounded by one row plus one stream chunk, never by the full source.
     const metrics = getLastFyersStreamMetrics()!;
     expect(metrics).not.toBeNull();
-    expect(metrics.rowsStreamed).toBe(pairs * 4);
+    expect(metrics.rowsStreamed).toBe(expectedRows);
     expect(metrics.totalBytes).toBe(totalBytes);
     expect(metrics.maxParserBufferChars).toBeLessThan(256 * 1024);
     expect(metrics.maxParserBufferChars).toBeLessThan(totalBytes / 10);
@@ -275,8 +283,8 @@ describe("WP2-B FYERS bounded ingestion", () => {
     // in-scope candidates are kept until finish(), and the high-water mark is
     // the full supported population (not the full source row count).
     expect(metrics.retainedOptionCandidates).toBe(pairs * 2);
-    expect(metrics.retainedCashCandidates).toBe(pairs * 2);
-    expect(metrics.maxRetainedCandidates).toBe(pairs * 4);
+    expect(metrics.retainedCashCandidates).toBe(pairs + 1);
+    expect(metrics.maxRetainedCandidates).toBe(expectedRows);
 
     // Exact underFyTok -> fyToken resolution: every option points at the
     // canonical ID of its own underlying, and no false removals occurred.
@@ -289,8 +297,8 @@ describe("WP2-B FYERS bounded ingestion", () => {
     const natives = new Set(batch.mappings.map((m: any) => m.nativeIdentifier));
     expect(natives.has("NSE:SYN00000026DEC100CE")).toBe(true);
     expect(natives.has(`NSE:SYN${String(pairs - 1).padStart(6, "0")}26DEC100CE`)).toBe(true);
-    expect(natives.has("BSE:SYN00000026DEC200PE")).toBe(true);
-    expect(natives.has(`BSE:SYN${String(pairs - 1).padStart(6, "0")}26DEC200PE`)).toBe(true);
+    expect(natives.has("BSE:SENSEX26DEC80000PE")).toBe(true);
+    expect(natives.has(`BSE:SENSEX26DEC${80000 + pairs - 1}PE`)).toBe(true);
   });
 
   test("valid escapes and keys survive arbitrary chunk boundaries", async () => {

@@ -311,6 +311,57 @@ describe("M5 historical/snapshot API routes", () => {
       expect(body.providersTried.length).toBe(0);
     } finally { h.cleanup(); }
   });
+
+  test("on-demand fetch resolves canonical ID through catalog and calls provider with native identifier", async () => {
+    resetConfigCache();
+    const dir = mkdtempSync(join(tmpdir(), "mh-hist-routes-catalog-"));
+    const dbPath = join(dir, "test.sqlite");
+    const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3998" } });
+    const db = openDatabase({ dbPath });
+    runMigrations(db.db, defaultMigrationsFolder);
+    const calls: any[] = [];
+    const provider = {
+      id: "UPSTOX" as const,
+      fetchCandles: async (req: any) => {
+        calls.push(req);
+        return {
+          candles: [{
+            canonicalId: req.canonicalId, interval: req.interval, tsMs: FROM, open: 1, high: 2, low: 0.5, close: 1.5,
+            volume: 10, oi: null, provider: "UPSTOX",
+            provenance: { source: "provider-feed", provider: "UPSTOX", receivedAt: "2026-01-01T00:00:00.000Z" },
+            receivedAtMs: FROM
+          }]
+        };
+      }
+    };
+    const catalogRepo = {
+      listMappingsByCanonicalId: async (canonicalId: string) => canonicalId === CANON
+        ? [{ provider: "UPSTOX", canonicalId: CANON, nativeIdentifier: "NSE_EQ|INE002A01018", status: "ACTIVE" }]
+        : []
+    } as any;
+    const app = createApp({
+      config, db, logger: createLogger("error"), startedAt: Date.now(),
+      historicalProviders: [provider as any],
+      catalogRepo
+    });
+    const localEnv = { requestIP: () => ({ address: "127.0.0.1" }) };
+    try {
+      const res = await app.request("/api/historical/fetch", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ canonicalId: CANON, interval: "1D", fromMs: FROM, toMs: TO })
+      }, localEnv);
+      expect(res.status).toBe(200);
+      const body = await json(res);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].nativeIdentifier).toBe("NSE_EQ|INE002A01018");
+      expect(calls[0].canonicalId).toBe(CANON);
+      expect(body.providersTried).toEqual(["UPSTOX"]);
+      expect(body.candles).toHaveLength(1);
+    } finally {
+      closeDatabaseHandle(db);
+      removeTempDir(dir);
+    }
+  });
 });
 
 describe("WP6A — shared retention contracts and persistence", () => {

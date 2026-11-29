@@ -2,6 +2,7 @@ import type {
   CatalogWriteGuard, OptionChainCaptureConfig, OptionChainSnapshot,
   OptionChainSnapshotEnvelope, ProviderId
 } from "@markethub/contracts";
+import type { CatalogRepository } from "../types";
 import type { RetentionReader } from "../historical/service";
 import {
   decodeSnapshotCursor, encodeSnapshotCursor,
@@ -48,6 +49,15 @@ export interface SnapshotServiceOptions {
   now?: () => number;
   /** G0-C: optional injected write guard for background skip/retry (§7 #26). */
   writeGuard?: CatalogWriteGuard;
+  /**
+   * Optional catalog seam for resolving/validating provider-native identifiers.
+   * When present, capture() resolves a missing nativeIdentifier from ACTIVE
+   * mappings for the underlying canonical ID + provider, and validates an
+   * explicitly supplied nativeIdentifier against the same catalog. When absent
+   * (legacy/test construction), resolution/validation is skipped and the request
+   * is passed through as-is; production composition must always pass a catalog.
+   */
+  catalog?: CatalogRepository;
 }
 
 export interface CaptureResult {
@@ -151,14 +161,63 @@ export class OptionChainSnapshotService {
     }, config.id);
   }
 
+  /**
+   * Resolve and/or validate the provider-native identifier for a capture request.
+   * When no catalog is configured, the request is passed through unchanged
+   * (legacy/test construction); production composition always supplies a catalog.
+   *
+   * Returns the request to send to the adapter, or an error string that must be
+   * surfaced without calling any adapter.
+   */
+  private async resolveRequestForProvider(
+    request: OptionChainRequest,
+    providerId: ProviderId
+  ): Promise<{ request: OptionChainRequest } | { error: string }> {
+    const catalog = this.options.catalog;
+    if (!catalog) return { request };
+
+    if (request.nativeIdentifier) {
+      const mapping = await catalog.getMapping(providerId, request.nativeIdentifier);
+      if (!mapping) {
+        return { error: "OPTION_CHAIN_MAPPING_NOT_FOUND" };
+      }
+      if (mapping.canonicalId !== request.underlyingCanonicalId) {
+        return { error: "OPTION_CHAIN_MAPPING_MISMATCH" };
+      }
+      if (mapping.status !== "ACTIVE") {
+        return { error: "OPTION_CHAIN_MAPPING_INACTIVE" };
+      }
+      return { request };
+    }
+
+    const mappings = await catalog.listMappingsByCanonicalId(request.underlyingCanonicalId);
+    const active = mappings.filter((m) => m.provider === providerId && m.status === "ACTIVE");
+    if (active.length === 1) {
+      return { request: { ...request, nativeIdentifier: active[0]!.nativeIdentifier } };
+    }
+    if (active.length > 1) {
+      return { error: "OPTION_CHAIN_MAPPING_AMBIGUOUS" };
+    }
+    const providerMappings = mappings.filter((m) => m.provider === providerId);
+    if (providerMappings.length > 0) {
+      return { error: "OPTION_CHAIN_MAPPING_INACTIVE" };
+    }
+    return { error: "OPTION_CHAIN_MAPPING_NOT_FOUND" };
+  }
+
   private async capture(request: OptionChainRequest, configId: string | null): Promise<CaptureResult> {
     const providers = request.provider
       ? this.options.providers.filter((p) => p.id === request.provider)
       : this.options.providers;
     let lastError: string | null = null;
     for (const provider of providers) {
+      const resolved = await this.resolveRequestForProvider(request, provider.id);
+      if ("error" in resolved) {
+        lastError = resolved.error;
+        continue;
+      }
       try {
-        const envelope = await provider.fetchOptionChain(request);
+        const envelope = await provider.fetchOptionChain(resolved.request);
         const capturedAt = new Date(this.now()).toISOString();
         const snapshot: OptionChainSnapshot = {
           id: crypto.randomUUID(),
@@ -166,7 +225,7 @@ export class OptionChainSnapshotService {
           capturedAt,
           provider: provider.id,
           envelope: { ...envelope, capturedAt }, // local capture time is authoritative
-          provenance: { source: "provider-feed", provider: provider.id, receivedAt: capturedAt }
+          provenance: { source: "provider-rest", provider: provider.id, receivedAt: capturedAt, notes: "REST retrieval; not a streaming observation" }
         };
         if (!this.options.snapshots.putSnapshot(snapshot)) {
           // Collision on the unique id — regenerate once rather than surface a 500.

@@ -4,6 +4,7 @@ import {
   type DataUnavailableReport, type HistoricalCandle, type HistoricalSyncConfig, type ProviderId,
   type RetentionSettings, type UnavailableReasonCode
 } from "@markethub/contracts";
+import type { CatalogRepository } from "../types";
 import { assessGaps } from "./gaps";
 
 /** Structural seams — market-core never imports the database package. */
@@ -39,6 +40,13 @@ export interface HistoricalServiceOptions {
   now?: () => number;
   /** G0-C: optional injected write guard for background skip/retry (§7 #22). */
   writeGuard?: CatalogWriteGuard;
+  /**
+   * Canonical catalog seam used to resolve provider-native identifiers for
+   * on-demand fetches. Optional for legacy/test construction; production
+   * composition MUST pass it so canonical-ID-only requests can be fulfilled
+   * without callers supplying broker-native symbols.
+   */
+  catalog?: CatalogRepository;
 }
 
 export interface CoverageStatus {
@@ -111,6 +119,9 @@ export class HistoricalCandleService {
     const unavailable: DataUnavailableReport[] = [];
     let allCandles: HistoricalCandle[] = [];
     let conflicts = 0;
+    const mappings = this.options.catalog
+      ? await this.options.catalog.listMappingsByCanonicalId(request.canonicalId)
+      : null;
 
     for (const provider of providers) {
       // Authoritative UNAVAILABLE notes are permanent: do not retry the same
@@ -127,9 +138,24 @@ export class HistoricalCandleService {
         n.rangeStartMs <= request.fromMs && n.rangeEndMs >= request.toMs
       )) continue;
 
+      let providerRequest = request;
+      if (mappings !== null) {
+        const active = mappings.find((m) => m.provider === provider.id && m.status === "ACTIVE");
+        if (!active) {
+          unavailable.push({
+            canonicalId: request.canonicalId, interval: request.interval,
+            fromMs: request.fromMs, toMs: request.toMs, provider: provider.id,
+            reasonCode: "REQUEST_ERROR",
+            detail: "No active catalog mapping for provider"
+          });
+          continue;
+        }
+        providerRequest = { ...request, nativeIdentifier: active.nativeIdentifier };
+      }
+
       providersTried.push(provider.id);
       try {
-        const outcome = await provider.fetchCandles(request);
+        const outcome = await provider.fetchCandles(providerRequest);
         if (outcome.candles.length > 0) {
           const result = this.options.candles.upsertCandles(outcome.candles);
           conflicts += result.conflicts;

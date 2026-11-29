@@ -749,7 +749,21 @@ describe("WP5G futures-chain service", () => {
   test("FYERS: WebUI canonical-id request resolves active FYERS mapping to native symbol", async () => {
     const canonicalId = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
     const nativeSymbol = "BSE:SENSEX-INDEX";
-    const catalog = new FakeCatalog([], [mapping("FYERS", nativeSymbol, canonicalId)]);
+    const sensex: CanonicalInstrument = {
+      canonicalId,
+      identityKey: canonicalId,
+      identityVersion: 1,
+      exchange: "BSE",
+      segment: "INDEX",
+      marketType: "INDEX",
+      instrumentCategory: "INDEX",
+      canonicalSymbol: "SENSEX",
+      displayName: "S&P BSE SENSEX",
+      stableIdentifier: nativeSymbol,
+      tradingStatus: "ACTIVE",
+      lifecycleStatus: "ACTIVE"
+    };
+    const catalog = new FakeCatalog([sensex], [mapping("FYERS", nativeSymbol, canonicalId)]);
     const fetch = new FakeFetch(() => json(fyersChain()));
     const credentials = new FakeCredentials(FY_TOKEN_A);
     const service = fyersService(fetch.handler, credentials, undefined, catalog);
@@ -811,5 +825,229 @@ describe("WP5G futures-chain service", () => {
     const upResult = await upstoxService(upFetch.handler).read(upstoxRequest());
     for (const contract of upResult.contracts) expect(contract.provider).toBe("UPSTOX");
     for (const notice of upResult.expired) expect(notice.provider).toBe("UPSTOX");
+  });
+
+  test("FYERS canonical-id: derivative contract as underlying is rejected before credential read or network", async () => {
+    const derivativeCanon = IDX_FUT_CANON;
+    const catalog = new FakeCatalog(
+      [indexUnderlying(), future(derivativeCanon, "INDEX_FUTURE", INDEX_CANON, "2026-12-31", IDX_FUT_NATIVE)],
+      [mapping("FYERS", "NSE:NIFTY26DECFUT", derivativeCanon)]
+    );
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+
+    await expect(
+      service.read({ provider: "FYERS", underlying: derivativeCanon, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("Upstox canonical-id: derivative contract as underlying is rejected before credential read or network", async () => {
+    const catalog = upstoxCatalog();
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const service = upstoxService(fetch.handler, credentials, catalog);
+
+    await expect(
+      service.read({ provider: "UPSTOX", underlying: IDX_FUT_CANON, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("FYERS canonical-id: out-of-scope index (BANKEX, SENSEX50) is rejected before credential read or network", async () => {
+    for (const symbol of ["BANKEX", "SENSEX50"]) {
+      const canonicalId = `v1|BSE|INDEX|INDEX|CODE:${symbol}`;
+      const nativeSymbol = `BSE:${symbol}-INDEX`;
+      const instrument: CanonicalInstrument = {
+        canonicalId,
+        identityKey: canonicalId,
+        identityVersion: 1,
+        exchange: "BSE",
+        segment: "INDEX",
+        marketType: "INDEX",
+        instrumentCategory: "INDEX",
+        canonicalSymbol: symbol,
+        displayName: symbol,
+        stableIdentifier: nativeSymbol,
+        tradingStatus: "ACTIVE",
+        lifecycleStatus: "ACTIVE"
+      };
+      const catalog = new FakeCatalog([instrument], [mapping("FYERS", nativeSymbol, canonicalId)]);
+      const fetch = new FakeFetch(() => json(fyersChain()));
+      const credentials = new FakeCredentials(FY_TOKEN_A);
+      const service = fyersService(fetch.handler, credentials, undefined, catalog);
+
+      await expect(
+        service.read({ provider: "FYERS", underlying: canonicalId, underlyingIsCanonicalId: true })
+      ).rejects.toThrow(/FUTURES_UNDERLYING_OUT_OF_SCOPE/);
+      expect(fetch.calls).toHaveLength(0);
+      expect(credentials.reads).toHaveLength(0);
+    }
+  });
+
+  test("Upstox canonical-id: out-of-scope index (BANKEX, SENSEX50) is rejected before credential read or network", async () => {
+    for (const symbol of ["BANKEX", "SENSEX50"]) {
+      const canonicalId = `v1|BSE|INDEX|INDEX|CODE:${symbol}`;
+      const nativeSymbol = `BSE_INDEX|${symbol}`;
+      const instrument: CanonicalInstrument = {
+        canonicalId,
+        identityKey: canonicalId,
+        identityVersion: 1,
+        exchange: "BSE",
+        segment: "INDEX",
+        marketType: "INDEX",
+        instrumentCategory: "INDEX",
+        canonicalSymbol: symbol,
+        displayName: symbol,
+        stableIdentifier: nativeSymbol,
+        tradingStatus: "ACTIVE",
+        lifecycleStatus: "ACTIVE"
+      };
+      const catalog = new FakeCatalog([instrument], [mapping("UPSTOX", nativeSymbol, canonicalId)]);
+      const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+      const credentials = new FakeCredentials(UP_TOKEN_A);
+      const service = upstoxService(fetch.handler, credentials, catalog);
+
+      await expect(
+        service.read({ provider: "UPSTOX", underlying: canonicalId, underlyingIsCanonicalId: true })
+      ).rejects.toThrow(/FUTURES_UNDERLYING_OUT_OF_SCOPE/);
+      expect(fetch.calls).toHaveLength(0);
+      expect(credentials.reads).toHaveLength(0);
+    }
+  });
+
+  test("FYERS canonical-id: BSE stock as underlying is rejected before credential read or network", async () => {
+    const canonicalId = "v1|BSE|CASH|EQUITY|CODE:RELIANCE";
+    const nativeSymbol = "BSE:RELIANCE-A";
+    const instrument: CanonicalInstrument = {
+      canonicalId,
+      identityKey: canonicalId,
+      identityVersion: 1,
+      exchange: "BSE",
+      segment: "CASH",
+      marketType: "CASH",
+      instrumentCategory: "EQUITY",
+      canonicalSymbol: "RELIANCE",
+      displayName: "RELIANCE",
+      stableIdentifier: nativeSymbol,
+      tradingStatus: "ACTIVE",
+      lifecycleStatus: "ACTIVE"
+    };
+    const catalog = new FakeCatalog([instrument], [mapping("FYERS", nativeSymbol, canonicalId)]);
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+
+    await expect(
+      service.read({ provider: "FYERS", underlying: canonicalId, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FUTURES_UNDERLYING_OUT_OF_SCOPE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("Upstox canonical-id: BSE stock as underlying is rejected before credential read or network", async () => {
+    const canonicalId = "v1|BSE|CASH|EQUITY|CODE:RELIANCE";
+    const nativeSymbol = "BSE_EQ|RELIANCE";
+    const instrument: CanonicalInstrument = {
+      canonicalId,
+      identityKey: canonicalId,
+      identityVersion: 1,
+      exchange: "BSE",
+      segment: "CASH",
+      marketType: "CASH",
+      instrumentCategory: "EQUITY",
+      canonicalSymbol: "RELIANCE",
+      displayName: "RELIANCE",
+      stableIdentifier: nativeSymbol,
+      tradingStatus: "ACTIVE",
+      lifecycleStatus: "ACTIVE"
+    };
+    const catalog = new FakeCatalog([instrument], [mapping("UPSTOX", nativeSymbol, canonicalId)]);
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const service = upstoxService(fetch.handler, credentials, catalog);
+
+    await expect(
+      service.read({ provider: "UPSTOX", underlying: canonicalId, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FUTURES_UNDERLYING_OUT_OF_SCOPE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("FYERS canonical-id: inactive underlying is rejected before credential read or network", async () => {
+    const canonicalId = INDEX_CANON;
+    const nativeSymbol = "NSE:NIFTY50-INDEX";
+    const inactive = { ...indexUnderlying(), tradingStatus: "INACTIVE" as const };
+    const catalog = new FakeCatalog([inactive], [mapping("FYERS", nativeSymbol, canonicalId)]);
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+
+    await expect(
+      service.read({ provider: "FYERS", underlying: canonicalId, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("Upstox canonical-id: inactive underlying is rejected before credential read or network", async () => {
+    const inactive = { ...indexUnderlying(), tradingStatus: "SUSPENDED" as const };
+    const catalog = new FakeCatalog(
+      [inactive, future(IDX_FUT_CANON, "INDEX_FUTURE", INDEX_CANON, "2026-12-31", IDX_FUT_NATIVE)],
+      [mapping("UPSTOX", INDEX_NATIVE, INDEX_CANON), mapping("UPSTOX", IDX_FUT_NATIVE, IDX_FUT_CANON, { instrument_key: IDX_FUT_NATIVE })]
+    );
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const service = upstoxService(fetch.handler, credentials, catalog);
+
+    await expect(
+      service.read({ provider: "UPSTOX", underlying: INDEX_CANON, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FUTURES_UNDERLYING_NOT_ELIGIBLE/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("valid NIFTY index and SENSEX index are accepted as underlyings", async () => {
+    // NIFTY via FYERS native symbol (existing flow)
+    const fyFetch = new FakeFetch(() => json(fyersChain()));
+    const fyResult = await fyersService(fyFetch.handler).read(fyersRequest({ underlying: "NSE:NIFTY50-INDEX" }));
+    expect(fyResult.contracts.length).toBeGreaterThan(0);
+
+    // SENSEX via FYERS canonical-id
+    const sensexCanon = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const sensexNative = "BSE:SENSEX-INDEX";
+    const sensex: CanonicalInstrument = {
+      canonicalId: sensexCanon,
+      identityKey: sensexCanon,
+      identityVersion: 1,
+      exchange: "BSE",
+      segment: "INDEX",
+      marketType: "INDEX",
+      instrumentCategory: "INDEX",
+      canonicalSymbol: "SENSEX",
+      displayName: "S&P BSE SENSEX",
+      stableIdentifier: sensexNative,
+      tradingStatus: "ACTIVE",
+      lifecycleStatus: "ACTIVE"
+    };
+    const sensexCatalog = new FakeCatalog([sensex], [mapping("FYERS", sensexNative, sensexCanon)]);
+    const sensexFetch = new FakeFetch(() => json(fyersChain()));
+    const sensexResult = await fyersService(sensexFetch.handler, new FakeCredentials(FY_TOKEN_A), undefined, sensexCatalog).read({
+      provider: "FYERS",
+      underlying: sensexCanon,
+      underlyingIsCanonicalId: true
+    });
+    expect(sensexResult.underlyingSymbol).toBe(sensexNative);
+    expect(sensexResult.contracts.length).toBeGreaterThan(0);
+  });
+
+  test("valid NSE stock is accepted as an underlying (in scope)", async () => {
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const result = await upstoxService(fetch.handler).read(upstoxRequest({ underlying: STOCK_NATIVE }));
+    expect(result.contracts).toHaveLength(1);
+    expect(result.contracts[0].canonicalId).toBe(STK_FUT_CANON);
   });
 });

@@ -335,4 +335,59 @@ describe("UpstoxHistoricalAdapter", () => {
       expect(toDate).toBeLessThanOrEqual(limitEnd);
     }
   });
+
+  test("P1-A: empty-string/null OHLC values cause row to be skipped (never zero)", async () => {
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ status: "success", data: { candles: [
+        ["2026-01-02T00:00:00+05:30", "", 12, 9, 11, 1000, 50],
+        ["2026-01-03T00:00:00+05:30", 10, null, 9, 11, 1000, 50],
+        ["2026-01-04T00:00:00+05:30", 10, 12, "  ", 11, 1000, 50],
+        ["2026-01-05T00:00:00+05:30", 10, 12, 9, "", 1000, 50],
+        ["2026-01-06T00:00:00+05:30", 10, 12, 9, 11, 1000, 50]
+      ] } })
+    });
+    const candles = (await adapter.fetchCandles(request())).candles;
+    expect(candles.length).toBe(1);
+    expect(candles[0]!.open).toBe(10);
+    expect(candles[0]!.close).toBe(11);
+  });
+
+  test("P1-A: empty-string volume/OI become null; negative/fractional become null; valid preserved", async () => {
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ status: "success", data: { candles: [
+        ["2026-01-02T00:00:00+05:30", 10, 12, 9, 11, "", ""],
+        ["2026-01-03T00:00:00+05:30", 10, 12, 9, 11, null, null],
+        ["2026-01-04T00:00:00+05:30", 10, 12, 9, 11, -1, -5],
+        ["2026-01-05T00:00:00+05:30", 10, 12, 9, 11, 1.5, 2.7],
+        ["2026-01-06T00:00:00+05:30", 10, 12, 9, 11, 1000, 50]
+      ] } })
+    });
+    const candles = (await adapter.fetchCandles(request())).candles;
+    expect(candles.length).toBe(5);
+    expect(candles[0]!.volume).toBeNull();
+    expect(candles[0]!.oi).toBeNull();
+    expect(candles[1]!.volume).toBeNull();
+    expect(candles[1]!.oi).toBeNull();
+    expect(candles[2]!.volume).toBeNull();
+    expect(candles[2]!.oi).toBeNull();
+    expect(candles[3]!.volume).toBeNull();
+    expect(candles[3]!.oi).toBeNull();
+    expect(candles[4]!.volume).toBe(1000);
+    expect(candles[4]!.oi).toBe(50);
+  });
+
+  test("P1-B: REST candles carry provider-rest provenance, not streaming feed", async () => {
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ status: "success", data: { candles: [["2026-01-02T00:00:00+05:30", 10, 12, 9, 11, 1000, 50]] } })
+    });
+    const candles = (await adapter.fetchCandles(request())).candles;
+    expect(candles[0]!.provenance.source).toBe("provider-rest");
+    expect(candles[0]!.provenance.provider).toBe("UPSTOX");
+    expect(candles[0]!.provenance.notes).toContain("REST retrieval");
+    expect(candles[0]!.provenance.notes).toContain("not a streaming observation");
+    expect(candles[0]!.provenance.source).not.toBe("provider-feed");
+  });
 });

@@ -312,6 +312,7 @@ describe("WP1-A canonical-scoped identifier supersession", () => {
 describe("WP1-B keyed importer lookups", () => {
   test("Upstox import preserves canonical instruments, relationships and specifications", () => {
     const fp = importFingerprint(buildUpstoxImport(upstoxRows, IMPORT_OPTS));
+    // P0 scope: BSE stock option (TCS CE) and its unreferenced BSE EQ underlying excluded.
     expect(fp.instruments).toEqual([
       "NIFTY 50|NSE|FO|INDEX_OPTION|NIFTY 50|2026-12-29/25000/PE/75/0.05/5000",
       "NIFTY 50|NSE|INDEX|INDEX|-|-",
@@ -319,14 +320,10 @@ describe("WP1-B keyed importer lookups", () => {
       "RELIANCE|NSE|FO|STOCK_FUTURE|RELIANCE|2026-12-29/undefined/undefined/250/0.05/-",
       "RELIANCE|NSE|FO|STOCK_OPTION|RELIANCE|2026-12-29/3000/CE/250/0.05/10000",
       "SENSEX|BSE|FO|INDEX_OPTION|SENSEX|2026-12-29/80000/PE/15/0.05/3000",
-      "SENSEX|BSE|INDEX|INDEX|-|-",
-      "TCS|BSE|CASH|EQUITY|-|-",
-      "TCS|BSE|FO|STOCK_OPTION|TCS|2026-12-29/4000/CE/100/0.05/5000"
+      "SENSEX|BSE|INDEX|INDEX|-|-"
     ]);
     expect(fp.mappings).toEqual([
-      "BSE_EQ|INE467B01029|TCS|ACTIVE",
       "BSE_FO|SENSEX-PE-1|SENSEX|ACTIVE",
-      "BSE_FO|TCS-CE-1|TCS|ACTIVE",
       "BSE_INDEX|SENSEX|SENSEX|ACTIVE",
       "NSE_EQ|INE002A01018|RELIANCE|ACTIVE",
       "NSE_FO|NIFTY-PE-1|NIFTY 50|ACTIVE",
@@ -335,8 +332,8 @@ describe("WP1-B keyed importer lookups", () => {
       "NSE_INDEX|Nifty 50|NIFTY 50|ACTIVE"
     ]);
     expect(fp.report.rowsSeen).toBe(11);
-    expect(fp.report.inScopeOptions).toBe(4);
-    expect(fp.report.inScopeUnderlyings).toBe(4);
+    expect(fp.report.inScopeOptions).toBe(3); // P0 scope: BSE stock option excluded
+    expect(fp.report.inScopeUnderlyings).toBe(3); // P0 scope: unreferenced BSE EQ TCS excluded
     expect(fp.report.unresolvedUnderlyings).toEqual([]);
     expect(fp.report.duplicateIdentities).toEqual([]);
     expect(fp.report.mappingConflicts).toEqual([]);
@@ -344,6 +341,7 @@ describe("WP1-B keyed importer lookups", () => {
 
   test("FYERS import preserves canonical instruments, relationships and specifications", () => {
     const fp = importFingerprint(buildFyersImport(fyersFiles, IMPORT_OPTS));
+    // P0 scope: BSE stock option (TCS CE) and its unreferenced BSE EQ underlying excluded.
     expect(fp.instruments).toEqual([
       "NIFTY|NSE|FO|INDEX_OPTION|NIFTY|2026-12-29/25000/PE/75/0.05/5000",
       "NIFTY|NSE|INDEX|INDEX|-|-",
@@ -352,15 +350,11 @@ describe("WP1-B keyed importer lookups", () => {
       "RELIANCE|NSE|FO|STOCK_OPTION|RELIANCE|2026-12-29/3000/CE/250/0.05/10000",
       "RELIANCE|NSE|FO|STOCK_OPTION|RELIANCE|2026-12-29/3100/PE/250/0.05/10000",
       "SENSEX|BSE|FO|INDEX_OPTION|SENSEX|2026-12-29/80000/PE/15/0.05/3000",
-      "SENSEX|BSE|INDEX|INDEX|-|-",
-      "TCS|BSE|CASH|EQUITY|-|-",
-      "TCS|BSE|FO|STOCK_OPTION|TCS|2026-12-29/4000/CE/100/0.05/5000"
+      "SENSEX|BSE|INDEX|INDEX|-|-"
     ]);
     expect(fp.mappings).toEqual([
       "BSE:SENSEX-INDEX|SENSEX|ACTIVE",
       "BSE:SENSEX26DEC80000PE|SENSEX|ACTIVE",
-      "BSE:TCS-EQ|TCS|ACTIVE",
-      "BSE:TCS26DEC4000CE|TCS|ACTIVE",
       "NSE:NIFTY26DEC25000PE|NIFTY|ACTIVE",
       "NSE:NIFTY50-INDEX|NIFTY|ACTIVE",
       "NSE:RELIANCE-EQ|RELIANCE|ACTIVE",
@@ -369,8 +363,8 @@ describe("WP1-B keyed importer lookups", () => {
       "NSE:RELIANCE26DECFUT|RELIANCE|ACTIVE"
     ]);
     expect(fp.report.rowsSeen).toBe(11);
-    expect(fp.report.inScopeOptions).toBe(5);
-    expect(fp.report.inScopeUnderlyings).toBe(4);
+    expect(fp.report.inScopeOptions).toBe(4); // P0 scope: BSE stock option excluded
+    expect(fp.report.inScopeUnderlyings).toBe(3); // P0 scope: unreferenced BSE EQ TCS excluded
     expect(fp.report.unresolvedUnderlyings).toEqual([]);
     expect(fp.report.duplicateIdentities).toEqual([]);
     expect(fp.report.mappingConflicts).toEqual([]);

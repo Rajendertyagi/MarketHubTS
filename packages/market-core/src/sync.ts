@@ -1,5 +1,6 @@
 export { CatalogSyncService, SyncConflictError } from "./sync/apply";
 export { serializeProviderCoverageScope } from "./sync/scope";
+export { isDerivativeUnderlyingInProductScope } from "./sync/product-scope";
 export { parseIndiaExpiry } from "./sync/timestamps";
 export {
   analyzeSharedDerivativeFields, DERIVATIVE_SHARED_FIELD_CONFLICT, DERIVATIVE_ATTRIBUTES_META_KEY,

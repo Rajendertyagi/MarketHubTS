@@ -597,7 +597,8 @@ describe("FyersOptionChainProvider (WP5D request-time credential + field preserv
       expect(result.snapshot!.provider).toBe("FYERS");
       expect(result.snapshot!.configId).toBeNull(); // on-demand never touches capture config
       expect(result.snapshot!.provenance).toEqual({
-        source: "provider-feed", provider: "FYERS", receivedAt: new Date(NOW).toISOString()
+        source: "provider-rest", provider: "FYERS", receivedAt: new Date(NOW).toISOString(),
+        notes: "REST retrieval; not a streaming observation"
       });
 
       const reloaded = service.getSnapshot(result.snapshot!.id)!;

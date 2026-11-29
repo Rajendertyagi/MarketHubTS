@@ -250,13 +250,13 @@ const fetchFn = async (url, init) => {
   if (SCENARIO === "oversized") return new Response("[" + new Array(1_000_001).fill("{}").join(",") + "]");
   if (SCENARIO === "large") {
     const rows = [];
+    // P0 scope: BSE stock derivatives excluded; use in-scope SENSEX index options for BSE_FO coverage.
+    rows.push({ segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 0.05, trading_symbol: "SENSEX", short_name: "SENSEX" });
     for (let i = 0; i < 3000; i++) {
       const key = "NSE_EQ|G0N" + i;
       rows.push({ segment: "NSE_EQ", name: "NSE SYN " + i, exchange: "NSE", isin: "INEG0N" + String(i).padStart(5, "0"), instrument_type: "EQ", instrument_key: key, exchange_token: String(100000 + i), tick_size: 0.05, trading_symbol: "GSYN" + i, short_name: "GSYN" + i });
       rows.push({ segment: "NSE_FO", name: "NSE SYN " + i, exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|G0N" + i + "-CE", underlying_key: key, underlying_type: "EQ", expiry: "2026-12-29T15:00:00+05:30", strike_price: 100 + i, lot_size: 250, tick_size: 0.05, freeze_quantity: 10000, trading_symbol: "GSYN" + i + "26DEC" + (100 + i) + "CE" });
-      const bkey = "BSE_EQ|G0B" + i;
-      rows.push({ segment: "BSE_EQ", name: "BSE SYN " + i, exchange: "BSE", isin: "INEG0B" + String(i).padStart(5, "0"), instrument_type: "EQ", instrument_key: bkey, exchange_token: String(200000 + i), tick_size: 0.05, trading_symbol: "GBSYN" + i, short_name: "GBSYN" + i });
-      rows.push({ segment: "BSE_FO", name: "BSE SYN " + i, exchange: "BSE", instrument_type: "OPTSTK", option_type: "PE", instrument_key: "BSE_FO|G0B" + i + "-PE", underlying_key: bkey, underlying_type: "EQ", expiry: "2026-12-29T15:00:00+05:30", strike_price: 200 + i, lot_size: 100, tick_size: 0.05, freeze_quantity: 5000, trading_symbol: "GBSYN" + i + "26DEC" + (200 + i) + "PE" });
+      rows.push({ segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|G0B" + i + "-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000 + i, lot_size: 20, tick_size: 0.05, freeze_quantity: 3000, trading_symbol: "SENSEX26DEC" + (80000 + i) + "PE" });
     }
     return new Response(JSON.stringify(rows));
   }
@@ -295,6 +295,12 @@ function startFixtureServer(opts: {
 }): { base: string; server: ReturnType<typeof Bun.serve>; stop: () => void } {
   const largeRows: unknown[] = [];
   if (opts.large) {
+    // P0 scope: BSE stock derivatives excluded; use in-scope SENSEX index options for BSE_FO coverage.
+    largeRows.push({
+      segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX",
+      instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 0.05,
+      trading_symbol: "SENSEX", short_name: "SENSEX"
+    });
     for (let i = 0; i < 3000; i++) {
       const key = `NSE_EQ|G0N${i}`;
       largeRows.push({
@@ -308,17 +314,11 @@ function startFixtureServer(opts: {
         expiry: "2026-12-29T15:00:00+05:30", strike_price: 100 + i, lot_size: 250, tick_size: 0.05,
         freeze_quantity: 10000, trading_symbol: `GSYN${i}26DEC${100 + i}CE`
       });
-      const bkey = `BSE_EQ|G0B${i}`;
       largeRows.push({
-        segment: "BSE_EQ", name: `BSE SYN ${i}`, exchange: "BSE", isin: `INEG0B${String(i).padStart(5, "0")}`,
-        instrument_type: "EQ", instrument_key: bkey, exchange_token: String(200000 + i), tick_size: 0.05,
-        trading_symbol: `GBSYN${i}`, short_name: `GBSYN${i}`
-      });
-      largeRows.push({
-        segment: "BSE_FO", name: `BSE SYN ${i}`, exchange: "BSE", instrument_type: "OPTSTK", option_type: "PE",
-        instrument_key: `BSE_FO|G0B${i}-PE`, underlying_key: bkey, underlying_type: "EQ",
-        expiry: "2026-12-29T15:00:00+05:30", strike_price: 200 + i, lot_size: 100, tick_size: 0.05,
-        freeze_quantity: 5000, trading_symbol: `GBSYN${i}26DEC${200 + i}PE`
+        segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE",
+        instrument_key: `BSE_FO|G0B${i}-PE`, underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX",
+        expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000 + i, lot_size: 20, tick_size: 0.05,
+        freeze_quantity: 3000, trading_symbol: `SENSEX26DEC${80000 + i}PE`
       });
     }
   }
@@ -599,7 +599,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
       const settled = harness.events.filter((e) => e.type === "txn-settled");
       expect(settled.length).toBe(1);
       expect((settled[0] as { outcome: string }).outcome).toBe("COMMITTED");
-      expect(rowCount(harness.parent.sqlite, "canonical_instruments")).toBe(9); // WP5I: includes the imported FUTSTK
+      expect(rowCount(harness.parent.sqlite, "canonical_instruments")).toBe(7); // P0 scope: BSE stock option + unreferenced BSE EQ excluded (WP5I FUTSTK still included)
     } finally {
       await harness.close();
     }
@@ -683,7 +683,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
 
       const after = fingerprint(harness.parent.sqlite);
       const afterCount = rowCount(harness.parent.sqlite, "canonical_instruments");
-      expect(afterCount).toBe(9); // WP5I: includes the imported FUTSTK
+      expect(afterCount).toBe(7); // P0 scope: BSE stock option + unreferenced BSE EQ excluded (WP5I FUTSTK still included)
       expect(after).not.toBe(before);
       expect(after).not.toBe(during);
       // No intermediate fingerprint was ever observed by the parent connection.
@@ -863,7 +863,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
       expect(runs.length).toBe(1);
       expect(runs[0]!.runId).toBe(runId); // exact parent-generated ID
       const instrumentsBefore = rowCount(harness.parent.sqlite, "canonical_instruments");
-      expect(instrumentsBefore).toBe(9); // WP5I: includes the imported FUTSTK
+      expect(instrumentsBefore).toBe(7); // P0 scope: BSE stock option + unreferenced BSE EQ excluded (WP5I FUTSTK still included)
       expect(harness.events.some((e) => e.type === "txn-settled" && (e as { outcome: string }).outcome === "COMMITTED")).toBe(true);
 
       // Simulated parent restart: token still names R; recovery finds the exact row.
@@ -935,7 +935,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
         runId: "new-run", provider: "UPSTOX", nowIso: NOW, intentKey: "g0e", generation: 2
       });
       expect(newResult.terminal!.type === "result" && newResult.terminal!.status).toBe("COMPLETED");
-      expect(rowCount(parent.sqlite, "canonical_instruments")).toBe(9); // WP5I: includes the imported FUTSTK
+      expect(rowCount(parent.sqlite, "canonical_instruments")).toBe(7); // P0 scope: BSE stock option + unreferenced BSE EQ excluded (WP5I FUTSTK still included)
       const runs = await new SqliteCatalogRepository(parent.db, parent.sqlite).listSyncRuns({ status: "COMPLETED" });
       expect(runs.length).toBe(1); // no duplicate reconciliation
       expect(runs[0]!.runId).toBe("new-run");

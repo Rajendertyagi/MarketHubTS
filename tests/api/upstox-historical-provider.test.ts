@@ -127,7 +127,7 @@ describe("UpstoxHistoricalProvider (WP5A request-time credential wrapper)", () =
       expect(candle.volume).toBe(1000);
       expect(candle.oi).toBe(50);
       expect(candle.provider).toBe("UPSTOX");
-      expect(candle.provenance.source).toBe("provider-feed");
+      expect(candle.provenance.source).toBe("provider-rest");
       expect(candle.provenance.provider).toBe("UPSTOX");
       expect(candle.receivedAtMs).toBe(NOW);
     }
@@ -258,7 +258,7 @@ describe("UpstoxHistoricalProvider (WP5A request-time credential wrapper)", () =
       expect(stored.length).toBe(1);
       expect(stored[0]!.close).toBe(11);
       expect(stored[0]!.provider).toBe("UPSTOX");
-      expect(stored[0]!.provenance.source).toBe("provider-feed");
+      expect(stored[0]!.provenance.source).toBe("provider-rest");
 
       // Repeated fetch is idempotent — no duplicate, no overwrite.
       const second = await service.fetchOnDemand(req);

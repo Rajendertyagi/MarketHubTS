@@ -9,7 +9,8 @@ import { computeIdentityKey } from "../identity";
 import type { ProviderCoverageTuple, ProviderReconciliationDescriptor } from "../types";
 import { canonicalIdFromIdentity, emptyImportReport, type ProviderImportReport } from "./import-report";
 import { parseIndiaExpiry } from "./timestamps";
-import { isFutureUnderlyingInProductUniverse, type ProviderImportResult } from "./upstox-master";
+import { canDerivativeRowBeInProductScope, isDerivativeUnderlyingInProductScope } from "./product-scope";
+import type { ProviderImportResult } from "./upstox-master";
 
 /** Official FYERS Symbol Master JSON files (public HTTPS, no broker token). */
 export const FYERS_MASTER_URLS = {
@@ -35,7 +36,7 @@ export const FYERS_SOURCE = "FYERS_SYMBOL_MASTER";
  */
 export const FYERS_COVERAGE: ProviderCoverageTuple[] = [
   { exchange: "NSE", segment: "NSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
-  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "INDEX_FUTURE"] },
+  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["INDEX_OPTION", "INDEX_FUTURE"] },
   { exchange: "NSE", segment: "NSE_CM", instrumentCategories: ["EQUITY", "INDEX"] },
   { exchange: "BSE", segment: "BSE_CM", instrumentCategories: ["EQUITY", "INDEX"] }
 ];
@@ -153,14 +154,21 @@ export class FyersImportAccumulator {
   private readonly bseFutureCandidateUnderlyings = new Set<string>();
   /** BSE CM underlyings intentionally not imported because they were EQUITY and referenced only by BSE futures. */
   private readonly bseFutureOnlyEquityUnderlyings = new Set<string>();
+  /** INDEX underlyings skipped by pass-1 scope safety net (unapproved index on exchange). */
+  private readonly outOfScopeIndexUnderlyings = new Set<string>();
   private readonly optionCandidates: Array<{ segment: FyersMasterSegment; row: Row }> = [];
   private readonly futureCandidates: Array<{ segment: FyersMasterSegment; row: Row }> = [];
   private readonly cashCandidates: Array<{ segment: FyersMasterSegment; row: Row }> = [];
   private readonly futuresSkippedByReason: Record<string, number> = {};
+  private readonly optionsSkippedByReason: Record<string, number> = {};
   private peakRetainedCandidates = 0;
 
   private noteFutureSkip(reason: string): void {
     this.futuresSkippedByReason[reason] = (this.futuresSkippedByReason[reason] ?? 0) + 1;
+  }
+
+  private noteOptionSkip(reason: string): void {
+    this.optionsSkippedByReason[reason] = (this.optionsSkippedByReason[reason] ?? 0) + 1;
   }
 
   /** In-scope FO option rows currently retained for `finish()`. */
@@ -191,12 +199,17 @@ export class FyersImportAccumulator {
 
     if (segment === "NSE_FO" || segment === "BSE_FO") {
       const optType = str(row.optType);
+      const exchange = exchangeOf(row);
+      const symbolHint = str(row.exSymbol) ?? str(row.underSym);
       if (optType === "CE" || optType === "PE") {
-        // Pass 0 of the original importer: every supported FO option contributes
-        // its `underFyTok` to the referenced set, even if the row later fails
-        // exchange/expiry/strike validation. Keep that behaviour exactly.
+        // Pass 0: contribute underlying ref only when the row can be in product
+        // scope. Out-of-scope derivatives must not force-import underlyings.
+        // Final scope decision is made after underlying resolution in pass 2.
         const underFyTok = str(row.underFyTok);
-        if (underFyTok) this.referencedUnderlyings.add(underFyTok);
+        if (underFyTok) {
+          const inScope = !exchange || canDerivativeRowBeInProductScope({ exchange, underlyingSymbolHint: symbolHint });
+          if (inScope) this.referencedUnderlyings.add(underFyTok);
+        }
         this.optionCandidates.push({ segment, row });
         this.noteRetained();
       } else if (optType === "XX") {
@@ -209,14 +222,15 @@ export class FyersImportAccumulator {
         // the cash branch below.
         const underFyTok = str(row.underFyTok);
         if (underFyTok) {
-          // BSE stock futures are out of product scope (PRODUCT_REQUIREMENTS.md
-          // §4.2). The FO row does not carry the underlying category, so defer
-          // BSE_FO future references: pass 1 imports the CM underlying only when
-          // it is a BSE INDEX (e.g. SENSEX), not a BSE EQUITY referenced only by
-          // BSE futures. NSE futures keep the existing eager reference so a
-          // futures-only NSE underlying is still imported.
-          if (segment === "BSE_FO") this.bseFutureCandidateUnderlyings.add(underFyTok);
-          else this.referencedUnderlyings.add(underFyTok);
+          const inScope = !exchange || canDerivativeRowBeInProductScope({ exchange, underlyingSymbolHint: symbolHint });
+          if (inScope) {
+            // BSE_FO future references are deferred: pass 1 imports the CM
+            // underlying only when it is a BSE INDEX (e.g. SENSEX), not a BSE
+            // EQUITY referenced only by BSE futures. NSE futures keep the eager
+            // reference so a futures-only NSE underlying is still imported.
+            if (segment === "BSE_FO") this.bseFutureCandidateUnderlyings.add(underFyTok);
+            else this.referencedUnderlyings.add(underFyTok);
+          }
         }
         this.futureCandidates.push({ segment, row });
         this.noteRetained();
@@ -305,6 +319,19 @@ export class FyersImportAccumulator {
       const isIndex = symTicker.includes("-INDEX") || (str(row.exSymbol)?.includes("INDEX") ?? false);
       const category: InstrumentCategory = isIndex ? "INDEX" : "EQUITY";
       const canonicalSymbol = str(row.exSymbol) ?? symTicker.split(":")[1] ?? symTicker;
+      // Product-scope safety net: an INDEX underlying is only useful for
+      // in-scope derivatives if it is an approved index on the correct exchange.
+      // A BSE EQUITY underlying cannot be referenced by any in-scope derivative
+      // (BSE stock derivatives are out of scope).
+      if (category === "INDEX" && !isDerivativeUnderlyingInProductScope("INDEX_OPTION", exchange, canonicalSymbol)) {
+        this.outOfScopeIndexUnderlyings.add(fyToken);
+        report.skippedOutOfScope++;
+        continue;
+      }
+      if (category === "EQUITY" && exchange === "BSE") {
+        report.skippedOutOfScope++;
+        continue;
+      }
       const isin = str(row.isin);
       const exchangeSecurityId = str(row.exToken) !== undefined ? String(row.exToken) : undefined;
       const identityKey = computeIdentityKey({
@@ -364,17 +391,29 @@ export class FyersImportAccumulator {
       if (!exchange || !symTicker) { report.invalidRows++; continue; }
       const underFyTok = str(row.underFyTok);
       const underlyingCanonicalId = underFyTok ? underlyingIdByFyToken.get(underFyTok) : undefined;
-      if (!underlyingCanonicalId) {
-        report.unresolvedUnderlyings.push(underFyTok ?? symTicker);
+      const underlying = underlyingCanonicalId ? underlyingByCanonicalId.get(underlyingCanonicalId) : undefined;
+      if (!underlyingCanonicalId || !underlying) {
+        const symbolHint = str(row.exSymbol) ?? str(row.underSym);
+        const scopeOk = canDerivativeRowBeInProductScope({ exchange, underlyingSymbolHint: symbolHint });
+        if (!scopeOk || (underFyTok && this.outOfScopeIndexUnderlyings.has(underFyTok))) {
+          report.skippedOutOfScope++;
+          this.noteOptionSkip("OPTION_UNDERLYING_OUT_OF_SCOPE");
+        } else {
+          report.unresolvedUnderlyings.push(underFyTok ?? symTicker);
+        }
         continue; // never guess from underSym
+      }
+      const canonicalSymbol = underlying.canonicalSymbol;
+      const category: InstrumentCategory = underlying.instrumentCategory === "INDEX" ? "INDEX_OPTION" : "STOCK_OPTION";
+      if (!isDerivativeUnderlyingInProductScope(category, exchange, canonicalSymbol)) {
+        report.skippedOutOfScope++;
+        this.noteOptionSkip("OPTION_UNDERLYING_OUT_OF_SCOPE");
+        continue;
       }
       const expiry = parseIndiaExpiry(row.expiryDate);
       if (!expiry.ok) { report.invalidRows++; continue; }
       const strike = num(row.strikePrice);
       if (strike === undefined || strike <= 0) { report.invalidRows++; continue; }
-      const underlying = underlyingByCanonicalId.get(underlyingCanonicalId);
-      const canonicalSymbol = underlying?.canonicalSymbol ?? str(row.exSymbol) ?? "OPTION";
-      const category: InstrumentCategory = underlying?.instrumentCategory === "INDEX" ? "INDEX_OPTION" : "STOCK_OPTION";
       // Per-record source observation only; never fall back to a local fetch time.
       const contractObservedAt = observedAtFrom(row);
 
@@ -458,8 +497,15 @@ export class FyersImportAccumulator {
           this.noteFutureSkip("FUTURE_UNDERLYING_OUT_OF_UNIVERSE");
           continue;
         }
-        report.unresolvedUnderlyings.push(underFyTok ?? symTicker);
-        this.noteFutureSkip("UNRESOLVED_UNDERLYING");
+        const symbolHint = str(row.exSymbol) ?? str(row.underSym);
+        const scopeOk = canDerivativeRowBeInProductScope({ exchange, underlyingSymbolHint: symbolHint });
+        if (!scopeOk || (underFyTok && this.outOfScopeIndexUnderlyings.has(underFyTok))) {
+          report.skippedOutOfScope++;
+          this.noteFutureSkip("FUTURE_UNDERLYING_OUT_OF_UNIVERSE");
+        } else {
+          report.unresolvedUnderlyings.push(underFyTok ?? symTicker);
+          this.noteFutureSkip("UNRESOLVED_UNDERLYING");
+        }
         continue; // never guess from underSym
       }
       const underlying = underlyingByCanonicalId.get(underlyingCanonicalId);
@@ -470,7 +516,7 @@ export class FyersImportAccumulator {
         this.noteFutureSkip("UNDERLYING_CATEGORY_MISMATCH");
         continue;
       }
-      if (!isFutureUnderlyingInProductUniverse(category, exchange, underlying.canonicalSymbol)) {
+      if (!isDerivativeUnderlyingInProductScope(category, exchange, underlying.canonicalSymbol)) {
         report.skippedOutOfScope++;
         this.noteFutureSkip("FUTURE_UNDERLYING_OUT_OF_UNIVERSE");
         continue;
@@ -625,6 +671,11 @@ export class FyersImportAccumulator {
           options: report.inScopeOptions,
           futures: futuresImported,
           underlyings: report.inScopeUnderlyings
+        },
+        optionsCoverage: {
+          provider: "FYERS",
+          imported: report.inScopeOptions,
+          skippedByReason: { ...this.optionsSkippedByReason }
         },
         futuresCoverage: {
           provider: "FYERS",

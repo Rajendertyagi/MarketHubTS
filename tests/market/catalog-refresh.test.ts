@@ -260,15 +260,13 @@ describe("WP4A app-owned refresh owner", () => {
     // NSE_FO: two in-scope dates; the newest (2026-11-23) must win.
     files.NSE_FO["NSE:RELIANCE26DEC3000CE"].lastUpdate = "2026-11-23";
     files.NSE_FO["NSE:NIFTY26DEC25000PE"].lastUpdate = "2026-11-22";
-    // BSE_FO: newest 2026-11-24.
-    files.BSE_FO["BSE:TCS26DEC4000CE"].lastUpdate = "2026-11-24";
-    files.BSE_FO["BSE:SENSEX26DEC80000PE"].lastUpdate = "2026-11-23";
+    // BSE_FO: newest 2026-11-24. P0 scope: BSE stock option TCS CE excluded; use in-scope SENSEX PE.
+    files.BSE_FO["BSE:SENSEX26DEC80000PE"].lastUpdate = "2026-11-24";
     // NSE_CM: referenced rows 2026-11-22; an unrelated row is much older and must be ignored.
     files.NSE_CM["NSE:RELIANCE-EQ"].lastUpdate = "2026-11-22";
     files.NSE_CM["NSE:NIFTY50-INDEX"].lastUpdate = "2026-11-22";
     files.NSE_CM["NSE:UNUSED-EQ"].lastUpdate = "2026-11-01";
-    // BSE_CM: 2026-11-23.
-    files.BSE_CM["BSE:TCS-EQ"].lastUpdate = "2026-11-23";
+    // BSE_CM: 2026-11-23. P0 scope: BSE EQ TCS excluded (unreferenced after BSE stock option removal).
     files.BSE_CM["BSE:SENSEX-INDEX"].lastUpdate = "2026-11-23";
 
     const fetchFn: MasterFetch = async (url) => {
@@ -382,7 +380,8 @@ describe("WP4A refresh validation gate: malformed masters never reconcile", () =
     try {
       await seed(sync);
       const before = (await repo.listInstruments()).map((i) => i.canonicalId).sort();
-      expect((await repo.getMapping("FYERS", "BSE:TCS26DEC4000CE"))?.status).toBe("ACTIVE");
+      // P0 scope: BSE stock option TCS CE is out of scope; use in-scope BSE SENSEX index option as canary.
+      expect((await repo.getMapping("FYERS", "BSE:SENSEX26DEC80000PE"))?.status).toBe("ACTIVE");
 
       const files = clone(fyersFiles) as any;
       files.BSE_FO = {}; // valid JSON, but zero usable in-scope rows
@@ -403,7 +402,7 @@ describe("WP4A refresh validation gate: malformed masters never reconcile", () =
       expect(events).toContain("FYERS:FAILED");
       expect((await repo.listInstruments()).map((i) => i.canonicalId).sort()).toEqual(before);
       // Without the guard this BSE mapping would be marked REMOVED by reconciliation.
-      expect((await repo.getMapping("FYERS", "BSE:TCS26DEC4000CE"))?.status).toBe("ACTIVE");
+      expect((await repo.getMapping("FYERS", "BSE:SENSEX26DEC80000PE"))?.status).toBe("ACTIVE"); // P0 scope: in-scope BSE index canary
       expect((await repo.getMapping("FYERS", "NSE:RELIANCE26DEC3000CE"))?.status).toBe("ACTIVE");
       const failed = (await repo.listSyncRuns({ provider: "FYERS", status: "FAILED" }))[0];
       expect(failed).toBeDefined();

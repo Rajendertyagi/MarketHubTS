@@ -5,8 +5,9 @@ import type {
   RetentionDataClass, RetentionSettingsView
 } from "@markethub/contracts";
 import {
-  deleteSyncConfig, fetchCachedCandles, fetchCoverage, fetchRetention, fetchSyncConfigs,
-  HistoricalHttpError, runRetentionCleanup, saveRetention, saveSyncConfig
+  deleteSyncConfig, fetchCachedCandles, fetchCoverage, fetchOnDemandCandles, fetchRetention, fetchSyncConfigs,
+  HistoricalHttpError, runRetentionCleanup, saveRetention, saveSyncConfig,
+  type FetchOnDemandResult
 } from "../lib/historical";
 import {
   draftFromView, retentionSaveDecision, retentionStatusInfo,
@@ -119,6 +120,7 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
   const [candles, setCandles] = useState<HistoricalCandle[] | null>(null);
   const [gaps, setGaps] = useState<CandleGap[]>([]);
   const [unavailableNotes, setUnavailableNotes] = useState<CandleRangeNote[]>([]);
+  const [fetchResult, setFetchResult] = useState<FetchOnDemandResult | null>(null);
   const [configs, setConfigs] = useState<HistoricalSyncConfig[]>([]);
   const [retentionDraft, setRetentionDraft] = useState<RetentionDraft>({ CANDLE: "", SNAPSHOT: "", ACTIVITY: "" });
   const [retentionView, setRetentionView] = useState<RetentionSettingsView | null>(null);
@@ -175,12 +177,34 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     setCandles(null);
     setGaps([]);
     setUnavailableNotes([]);
+    setFetchResult(null);
     try {
       const request = { canonicalId: canonicalId.trim(), interval, fromMs, toMs };
       const [cached, coverage] = await Promise.all([fetchCachedCandles(request), fetchCoverage(request)]);
       setCandles(cached.candles);
       setGaps(coverage.gaps);
       setUnavailableNotes(coverage.unavailableNotes);
+    } catch (cause) {
+      setError(toError(cause));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchFromProvider = async () => {
+    const range = parseIstDateRange(from, to);
+    if (!canonicalId.trim() || !range) {
+      setError("Enter a canonical ID and a valid from/to range.");
+      return;
+    }
+    const { fromMs, toMs } = range;
+    setLoading(true);
+    setError(null);
+    setFetchResult(null);
+    try {
+      const request = { canonicalId: canonicalId.trim(), interval, fromMs, toMs };
+      const result = await fetchOnDemandCandles(request);
+      setFetchResult(result);
     } catch (cause) {
       setError(toError(cause));
     } finally {
@@ -273,12 +297,54 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" disabled={loading} className={button} onClick={() => void readCached()}>Read cached</button>
+        <button type="button" disabled={loading} className={button} onClick={() => void fetchFromProvider()}>Fetch from provider</button>
         <button type="button" disabled={loading} className={button} onClick={() => void addConfig()}>Add sync config</button>
       </div>
 
       {error && <p className="mt-3 rounded-lg border border-amber-800/50 bg-amber-950/20 p-3 text-xs text-amber-100" role="alert">{error}</p>}
       {message && <p className="mt-3 text-xs text-slate-300" role="status">{message}</p>}
       {loading && <p className="mt-3 text-xs text-slate-400" role="status">Loading candles...</p>}
+
+      {fetchResult && (
+        <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+          <h4 className="text-sm font-semibold text-slate-200">Provider fetch result</h4>
+          <p className="mt-1 text-xs text-slate-400">
+            Providers tried: {fetchResult.providersTried.length > 0 ? fetchResult.providersTried.join(", ") : "none"} · Conflicts: {fetchResult.conflicts}
+          </p>
+          {fetchResult.unavailable.length > 0 && (
+            <div className="mt-2">
+              <h5 className="text-xs font-semibold text-amber-200">Unavailable / errors</h5>
+              <ul className="mt-1 space-y-1">
+                {fetchResult.unavailable.map((u, i) => (
+                  <li key={i} className="text-xs text-amber-300">
+                    {u.provider} · {u.reasonCode} · {u.detail}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="mt-2">
+            <h5 className="text-xs font-semibold text-slate-200">Fetched candles ({fetchResult.candles.length})</h5>
+            {fetchResult.candles.length === 0 && <p className="mt-1 text-xs text-slate-400">No candles returned by providers for this range.</p>}
+            {fetchResult.candles.length > 0 && (
+              <div className="oc-table mt-2 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="text-slate-400"><tr><th className="py-1">Time</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th><th>Provider</th></tr></thead>
+                  <tbody>
+                    {fetchResult.candles.slice(0, 50).map((c) => (
+                      <tr key={`${c.tsMs}-${c.provider}-${c.receivedAtMs}`} className="border-t border-slate-800/80 text-slate-200">
+                        <td className="py-1">{new Date(c.tsMs).toISOString()}</td>
+                        <td>{c.open}</td><td>{c.high}</td><td>{c.low}</td><td>{c.close}</td>
+                        <td>{c.volume ?? "—"}</td><td>{c.provider}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {candles && (
         <div className="mt-4">

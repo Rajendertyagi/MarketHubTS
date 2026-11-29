@@ -90,20 +90,9 @@ function upstoxFuturesRows(): Row[] {
       freeze_quantity: 8000, trading_symbol: "INFY31DECFUT", exchange_token: "777"
     },
     {
-      segment: "BSE_EQ", name: "TATA CONSULTANCY SERVICES LTD", exchange: "BSE", isin: "INE467B01029",
-      instrument_type: "EQ", instrument_key: "BSE_EQ|INE467B01029", exchange_token: "500325",
-      tick_size: 0.05, trading_symbol: "TCS", short_name: "TCS"
-    },
-    {
       segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX",
       instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 0.05,
       trading_symbol: "SENSEX", short_name: "SENSEX"
-    },
-    {
-      segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "OPTSTK", option_type: "CE",
-      instrument_key: "BSE_FO|TCS-CE-1", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQ",
-      expiry: "2026-12-31T15:00:00+05:30", strike_price: 4000, lot_size: 100, tick_size: 0.05,
-      freeze_quantity: 5000, trading_symbol: "TCS31DEC4000CE", exchange_token: "333"
     },
     {
       segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE",
@@ -168,13 +157,6 @@ function fyersFuturesFiles(): Record<string, unknown> {
       }
     },
     BSE_FO: {
-      "BSE:TCS31DEC4000CE": {
-        fyToken: "1011270223158600", exToken: 158600, exSymbol: "TCS",
-        symTicker: "BSE:TCS31DEC4000CE", exchangeName: "BSE", optType: "CE",
-        underSym: "TCS", underFyTok: "101000000020001", expiryDate: "1798692000",
-        strikePrice: 4000, minLotSize: 100, tickSize: 0.05, qtyFreeze: "5000",
-        tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 4000 CE"
-      },
       "BSE:SENSEX31DEC80000PE": {
         fyToken: "1011270223158601", exToken: 158601, exSymbol: "SENSEX",
         symTicker: "BSE:SENSEX31DEC80000PE", exchangeName: "BSE", optType: "PE",
@@ -222,11 +204,6 @@ function fyersFuturesFiles(): Record<string, unknown> {
       }
     },
     BSE_CM: {
-      "BSE:TCS-EQ": {
-        fyToken: "101000000020001", exToken: 20001, exSymbol: "TCS", exSeries: "EQ",
-        symTicker: "BSE:TCS-EQ", exchangeName: "BSE", optType: "XX", isin: "INE467B01029",
-        tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Tata Consultancy Services Ltd"
-      },
       "BSE:SENSEX-INDEX": {
         fyToken: "101000000020002", exToken: 20002, exSymbol: "SENSEX", exSeries: "XX",
         symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", isin: "",
@@ -251,9 +228,9 @@ describe("WP5I futures catalogue import", () => {
   test("Upstox FUT -> INDEX_FUTURE/STOCK_FUTURE (live JSON form) with exact source fields", () => {
     const { batch, reconciliation, report } = buildUpstoxImport(upstoxFuturesRows(), OPTS);
     expect(validateCompleteImportReport(report, "UPSTOX").ok).toBe(true);
-    expect(report.inScopeOptions).toBe(4); // option behavior unchanged
-    expect(report.inScopeUnderlyings).toBe(5); // 4 option-referenced + INFY futures-only
-    expect(batch.metadata?.counts).toMatchObject({ options: 4, futures: 5, underlyings: 5 });
+    expect(report.inScopeOptions).toBe(3); // BSE stock option removed from fixture (out of product scope)
+    expect(report.inScopeUnderlyings).toBe(4); // 3 option-referenced + INFY futures-only
+    expect(batch.metadata?.counts).toMatchObject({ options: 3, futures: 5, underlyings: 4 });
 
     const relFut = batch.instruments.find((i) => i.canonicalSymbol === "RELIANCE" && i.instrumentCategory === "STOCK_FUTURE")!;
     expect(relFut).toMatchObject({
@@ -301,9 +278,9 @@ describe("WP5I futures catalogue import", () => {
     const files = fyersFuturesFiles();
     const { batch, reconciliation, report } = buildFyersImport(files, FYERS_OPTS);
     expect(validateCompleteImportReport(report, "FYERS").ok).toBe(true);
-    expect(report.inScopeOptions).toBe(4); // option behavior unchanged
-    expect(report.inScopeUnderlyings).toBe(5); // 4 option-referenced + INFY futures-only
-    expect(batch.metadata?.counts).toMatchObject({ options: 4, futures: 4, underlyings: 5 });
+    expect(report.inScopeOptions).toBe(3); // BSE stock option removed from fixture (out of product scope)
+    expect(report.inScopeUnderlyings).toBe(4); // 3 option-referenced + INFY futures-only
+    expect(batch.metadata?.counts).toMatchObject({ options: 3, futures: 4, underlyings: 4 });
 
     const relFut = batch.instruments.find((i) => i.canonicalSymbol === "RELIANCE" && i.instrumentCategory === "STOCK_FUTURE")!;
     expect(relFut.derivative).toMatchObject({
@@ -404,8 +381,8 @@ describe("WP5I futures catalogue import", () => {
       // Other futures, all options and all cash/index mappings survive.
       for (const id of [
         "NSE_FO|NIFTY-FUT-DEC", "NSE_FO|INFY-FUT-DEC", "BSE_FO|SENSEX-FUT-DEC", "BSE_FO|SENSEX-FUT-JAN",
-        "NSE_FO|REL-CE-1", "NSE_FO|NIFTY-PE-1", "BSE_FO|TCS-CE-1", "BSE_FO|SENSEX-PE-1",
-        "NSE_EQ|INE002A01018", "NSE_EQ|INE009A01021", "NSE_INDEX|Nifty 50", "BSE_EQ|INE467B01029", "BSE_INDEX|SENSEX"
+        "NSE_FO|REL-CE-1", "NSE_FO|NIFTY-PE-1", "BSE_FO|SENSEX-PE-1",
+        "NSE_EQ|INE002A01018", "NSE_EQ|INE009A01021", "NSE_INDEX|Nifty 50", "BSE_INDEX|SENSEX"
       ]) {
         expect((await repo.getMapping("UPSTOX", id))?.status).toBe("ACTIVE");
       }
@@ -505,14 +482,14 @@ describe("WP5I futures catalogue import", () => {
   test("option and cash behavior is unchanged by the futures path", () => {
     const up = buildUpstoxImport(upstoxFuturesRows(), OPTS);
     const options = up.batch.instruments.filter((i) => i.instrumentCategory === "STOCK_OPTION" || i.instrumentCategory === "INDEX_OPTION");
-    expect(options.length).toBe(4);
+    expect(options.length).toBe(3); // BSE stock option removed from fixture (out of product scope)
     expect(options.every((i) => i.derivative?.optionType === "CE" || i.derivative?.optionType === "PE")).toBe(true);
     expect(options.every((i) => i.derivative?.strike !== undefined)).toBe(true);
-    expect(up.batch.instruments.filter((i) => i.instrumentCategory === "EQUITY" || i.instrumentCategory === "INDEX").length).toBe(5);
+    expect(up.batch.instruments.filter((i) => i.instrumentCategory === "EQUITY" || i.instrumentCategory === "INDEX").length).toBe(4);
 
     const fy = buildFyersImport(fyersFuturesFiles(), FYERS_OPTS);
-    expect(fy.batch.instruments.filter((i) => i.instrumentCategory === "STOCK_OPTION" || i.instrumentCategory === "INDEX_OPTION").length).toBe(4);
-    expect(fy.batch.instruments.filter((i) => i.instrumentCategory === "EQUITY" || i.instrumentCategory === "INDEX").length).toBe(5);
+    expect(fy.batch.instruments.filter((i) => i.instrumentCategory === "STOCK_OPTION" || i.instrumentCategory === "INDEX_OPTION").length).toBe(3);
+    expect(fy.batch.instruments.filter((i) => i.instrumentCategory === "EQUITY" || i.instrumentCategory === "INDEX").length).toBe(4);
   });
 
   test("F1: out-of-universe index futures are excluded at import (Upstox)", () => {
@@ -733,11 +710,30 @@ describe("WP5I futures catalogue import", () => {
       // tuple shape but out of scope by the corrected product boundary. Seed via
       // applyBatch (no reconciliation) so we only add this mapping without
       // retiring unrelated BSE_FO mappings.
+      const legacyUnderlyingId = "legacy-bse-eq-tcs";
       const legacyBatch: CatalogSyncBatch = {
         ...clone(up.batch),
         completeness: "COMPLETE",
         scope: { source: "UPSTOX_BOD_MASTER", provider: "UPSTOX", universe: "LEGACY_BSE_STOCK_FUTURE_SEED" },
         instruments: [
+          {
+            canonicalId: legacyUnderlyingId,
+            identityKey: "BSE|CASH|EQUITY|TCS|INE467B01029",
+            identityVersion: 1,
+            exchange: "BSE",
+            segment: "CASH",
+            marketType: "CASH",
+            instrumentCategory: "EQUITY",
+            canonicalSymbol: "TCS",
+            displayName: "TATA CONSULTANCY SERVICES LTD",
+            isin: "INE467B01029",
+            exchangeSecurityId: "500325",
+            stableIdentifier: "BSE_EQ|INE467B01029",
+            tradingStatus: "ACTIVE",
+            lifecycleStatus: "ACTIVE",
+            sourceMeta: { instrument_key: "BSE_EQ|INE467B01029", provider_segment: "BSE_EQ" },
+            provenance: { source: "UPSTOX_BOD_MASTER", provider: "UPSTOX" }
+          },
           {
             canonicalId: "legacy-bse-stock-fut",
             identityKey: "BSE|FO|STOCK_FUTURE|TCS|2026-12-31",
@@ -748,11 +744,11 @@ describe("WP5I futures catalogue import", () => {
             instrumentCategory: "STOCK_FUTURE",
             canonicalSymbol: "TCS",
             displayName: "TCS 2026-12-31 FUT",
-            underlyingCanonicalId: up.batch.instruments.find((i) => i.canonicalSymbol === "TCS" && i.instrumentCategory === "EQUITY")!.canonicalId,
+            underlyingCanonicalId: legacyUnderlyingId,
             tradingStatus: "ACTIVE",
             lifecycleStatus: "ACTIVE",
             derivative: {
-              underlyingCanonicalId: up.batch.instruments.find((i) => i.canonicalSymbol === "TCS" && i.instrumentCategory === "EQUITY")!.canonicalId,
+              underlyingCanonicalId: legacyUnderlyingId,
               expiryDate: "2026-12-31",
               lotSize: 100,
               tickSize: 0.05,
@@ -763,6 +759,17 @@ describe("WP5I futures catalogue import", () => {
           }
         ],
         mappings: [
+          {
+            provider: "UPSTOX",
+            nativeIdentifier: "BSE_EQ|INE467B01029",
+            canonicalId: legacyUnderlyingId,
+            exchange: "BSE",
+            segment: "BSE_EQ",
+            nativeSymbol: "TCS",
+            nativeExchangeToken: "500325",
+            status: "ACTIVE",
+            sourceMeta: { instrument_key: "BSE_EQ|INE467B01029", exchange_token: "500325", provider_segment: "BSE_EQ" }
+          },
           {
             provider: "UPSTOX",
             nativeIdentifier: "BSE_FO|TCS-FUT-LEGACY",
@@ -904,5 +911,141 @@ describe("WP5I futures catalogue import", () => {
     expect(batch.instruments.some((i) => i.canonicalSymbol === "SENSEX" && i.instrumentCategory === "INDEX_FUTURE")).toBe(true);
 
     expect((batch.metadata?.futuresCoverage as any).skippedByReason.FUTURE_UNDERLYING_OUT_OF_UNIVERSE).toBe(1);
+  });
+
+  test("P0: product-scope gate rejects out-of-scope derivatives and prevents force-imported underlyings (Upstox)", () => {
+    const rows: Row[] = [
+      // In-scope underlyings
+      { segment: "NSE_INDEX", name: "NIFTY 50", exchange: "NSE", instrument_type: "INDEX", instrument_key: "NSE_INDEX|Nifty 50", exchange_token: "1", trading_symbol: "NIFTY 50" },
+      { segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX", exchange_token: "2", trading_symbol: "SENSEX" },
+      { segment: "NSE_EQ", name: "RELIANCE INDUSTRIES LTD", exchange: "NSE", isin: "INE002A01018", instrument_type: "EQ", instrument_key: "NSE_EQ|INE002A01018", exchange_token: "2885", trading_symbol: "RELIANCE" },
+      // Out-of-scope index underlyings (should not be force-imported by excluded derivatives)
+      { segment: "BSE_INDEX", name: "BANKEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|BANKEX", exchange_token: "10", trading_symbol: "BANKEX" },
+      { segment: "BSE_INDEX", name: "SENSEX50", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX50", exchange_token: "11", trading_symbol: "SENSEX50" },
+      { segment: "NSE_INDEX", name: "INDIA VIX", exchange: "NSE", instrument_type: "INDEX", instrument_key: "NSE_INDEX|India VIX", exchange_token: "12", trading_symbol: "INDIA VIX" },
+      // BSE equity underlying (BSE stock derivatives out of scope)
+      { segment: "BSE_EQ", name: "TATA CONSULTANCY SERVICES LTD", exchange: "BSE", isin: "INE467B01029", instrument_type: "EQ", instrument_key: "BSE_EQ|INE467B01029", exchange_token: "500325", trading_symbol: "TCS" },
+
+      // Minimal in-scope options so snapshot is complete/valid
+      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|REL-CE", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 0.05, trading_symbol: "RELIANCE31DEC3000CE", exchange_token: "301" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
+
+      // Approved in-scope derivatives
+      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|NIFTY-CE", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 0.05, trading_symbol: "NIFTY31DEC25000CE", exchange_token: "303" },
+      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|NIFTY-FUT", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 75, tick_size: 0.05, trading_symbol: "NIFTY31DECFUT", exchange_token: "304" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "BSE_FO|SX-CE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000CE", exchange_token: "305" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SX-FUT", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DECFUT", exchange_token: "306" },
+
+      // Excluded: BSE stock option
+      { segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "BSE_FO|TCS-CE", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 4000, lot_size: 100, tick_size: 0.05, trading_symbol: "TCS31DEC4000CE", exchange_token: "401" },
+      // Excluded: BANKEX option/future
+      { segment: "BSE_FO", name: "BANKEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "BSE_FO|BANKEX-CE", underlying_key: "BSE_INDEX|BANKEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 60000, lot_size: 30, tick_size: 0.05, trading_symbol: "BANKEX31DEC60000CE", exchange_token: "402" },
+      { segment: "BSE_FO", name: "BANKEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|BANKEX-FUT", underlying_key: "BSE_INDEX|BANKEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 30, tick_size: 0.05, trading_symbol: "BANKEX31DECFUT", exchange_token: "403" },
+      // Excluded: SENSEX50 option/future
+      { segment: "BSE_FO", name: "SENSEX50", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SENSEX50-PE", underlying_key: "BSE_INDEX|SENSEX50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 40000, lot_size: 60, tick_size: 0.05, trading_symbol: "SENSEX5031DEC40000PE", exchange_token: "404" },
+      { segment: "BSE_FO", name: "SENSEX50", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SENSEX50-FUT", underlying_key: "BSE_INDEX|SENSEX50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 60, tick_size: 0.05, trading_symbol: "SENSEX5031DECFUT", exchange_token: "405" },
+      // Excluded: unapproved NSE index option
+      { segment: "NSE_FO", name: "INDIA VIX", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|VIX-CE", underlying_key: "NSE_INDEX|India VIX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 15, lot_size: 1, tick_size: 0.05, trading_symbol: "INDIAVIX31DEC15CE", exchange_token: "406" },
+      // Excluded: approved NSE index name on WRONG exchange
+      { segment: "BSE_FO", name: "NIFTY 50", exchange: "BSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "BSE_FO|NIFTY-WRONG-CE", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 0.05, trading_symbol: "NIFTY31DEC25000CE", exchange_token: "407" },
+      { segment: "NSE_FO", name: "SENSEX", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|SENSEX-WRONG-CE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000CE", exchange_token: "408" }
+    ];
+
+    const { batch, reconciliation, report } = buildUpstoxImport(rows, OPTS);
+    expect(validateCompleteImportReport(report, "UPSTOX").ok).toBe(true);
+
+    // Approved derivatives are imported
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "NSE_FO|NIFTY-CE")).toBe(true);
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "NSE_FO|NIFTY-FUT")).toBe(true);
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE_FO|SX-CE")).toBe(true);
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE_FO|SX-FUT")).toBe(true);
+
+    // Excluded derivatives produce no instrument/mapping/reconciliation entry
+    const excluded = [
+      "BSE_FO|TCS-CE", "BSE_FO|BANKEX-CE", "BSE_FO|BANKEX-FUT", "BSE_FO|SENSEX50-PE",
+      "BSE_FO|SENSEX50-FUT", "NSE_FO|VIX-CE", "BSE_FO|NIFTY-WRONG-CE", "NSE_FO|SENSEX-WRONG-CE"
+    ];
+    for (const id of excluded) {
+      expect(batch.mappings.some((m) => m.nativeIdentifier === id)).toBe(false);
+      expect(reconciliation.activeNativeIdentifiers.has(id)).toBe(false);
+      expect(batch.instruments.some((i) => i.sourceMeta?.instrument_key === id)).toBe(false);
+    }
+
+    // No force-imported underlyings for excluded-only references
+    for (const id of ["BSE_INDEX|BANKEX", "BSE_INDEX|SENSEX50", "NSE_INDEX|India VIX", "BSE_EQ|INE467B01029"]) {
+      expect(batch.mappings.some((m) => m.nativeIdentifier === id)).toBe(false);
+      expect(batch.instruments.some((i) => i.stableIdentifier === id)).toBe(false);
+    }
+
+    expect((batch.metadata?.optionsCoverage as any).skippedByReason.OPTION_UNDERLYING_OUT_OF_SCOPE).toBeGreaterThanOrEqual(5);
+    expect((batch.metadata?.futuresCoverage as any).skippedByReason.FUTURE_UNDERLYING_OUT_OF_UNIVERSE).toBeGreaterThanOrEqual(2);
+  });
+
+  test("P0: product-scope gate rejects out-of-scope derivatives and prevents force-imported underlyings (FYERS)", () => {
+    const files: Record<string, unknown> = {
+      NSE_FO: {
+        "NSE:RELIANCE31DEC3000CE": { fyToken: "301", exToken: 301, exSymbol: "RELIANCE", symTicker: "NSE:RELIANCE31DEC3000CE", exchangeName: "NSE", optType: "CE", underSym: "RELIANCE", underFyTok: "201", expiryDate: "1798692000", strikePrice: 3000, minLotSize: 250, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 3000 CE" },
+        "NSE:NIFTY31DEC25000CE": { fyToken: "302", exToken: 302, exSymbol: "NIFTY", symTicker: "NSE:NIFTY31DEC25000CE", exchangeName: "NSE", optType: "CE", underSym: "NIFTY", underFyTok: "202", expiryDate: "1798692000", strikePrice: 25000, minLotSize: 75, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 25000 CE" },
+        "NSE:NIFTY31DECFUT": { fyToken: "303", exToken: 303, exSymbol: "NIFTY", symTicker: "NSE:NIFTY31DECFUT", exchangeName: "NSE", optType: "XX", underSym: "NIFTY", underFyTok: "202", expiryDate: "1798692000", strikePrice: -1, minLotSize: 75, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 FUT" },
+        // Excluded: unapproved NSE index option
+        "NSE:INDIAVIX31DEC15CE": { fyToken: "401", exToken: 401, exSymbol: "INDIA VIX", symTicker: "NSE:INDIAVIX31DEC15CE", exchangeName: "NSE", optType: "CE", underSym: "INDIA VIX", underFyTok: "203", expiryDate: "1798692000", strikePrice: 15, minLotSize: 1, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 15 CE" },
+        // Excluded: SENSEX on wrong exchange (NSE)
+        "NSE:SENSEX31DEC80000CE": { fyToken: "402", exToken: 402, exSymbol: "SENSEX", symTicker: "NSE:SENSEX31DEC80000CE", exchangeName: "NSE", optType: "CE", underSym: "SENSEX", underFyTok: "211", expiryDate: "1798692000", strikePrice: 80000, minLotSize: 20, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 80000 CE" }
+      },
+      BSE_FO: {
+        "BSE:SENSEX31DEC80000PE": { fyToken: "304", exToken: 304, exSymbol: "SENSEX", symTicker: "BSE:SENSEX31DEC80000PE", exchangeName: "BSE", optType: "PE", underSym: "SENSEX", underFyTok: "211", expiryDate: "1798692000", strikePrice: 80000, minLotSize: 20, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 80000 PE" },
+        "BSE:SENSEX31DEC80000CE": { fyToken: "305", exToken: 305, exSymbol: "SENSEX", symTicker: "BSE:SENSEX31DEC80000CE", exchangeName: "BSE", optType: "CE", underSym: "SENSEX", underFyTok: "211", expiryDate: "1798692000", strikePrice: 80000, minLotSize: 20, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 80000 CE" },
+        "BSE:SENSEX31DECFUT": { fyToken: "306", exToken: 306, exSymbol: "SENSEX", symTicker: "BSE:SENSEX31DECFUT", exchangeName: "BSE", optType: "XX", underSym: "SENSEX", underFyTok: "211", expiryDate: "1798692000", strikePrice: -1, minLotSize: 20, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 FUT" },
+        // Excluded: BSE stock option
+        "BSE:TCS31DEC4000CE": { fyToken: "403", exToken: 403, exSymbol: "TCS", symTicker: "BSE:TCS31DEC4000CE", exchangeName: "BSE", optType: "CE", underSym: "TCS", underFyTok: "212", expiryDate: "1798692000", strikePrice: 4000, minLotSize: 100, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 4000 CE" },
+        // Excluded: BANKEX option/future
+        "BSE:BANKEX31DEC60000CE": { fyToken: "404", exToken: 404, exSymbol: "BANKEX", symTicker: "BSE:BANKEX31DEC60000CE", exchangeName: "BSE", optType: "CE", underSym: "BANKEX", underFyTok: "213", expiryDate: "1798692000", strikePrice: 60000, minLotSize: 30, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 60000 CE" },
+        "BSE:BANKEX31DECFUT": { fyToken: "405", exToken: 405, exSymbol: "BANKEX", symTicker: "BSE:BANKEX31DECFUT", exchangeName: "BSE", optType: "XX", underSym: "BANKEX", underFyTok: "213", expiryDate: "1798692000", strikePrice: -1, minLotSize: 30, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 FUT" },
+        // Excluded: SENSEX50 option/future
+        "BSE:SENSEX5031DEC40000PE": { fyToken: "406", exToken: 406, exSymbol: "SENSEX50", symTicker: "BSE:SENSEX5031DEC40000PE", exchangeName: "BSE", optType: "PE", underSym: "SENSEX50", underFyTok: "214", expiryDate: "1798692000", strikePrice: 40000, minLotSize: 60, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 40000 PE" },
+        "BSE:SENSEX5031DECFUT": { fyToken: "407", exToken: 407, exSymbol: "SENSEX50", symTicker: "BSE:SENSEX5031DECFUT", exchangeName: "BSE", optType: "XX", underSym: "SENSEX50", underFyTok: "214", expiryDate: "1798692000", strikePrice: -1, minLotSize: 60, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 FUT" },
+        // Excluded: NIFTY on wrong exchange (BSE)
+        "BSE:NIFTY31DEC25000CE": { fyToken: "408", exToken: 408, exSymbol: "NIFTY", symTicker: "BSE:NIFTY31DEC25000CE", exchangeName: "BSE", optType: "CE", underSym: "NIFTY", underFyTok: "202", expiryDate: "1798692000", strikePrice: 25000, minLotSize: 75, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 25000 CE" }
+      },
+      NSE_CM: {
+        "NSE:RELIANCE-EQ": { fyToken: "201", exToken: 201, exSymbol: "RELIANCE", exSeries: "EQ", symTicker: "NSE:RELIANCE-EQ", exchangeName: "NSE", optType: "XX", isin: "INE002A01018", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Reliance Industries Ltd" },
+        "NSE:NIFTY50-INDEX": { fyToken: "202", exToken: 202, exSymbol: "NIFTY", symTicker: "NSE:NIFTY50-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY 50" },
+        "NSE:INDIAVIX-INDEX": { fyToken: "203", exToken: 203, exSymbol: "INDIA VIX", symTicker: "NSE:INDIAVIX-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "INDIA VIX" }
+      },
+      BSE_CM: {
+        "BSE:SENSEX-INDEX": { fyToken: "211", exToken: 211, exSymbol: "SENSEX", symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX" },
+        "BSE:TCS-EQ": { fyToken: "212", exToken: 212, exSymbol: "TCS", exSeries: "EQ", symTicker: "BSE:TCS-EQ", exchangeName: "BSE", optType: "XX", isin: "INE467B01029", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Tata Consultancy Services Ltd" },
+        "BSE:BANKEX-INDEX": { fyToken: "213", exToken: 213, exSymbol: "BANKEX", symTicker: "BSE:BANKEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "BANKEX" },
+        "BSE:SENSEX50-INDEX": { fyToken: "214", exToken: 214, exSymbol: "SENSEX50", symTicker: "BSE:SENSEX50-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX50" }
+      }
+    };
+
+    const { batch, reconciliation, report } = buildFyersImport(files as any, FYERS_OPTS);
+    expect(validateCompleteImportReport(report, "FYERS").ok).toBe(true);
+
+    // Approved derivatives are imported
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "NSE:NIFTY31DEC25000CE")).toBe(true);
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "NSE:NIFTY31DECFUT")).toBe(true);
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE:SENSEX31DEC80000CE")).toBe(true);
+    expect(batch.mappings.some((m) => m.nativeIdentifier === "BSE:SENSEX31DECFUT")).toBe(true);
+
+    // Excluded derivatives produce no instrument/mapping/reconciliation entry
+    const excluded = [
+      "BSE:TCS31DEC4000CE", "BSE:BANKEX31DEC60000CE", "BSE:BANKEX31DECFUT",
+      "BSE:SENSEX5031DEC40000PE", "BSE:SENSEX5031DECFUT", "NSE:INDIAVIX31DEC15CE",
+      "BSE:NIFTY31DEC25000CE", "NSE:SENSEX31DEC80000CE"
+    ];
+    for (const id of excluded) {
+      expect(batch.mappings.some((m) => m.nativeIdentifier === id)).toBe(false);
+      expect(reconciliation.activeNativeIdentifiers.has(id)).toBe(false);
+    }
+
+    // No force-imported underlyings for excluded-only references
+    for (const id of ["BSE:BANKEX-INDEX", "BSE:SENSEX50-INDEX", "NSE:INDIAVIX-INDEX", "BSE:TCS-EQ"]) {
+      expect(batch.mappings.some((m) => m.nativeIdentifier === id)).toBe(false);
+    }
+
+    expect((batch.metadata?.optionsCoverage as any).skippedByReason.OPTION_UNDERLYING_OUT_OF_SCOPE).toBeGreaterThanOrEqual(5);
+    expect((batch.metadata?.futuresCoverage as any).skippedByReason.FUTURE_UNDERLYING_OUT_OF_UNIVERSE).toBeGreaterThanOrEqual(2);
   });
 });

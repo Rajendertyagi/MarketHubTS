@@ -28,7 +28,7 @@ export const UPSTOX_SOURCE = "UPSTOX_BOD_MASTER";
  */
 export const UPSTOX_COVERAGE: ProviderCoverageTuple[] = [
   { exchange: "NSE", segment: "NSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "STOCK_FUTURE", "INDEX_FUTURE"] },
-  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["STOCK_OPTION", "INDEX_OPTION", "INDEX_FUTURE"] },
+  { exchange: "BSE", segment: "BSE_FO", instrumentCategories: ["INDEX_OPTION", "INDEX_FUTURE"] },
   { exchange: "NSE", segment: "NSE_EQ", instrumentCategories: ["EQUITY"] },
   { exchange: "NSE", segment: "NSE_INDEX", instrumentCategories: ["INDEX"] },
   { exchange: "BSE", segment: "BSE_EQ", instrumentCategories: ["EQUITY"] },
@@ -81,65 +81,21 @@ function isWeeklyIndexFutureExpiry(date: string): boolean {
   return last.toISOString().slice(0, 10) !== date;
 }
 
-/**
- * Approved NSE index F&O underlyings (product-scope decision, fixed) plus BSE
- * SENSEX. This is a product boundary, not changing market data: the six NSE
- * index underlyings are NIFTY 50, NIFTY BANK, FINNIFTY (NIFTY FINANCIAL
- * SERVICES), MIDCPNIFTY (NIFTY MIDCAP SELECT), NIFTY NEXT 50, NIFTY INDIA FPI
- * 150; BSE SENSEX is the only in-scope BSE index derivative underlying.
- * BANKEX, SENSEX50 and other indices are explicitly out of scope.
- *
- * Matching is normalized (uppercase, whitespace/hyphens/underscores removed) so
- * provider symbol variants (e.g. "NIFTY 50"/"NIFTY", "NIFTY BANK"/"BANKNIFTY")
- * resolve consistently. "NIFTY" is included as the FYERS exSymbol form of
- * NIFTY 50; it is scoped by the index-future + underlying-resolution context.
- *
- * Sources: PRODUCT_REQUIREMENTS.md §4.1/§4.2, MARKET_DATA_AND_CATALOG.md §1.1.2/§1.2.
- */
-const APPROVED_INDEX_FUTURE_SYMBOLS = new Set([
-  "NIFTY",
-  "NIFTY50",
-  "BANKNIFTY",
-  "NIFTYBANK",
-  "FINNIFTY",
-  "NIFTYFINSERVICE",
-  "NIFTYFINANCIALSERVICES",
-  "MIDCPNIFTY",
-  "NIFTYMIDCAPSELECT",
-  "NIFTYMIDSELECT",
-  "NIFTYNEXT50",
-  "NIFTYNXT50",
-  "NIFTYINDIAFPI150",
-  "NIFTYFPI150",
-  "NIFTYFPI",
-  "SENSEX"
-]);
+import {
+  canDerivativeRowBeInProductScope,
+  isApprovedIndexFutureUnderlying,
+  isDerivativeUnderlyingInProductScope,
+  isFutureUnderlyingInProductUniverse,
+  normalizeProductSymbol
+} from "./product-scope";
 
-function normalizeProductSymbol(symbol: string): string {
-  return symbol.toUpperCase().replace(/[\s_-]+/g, "");
-}
-
-/** True when a resolved index-future underlying is in the approved product scope. */
-export function isApprovedIndexFutureUnderlying(canonicalSymbol: string): boolean {
-  return APPROVED_INDEX_FUTURE_SYMBOLS.has(normalizeProductSymbol(canonicalSymbol));
-}
-
-/**
- * Product-universe gate for futures rows (WP5I F1). Index futures are allowed
- * only for the six approved NSE index underlyings + BSE SENSEX. Stock futures
- * are allowed for NSE F&O stocks (dynamic membership, source-driven from the
- * master) but BSE stock derivatives are explicitly out of scope
- * (PRODUCT_REQUIREMENTS.md §4.2). This does not invent a static stock list.
- */
-export function isFutureUnderlyingInProductUniverse(
-  category: InstrumentCategory,
-  exchange: Exchange,
-  underlyingCanonicalSymbol: string
-): boolean {
-  if (category === "INDEX_FUTURE") return isApprovedIndexFutureUnderlying(underlyingCanonicalSymbol);
-  if (category === "STOCK_FUTURE") return exchange === "NSE";
-  return false;
-}
+export {
+  isApprovedIndexDerivativeUnderlying,
+  isApprovedIndexFutureUnderlying,
+  isDerivativeUnderlyingInProductScope,
+  isFutureUnderlyingInProductUniverse,
+  normalizeProductSymbol
+} from "./product-scope";
 
 export interface UpstoxImportOptions {
   now: string;
@@ -232,9 +188,15 @@ export class UpstoxImportAccumulator {
   private readonly futureCandidates: FutureCandidate[] = [];
   /** Honest, bounded coverage diagnostics for the futures slice (WP5I §7.9). */
   private readonly futuresSkippedByReason: Record<string, number> = {};
+  /** Honest, bounded coverage diagnostics for the options slice (product-scope gate). */
+  private readonly optionsSkippedByReason: Record<string, number> = {};
 
   private noteFutureSkip(reason: string): void {
     this.futuresSkippedByReason[reason] = (this.futuresSkippedByReason[reason] ?? 0) + 1;
+  }
+
+  private noteOptionSkip(reason: string): void {
+    this.optionsSkippedByReason[reason] = (this.optionsSkippedByReason[reason] ?? 0) + 1;
   }
 
   addRow(raw: unknown): void {
@@ -273,17 +235,35 @@ export class UpstoxImportAccumulator {
     // its underlying key to the referenced set, even if the row later fails
     // exchange/key validation. WP5I extends this to accepted futures rows so a
     // futures-only underlying is imported even when no option references it.
-    // BSE stock futures are out of product scope regardless of underlying
-    // symbol (PRODUCT_REQUIREMENTS.md §4.2); do not let them force-import an
-    // underlying that no in-scope option/future references.
+    // Product-scope gate: do not add an underlying for a derivative row that
+    // can be proven out of scope (BSE stock derivatives, unapproved indices,
+    // wrong exchange for an approved index name), so excluded derivatives cannot
+    // force-import underlyings. Final scope decision is made after resolution.
     if (isFoOption || futureCategory) {
       const exchange = exchangeOf(row);
-      const outOfUniverseStockFuture = futureCategory === "STOCK_FUTURE"
-        && exchange !== undefined
-        && !isFutureUnderlyingInProductUniverse(futureCategory, exchange, "");
-      if (!outOfUniverseStockFuture) {
-        const underlyingKey = str(row.underlying_key);
-        if (underlyingKey) this.referencedUnderlyingKeys.add(underlyingKey);
+      const underlyingKey = str(row.underlying_key);
+      if (underlyingKey) {
+        let inScope = true;
+        if (exchange) {
+          const underlyingType = str(row.underlying_type);
+          const underlyingSymbolHint = str(row.underlying_symbol) ?? str(row.name);
+          if (futureCategory) {
+            inScope = canDerivativeRowBeInProductScope({
+              exchange,
+              category: futureCategory as "INDEX_FUTURE" | "STOCK_FUTURE",
+              underlyingSymbolHint
+            });
+          } else {
+            const isIndex = underlyingType === "INDEX" || underlyingKey.includes("_INDEX|");
+            inScope = canDerivativeRowBeInProductScope({
+              exchange,
+              category: isIndex ? "INDEX_OPTION" : "STOCK_OPTION",
+              underlyingTypeHint: isIndex ? "INDEX" : "EQUITY",
+              underlyingSymbolHint
+            });
+          }
+        }
+        if (inScope) this.referencedUnderlyingKeys.add(underlyingKey);
       }
     }
 
@@ -378,6 +358,19 @@ export class UpstoxImportAccumulator {
       const canonicalSymbol = c.canonicalSymbol;
       if (!canonicalSymbol) { report.invalidRows++; continue; }
       const category = CASH_SEGMENTS[segment]!;
+      // Product-scope safety net: an INDEX underlying is only useful for
+      // in-scope derivatives if it is an approved index on the correct exchange.
+      // A BSE EQUITY underlying cannot be referenced by any in-scope derivative
+      // (BSE stock derivatives are out of scope). Skip them so out-of-scope
+      // derivatives cannot force-import underlyings.
+      if (category === "INDEX" && !isDerivativeUnderlyingInProductScope("INDEX_OPTION", exchange, canonicalSymbol)) {
+        report.skippedOutOfScope++;
+        continue;
+      }
+      if (category === "EQUITY" && exchange === "BSE") {
+        report.skippedOutOfScope++;
+        continue;
+      }
       const isin = str(row.isin);
       const exchangeSecurityId = str(row.exchange_token);
       const identityKey = computeIdentityKey({
@@ -429,20 +422,40 @@ export class UpstoxImportAccumulator {
     // Pass 2: option contracts, resolved strictly through underlying_key.
     for (const o of this.optionCandidates) {
       const { row, segment, exchange, instrumentKey, optionType, underlyingKey } = o;
-      const underlyingCanonicalId = underlyingKey ? underlyingIdByInstrumentKey.get(underlyingKey) : undefined;
-      if (!underlyingCanonicalId) {
-        report.unresolvedUnderlyings.push(underlyingKey ?? instrumentKey);
-        continue; // never guess an underlying from a display name
-      }
       const underlyingType = str(row.underlying_type);
       const isIndex = underlyingType === "INDEX" || (underlyingKey?.includes("_INDEX|") ?? false);
       const category: InstrumentCategory = isIndex ? "INDEX_OPTION" : "STOCK_OPTION";
+      const underlyingCanonicalId = underlyingKey ? underlyingIdByInstrumentKey.get(underlyingKey) : undefined;
+      const underlying = underlyingCanonicalId ? underlyingByCanonicalId.get(underlyingCanonicalId) : undefined;
+      if (!underlyingCanonicalId || !underlying) {
+        // If the row is provably out of product scope, report scope skip rather
+        // than unresolved-underlying (the underlying may have been intentionally
+        // excluded from import by the pass-0 scope gate).
+        const symbolHint = str(row.underlying_symbol) ?? str(row.name);
+        const scopeOk = canDerivativeRowBeInProductScope({
+          exchange,
+          category,
+          underlyingTypeHint: isIndex ? "INDEX" : "EQUITY",
+          underlyingSymbolHint: symbolHint
+        });
+        if (!scopeOk) {
+          report.skippedOutOfScope++;
+          this.noteOptionSkip("OPTION_UNDERLYING_OUT_OF_SCOPE");
+        } else {
+          report.unresolvedUnderlyings.push(underlyingKey ?? instrumentKey);
+        }
+        continue; // never guess an underlying from a display name
+      }
+      const canonicalSymbol = underlying.canonicalSymbol;
+      if (!isDerivativeUnderlyingInProductScope(category, exchange, canonicalSymbol)) {
+        report.skippedOutOfScope++;
+        this.noteOptionSkip("OPTION_UNDERLYING_OUT_OF_SCOPE");
+        continue;
+      }
       const expiry = parseIndiaExpiry(row.expiry);
       if (!expiry.ok) { report.invalidRows++; continue; }
       const strike = num(row.strike_price);
       if (strike === undefined || strike <= 0) { report.invalidRows++; continue; }
-      const underlying = underlyingByCanonicalId.get(underlyingCanonicalId);
-      const canonicalSymbol = underlying?.canonicalSymbol ?? str(row.name) ?? "OPTION";
 
       const identityKey = computeIdentityKey({
         exchange,
@@ -520,8 +533,19 @@ export class UpstoxImportAccumulator {
       const underlyingKey = str(row.underlying_key);
       const underlyingCanonicalId = underlyingKey ? underlyingIdByInstrumentKey.get(underlyingKey) : undefined;
       if (!underlyingCanonicalId) {
-        report.unresolvedUnderlyings.push(underlyingKey ?? instrumentKey);
-        this.noteFutureSkip("UNRESOLVED_UNDERLYING");
+        const symbolHint = str(row.underlying_symbol) ?? str(row.name);
+        const scopeOk = canDerivativeRowBeInProductScope({
+          exchange,
+          category: category as "INDEX_FUTURE" | "STOCK_FUTURE",
+          underlyingSymbolHint: symbolHint
+        });
+        if (!scopeOk) {
+          report.skippedOutOfScope++;
+          this.noteFutureSkip("FUTURE_UNDERLYING_OUT_OF_UNIVERSE");
+        } else {
+          report.unresolvedUnderlyings.push(underlyingKey ?? instrumentKey);
+          this.noteFutureSkip("UNRESOLVED_UNDERLYING");
+        }
         continue; // never guess an underlying from a display name
       }
       const underlying = underlyingByCanonicalId.get(underlyingCanonicalId);
@@ -652,6 +676,11 @@ export class UpstoxImportAccumulator {
           options: report.inScopeOptions,
           futures: futuresImported,
           underlyings: report.inScopeUnderlyings
+        },
+        optionsCoverage: {
+          provider: "UPSTOX",
+          imported: report.inScopeOptions,
+          skippedByReason: { ...this.optionsSkippedByReason }
         },
         futuresCoverage: {
           provider: "UPSTOX",

@@ -395,7 +395,8 @@ describe("UpstoxOptionChainProvider (WP5C request-time credential + field preser
       expect(result.snapshot!.provider).toBe("UPSTOX");
       expect(result.snapshot!.configId).toBeNull(); // on-demand never touches capture config
       expect(result.snapshot!.provenance).toEqual({
-        source: "provider-feed", provider: "UPSTOX", receivedAt: new Date(NOW).toISOString()
+        source: "provider-rest", provider: "UPSTOX", receivedAt: new Date(NOW).toISOString(),
+        notes: "REST retrieval; not a streaming observation"
       });
 
       const reloaded = service.getSnapshot(result.snapshot!.id)!;

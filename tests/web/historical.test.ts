@@ -11,7 +11,7 @@ import {
   type RetentionDataClass, type RetentionSettingsView
 } from "../../packages/contracts/src/index";
 import {
-  deleteSyncConfig, fetchCachedCandles, fetchCoverage, fetchRetention, fetchSyncConfigs,
+  deleteSyncConfig, fetchCachedCandles, fetchCoverage, fetchOnDemandCandles, fetchRetention, fetchSyncConfigs,
   HistoricalHttpError, runRetentionCleanup, saveRetention, saveSyncConfig
 } from "../../apps/web/src/lib/historical";
 import {
@@ -572,5 +572,60 @@ describe("WP6A — retention save button disabled state", () => {
     const html = render(false);
     const saveButton = html.match(/<button[^>]*>Save retention<\/button>/)?.[0] ?? "";
     expect(saveButton).not.toContain('disabled=""');
+  });
+});
+
+describe("historical on-demand fetch (P1 integration)", () => {
+  test("client calls POST /api/historical/fetch with canonical ID only", async () => {
+    let seenUrl = "";
+    let seenInit: RequestInit | undefined;
+    fakeFetch((url, init) => {
+      seenUrl = url;
+      seenInit = init;
+      return {
+        status: 200,
+        body: {
+          candles: [candle],
+          gaps: [],
+          unavailable: [],
+          conflicts: 0,
+          providersTried: ["UPSTOX"]
+        }
+      };
+    });
+
+    const result = await fetchOnDemandCandles(request);
+    expect(seenUrl).toBe("/api/historical/fetch");
+    expect(seenInit?.method).toBe("POST");
+    expect((seenInit?.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    const body = JSON.parse(String(seenInit?.body));
+    expect(body).toEqual({ canonicalId: "A", interval: "1D", fromMs: 1, toMs: 2 });
+    expect(body.nativeIdentifier).toBeUndefined();
+    expect(result.candles).toHaveLength(1);
+    expect(result.providersTried).toEqual(["UPSTOX"]);
+    expect(result.conflicts).toBe(0);
+  });
+
+  test("client surfaces 503 locked/unavailable honestly", async () => {
+    fakeFetch(() => ({ status: 503, body: { error: "unavailable", message: "Historical providers are locked" } }));
+    try {
+      await fetchOnDemandCandles(request);
+      throw new Error("expected rejection");
+    } catch (error) {
+      expect(error).toBeInstanceOf(HistoricalHttpError);
+      expect((error as HistoricalHttpError).kind).toBe("unavailable");
+      expect((error as HistoricalHttpError).message).toContain("locked");
+    }
+  });
+
+  test("client rejects malformed on-demand payloads", async () => {
+    fakeFetch(() => ({ status: 200, body: { candles: [], gaps: [], unavailable: [], conflicts: "nope", providersTried: [] } }));
+    await expect(fetchOnDemandCandles(request)).rejects.toBeInstanceOf(HistoricalHttpError);
+  });
+
+  test("panel renders Fetch from provider action", () => {
+    const html = renderToStaticMarkup(createElement(HistoricalPanel, {}));
+    expect(html).toContain("Fetch from provider");
+    expect(html).toContain("Read cached");
   });
 });

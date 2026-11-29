@@ -55,10 +55,13 @@ function fakeSettings(values: Record<string, string> = {}): ProviderSettings {
 
 function fakeCatalog(
   mappings: Array<{ provider: string; nativeIdentifier: string; canonicalId: string; status: string }>
-): { getMapping(provider: string, nativeIdentifier: string): Promise<any> } {
+): { getMapping(provider: string, nativeIdentifier: string): Promise<any>; listMappingsByCanonicalId(canonicalId: string): Promise<any[]> } {
   return {
     async getMapping(provider: string, nativeIdentifier: string) {
       return mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
+    },
+    async listMappingsByCanonicalId(canonicalId: string) {
+      return mappings.filter((m) => m.canonicalId === canonicalId);
     }
   };
 }
@@ -429,6 +432,60 @@ describe("WP5E — API / MCP / WebUI parity and providerExtensions persistence",
       expect(parsed.providerExtensions.chain).toEqual({ provider: "FYERS", pcr: 1.2 });
       // The column already existed; no new table/column was introduced by WP5E.
       expect(Object.keys(raw)).toContain("envelopeJson");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("WebUI-shaped capture resolves native identifier through catalog and fails closed when missing", async () => {
+    const h = harness();
+    try {
+      const chainCalls: string[] = [];
+      const catalog = fakeCatalog([
+        { provider: "UPSTOX", nativeIdentifier: NATIVE, canonicalId: CANON, status: "ACTIVE" }
+      ]);
+      const { snapshotService } = createM5Services({
+        candles: h.candles, snapshots: h.snapshots, settings: h.appSettings,
+        historicalProviders: [], optionChainProviders: [fakeOptionChainProvider("UPSTOX", chainCalls)],
+        catalog: catalog as any,
+        now: () => NOW
+      });
+      const app = createApp({
+        config: h.config, db: h.db, logger: createLogger("error"), startedAt: NOW,
+        snapshotService
+      });
+
+      // WebUI-shaped request: canonical ID + expiry + provider, no nativeIdentifier.
+      const ok = await app.request("/api/snapshots/capture", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ underlyingCanonicalId: CANON, expiryDate: "2026-06-25", provider: "UPSTOX" })
+      }, localEnv as any);
+      expect(ok.status).toBe(200);
+      const body = await ok.json() as any;
+      expect(body.snapshot.provider).toBe("UPSTOX");
+      expect(chainCalls).toEqual(["chain:UPSTOX"]);
+
+      // Missing mapping fails closed with no adapter call.
+      const missingCatalog = fakeCatalog([]);
+      const { snapshotService: missingService } = createM5Services({
+        candles: h.candles, snapshots: h.snapshots, settings: h.appSettings,
+        historicalProviders: [], optionChainProviders: [fakeOptionChainProvider("UPSTOX", chainCalls)],
+        catalog: missingCatalog as any,
+        now: () => NOW
+      });
+      const missingApp = createApp({
+        config: h.config, db: h.db, logger: createLogger("error"), startedAt: NOW,
+        snapshotService: missingService
+      });
+      const missing = await missingApp.request("/api/snapshots/capture", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ underlyingCanonicalId: CANON, expiryDate: "2026-06-25", provider: "UPSTOX" })
+      }, localEnv as any);
+      expect(missing.status).toBe(422);
+      const missingBody = await missing.json() as any;
+      expect(missingBody.error).toBe("capture_unavailable");
+      expect(missingBody.message).toBe("OPTION_CHAIN_MAPPING_NOT_FOUND");
+      expect(chainCalls).toEqual(["chain:UPSTOX"]); // no additional adapter call
     } finally {
       h.cleanup();
     }

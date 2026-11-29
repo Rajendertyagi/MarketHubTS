@@ -43,17 +43,18 @@ const GOLDEN_UPSTOX = {
   unresolvedUnderlyings: 0,
   duplicateIdentities: 0,
   mappingConflicts: 0,
-  inScopeOptions: 4,
-  inScopeUnderlyings: 4
+  inScopeOptions: 3,
+  inScopeUnderlyings: 3
 };
 
-/** Recomputed from the WP5I importer; includes the one in-scope FUTSTK row. */
+/** Recomputed from the WP5I importer; includes the one in-scope FUTSTK row.
+ * P0 product-scope fix: BSE stock option and its BSE EQ underlying are out of scope. */
 const POST_WP5I_UPSTOX = {
-  instruments: 9,
-  mappings: 9,
-  activeNativeIdentifiers: 9,
-  skippedOutOfScope: 2,
-  hash: "ee45f15bc438d963aeeef966efbb3045f76252826ad59ab8ab5dbee3a4511ae4"
+  instruments: 7,
+  mappings: 7,
+  activeNativeIdentifiers: 7,
+  skippedOutOfScope: 4,
+  hash: "04b59dff062d9fda610186a0f374e372ac7cd3aed266d8857ddb39803053b80d"
 };
 
 function clone<T>(value: T): T {
@@ -157,6 +158,13 @@ function escapedSource(): { text: string; parsed: any[] } {
 /** Build a large, valid NSE+BSE source with unique in-scope rows. */
 function largeSource(pairs: number): any[] {
   const rows: any[] = [];
+  // Single BSE SENSEX underlying for in-scope BSE index options (BSE stock
+  // derivatives are out of product scope; SENSEX is the only in-scope BSE index).
+  rows.push({
+    segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX",
+    instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 0.05,
+    trading_symbol: "SENSEX", short_name: "SENSEX"
+  });
   for (let i = 0; i < pairs; i++) {
     const key = `NSE_EQ|WP2N${i}`;
     rows.push({
@@ -170,17 +178,11 @@ function largeSource(pairs: number): any[] {
       expiry: "2026-12-29T15:00:00+05:30", strike_price: 100 + i, lot_size: 250, tick_size: 0.05,
       freeze_quantity: 10000, trading_symbol: `NSYN${i}26DEC${100 + i}CE`
     });
-    const bkey = `BSE_EQ|WP2B${i}`;
     rows.push({
-      segment: "BSE_EQ", name: `BSE SYN ${i}`, exchange: "BSE", isin: `INEWP2B${String(i).padStart(5, "0")}`,
-      instrument_type: "EQ", instrument_key: bkey, exchange_token: String(200000 + i), tick_size: 0.05,
-      trading_symbol: `BSYN${i}`, short_name: `BSYN${i}`
-    });
-    rows.push({
-      segment: "BSE_FO", name: `BSE SYN ${i}`, exchange: "BSE", instrument_type: "OPTSTK", option_type: "PE",
-      instrument_key: `BSE_FO|WP2B${i}-PE`, underlying_key: bkey, underlying_type: "EQ",
-      expiry: "2026-12-29T15:00:00+05:30", strike_price: 200 + i, lot_size: 100, tick_size: 0.05,
-      freeze_quantity: 5000, trading_symbol: `BSYN${i}26DEC${200 + i}PE`
+      segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE",
+      instrument_key: `BSE_FO|WP2B${i}-PE`, underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX",
+      expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000 + i, lot_size: 20, tick_size: 0.05,
+      freeze_quantity: 3000, trading_symbol: `SENSEX26DEC${80000 + i}PE`
     });
   }
   return rows;
@@ -275,10 +277,13 @@ describe("WP2-A Upstox bounded ingestion", () => {
 
     expect(applied).toEqual(["UPSTOX"]);
     const batch = batches[0];
-    expect(batch.instruments.length).toBe(pairs * 4);
-    expect(batch.mappings.length).toBe(pairs * 4);
-    expect(reconciliations[0].activeNativeIdentifiers.size).toBe(pairs * 4);
-    expect(batch.metadata.counts).toEqual({ options: pairs * 2, futures: 0, underlyings: pairs * 2 });
+    // BSE stock derivatives are out of product scope; BSE side uses in-scope
+    // SENSEX index options sharing one BSE_INDEX underlying.
+    const expectedRows = 1 + pairs * 3;
+    expect(batch.instruments.length).toBe(expectedRows);
+    expect(batch.mappings.length).toBe(expectedRows);
+    expect(reconciliations[0].activeNativeIdentifiers.size).toBe(expectedRows);
+    expect(batch.metadata.counts).toEqual({ options: pairs * 2, futures: 0, underlyings: pairs + 1 });
 
     // Deterministic §7.4.4 evidence: `maxParserBufferChars` is the *transient*
     // peak measured on buffer growth — a partial row plus one decompressed
@@ -288,7 +293,7 @@ describe("WP2-A Upstox bounded ingestion", () => {
     // smaller still (one row).
     const metrics = getLastUpstoxStreamMetrics()!;
     expect(metrics).not.toBeNull();
-    expect(metrics.rowsStreamed).toBe(pairs * 4);
+    expect(metrics.rowsStreamed).toBe(1 + pairs * 3);
     expect(metrics.maxDecompressedBytes).toBe(decompressedBytes);
     expect(metrics.maxParserBufferChars).toBeLessThan(256 * 1024);
     expect(metrics.maxParserBufferChars).toBeLessThan(decompressedBytes / 10);

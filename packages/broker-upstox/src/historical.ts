@@ -160,6 +160,21 @@ function mergeDedupCandles(chunks: HistoricalCandle[][]): HistoricalCandle[] {
   return [...byTs.values()].sort((a, b) => a.tsMs - b.tsMs);
 }
 
+/** Parse a numeric field strictly: null/undefined/empty/whitespace -> null, non-finite -> null. */
+function strictFinite(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" && value.trim() === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Volume/OI: finite integer >= 0, else null (never fabricated). */
+function strictNonNegativeInt(value: unknown): number | null {
+  const n = strictFinite(value);
+  if (n === null) return null;
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
 export class UpstoxHistoricalAdapter implements HistoricalProvider {
   readonly id: ProviderId = "UPSTOX";
   private readonly fetchImpl: FetchLike;
@@ -262,17 +277,23 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     for (const row of obj.data.candles) {
       if (!Array.isArray(row) || row.length < 6) continue;
       const ts = Date.parse(String(row[0]));
-      const open = Number(row[1]), high = Number(row[2]), low = Number(row[3]), close = Number(row[4]);
-      if (!Number.isFinite(ts) || !Number.isFinite(open) || !Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(close)) continue;
-      const volume = row[5] === null || row[5] === undefined ? null : Number(row[5]);
-      const oi = row[6] === null || row[6] === undefined ? null : Number(row[6]);
+      const open = strictFinite(row[1]);
+      const high = strictFinite(row[2]);
+      const low = strictFinite(row[3]);
+      const close = strictFinite(row[4]);
+      if (!Number.isFinite(ts) || open === null || high === null || low === null || close === null) continue;
       out.push({
         canonicalId: request.canonicalId, interval: request.interval, tsMs: ts,
         open, high, low, close,
-        volume: volume !== null && Number.isFinite(volume) ? volume : null,
-        oi: oi !== null && Number.isFinite(oi) ? oi : null,
+        volume: strictNonNegativeInt(row[5]),
+        oi: strictNonNegativeInt(row[6]),
         provider: "UPSTOX",
-        provenance: { source: "provider-feed", provider: "UPSTOX", receivedAt: new Date(this.now()).toISOString() },
+        provenance: {
+          source: "provider-rest",
+          provider: "UPSTOX",
+          receivedAt: new Date(this.now()).toISOString(),
+          notes: "REST retrieval; not a streaming observation"
+        },
         receivedAtMs: this.now()
       });
     }

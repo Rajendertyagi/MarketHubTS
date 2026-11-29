@@ -276,4 +276,57 @@ describe("HistoricalCandleService", () => {
       expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
+
+  test("canonical-ID-only request resolves active catalog mapping before provider call", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const p = new FakeProvider("UPSTOX", [candle(ts, 100)]);
+    const h = harness([p]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles,
+        settings: h.settings,
+        providers: [p],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async (canonicalId: string) => canonicalId === CANON
+            ? [{ provider: "UPSTOX", canonicalId: CANON, nativeIdentifier: "NSE_EQ|INE002A01018", status: "ACTIVE" }]
+            : []
+        } as any
+      });
+      const result = await service.fetchOnDemand(request());
+      expect(p.calls.length).toBe(1);
+      expect(p.calls[0]!.nativeIdentifier).toBe("NSE_EQ|INE002A01018");
+      expect(p.calls[0]!.canonicalId).toBe(CANON);
+      expect(result.providersTried).toEqual(["UPSTOX"]);
+      expect(result.candles.length).toBe(1);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("missing or inactive catalog mapping fails closed with no adapter call", async () => {
+    const p = new FakeProvider("UPSTOX", [candle(Date.parse("2026-01-05T00:00:00Z"), 100)]);
+    const fyers = new FakeProvider("FYERS", [candle(Date.parse("2026-01-06T00:00:00Z"), 101, "FYERS")]);
+    const h = harness([p, fyers]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles,
+        settings: h.settings,
+        providers: [p, fyers],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [
+            { provider: "UPSTOX", canonicalId: CANON, nativeIdentifier: "NSE_EQ|X", status: "INACTIVE" }
+          ]
+        } as any
+      });
+      const result = await service.fetchOnDemand(request());
+      expect(p.calls.length).toBe(0);
+      expect(fyers.calls.length).toBe(0);
+      expect(result.providersTried).toEqual([]);
+      expect(result.candles.length).toBe(0);
+      expect(result.unavailable).toHaveLength(2);
+      expect(result.unavailable.every((u) => u.reasonCode === "REQUEST_ERROR")).toBe(true);
+      expect(result.unavailable.every((u) => u.detail === "No active catalog mapping for provider")).toBe(true);
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
 });

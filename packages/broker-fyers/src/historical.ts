@@ -23,10 +23,19 @@ export interface FyersHistoricalOptions {
   cooldown?: FyersRestCooldown;
 }
 
+/** Parse a numeric field strictly: null/undefined/empty/whitespace -> null, non-finite -> null. */
 function num(value: unknown): number | null {
   if (value === null || value === undefined) return null;
+  if (typeof value === "string" && value.trim() === "") return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
+}
+
+/** Volume/OI: finite integer >= 0, else null (never fabricated). */
+function strictNonNegativeInt(value: unknown): number | null {
+  const n = num(value);
+  if (n === null) return null;
+  return Number.isInteger(n) && n >= 0 ? n : null;
 }
 
 /**
@@ -220,21 +229,26 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
       const ts = num(row[0]);
       const open = num(row[1]), high = num(row[2]), low = num(row[3]), close = num(row[4]);
       if (ts === null || open === null || high === null || low === null || close === null) continue;
-      const volume = num(row[5]);
+      const volume = strictNonNegativeInt(row[5]);
       let oi: number | null = null;
       if (expired) {
         const idx = columns.indexOf("open_interest");
-        if (idx >= 0) oi = num(row[idx]);
+        if (idx >= 0) oi = strictNonNegativeInt(row[idx]);
       } else {
-        oi = row.length > 6 ? num(row[6]) : null; // oi_flag=1 appends OI
+        oi = row.length > 6 ? strictNonNegativeInt(row[6]) : null; // oi_flag=1 appends OI
       }
       candles.push({
         canonicalId: request.canonicalId, interval: request.interval, tsMs: ts * 1000,
         open, high, low, close,
-        volume: volume !== null && Number.isFinite(volume) ? volume : null,
-        oi: oi !== null && Number.isFinite(oi) ? oi : null,
+        volume,
+        oi,
         provider: "FYERS",
-        provenance: { source: "provider-feed", provider: "FYERS", receivedAt: new Date(this.now()).toISOString() },
+        provenance: {
+          source: "provider-rest",
+          provider: "FYERS",
+          receivedAt: new Date(this.now()).toISOString(),
+          notes: "REST retrieval; not a streaming observation"
+        },
         receivedAtMs: this.now()
       });
     }

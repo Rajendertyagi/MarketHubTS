@@ -371,16 +371,15 @@ describe("WP4A complete-snapshot reconciliation", () => {
       expect((await repo.getMapping("UPSTOX", "NSE_FO|NIFTY-PE-1"))?.status).toBe("REMOVED");
 
       // BSE FO and all CM/underlying mappings are outside the declared tuples.
-      expect((await repo.getMapping("UPSTOX", "BSE_FO|TCS-CE-1"))?.status).toBe("ACTIVE");
+      // P0 scope: BSE stock option TCS CE and its unreferenced BSE EQ underlying are out of scope; use in-scope BSE SENSEX mappings.
       expect((await repo.getMapping("UPSTOX", "BSE_FO|SENSEX-PE-1"))?.status).toBe("ACTIVE");
       expect((await repo.getMapping("UPSTOX", "NSE_EQ|INE002A01018"))?.status).toBe("ACTIVE");
       expect((await repo.getMapping("UPSTOX", "NSE_INDEX|Nifty 50"))?.status).toBe("ACTIVE");
-      expect((await repo.getMapping("UPSTOX", "BSE_EQ|INE467B01029"))?.status).toBe("ACTIVE");
       expect((await repo.getMapping("UPSTOX", "BSE_INDEX|SENSEX"))?.status).toBe("ACTIVE");
 
       // The other provider is never affected, in either exchange.
       expect((await repo.getMapping("FYERS", "NSE:RELIANCE26DEC3000CE"))?.status).toBe("ACTIVE");
-      expect((await repo.getMapping("FYERS", "BSE:TCS26DEC4000CE"))?.status).toBe("ACTIVE");
+      expect((await repo.getMapping("FYERS", "BSE:SENSEX26DEC80000PE"))?.status).toBe("ACTIVE"); // P0 scope: in-scope BSE index canary
 
       // Canonical rows are retained.
       expect((await repo.listInstruments()).length).toBeGreaterThan(0);

@@ -243,6 +243,7 @@ export function createApp(deps: AppDependencies) {
     settings: appSettings,
     historicalProviders: deps.historicalProviders ?? [],
     optionChainProviders: deps.optionChainProviders ?? [],
+    catalog: catalogRepo,
     ...(deps.writeGuard ? { writeGuard: deps.writeGuard } : {})
   }));
   const historicalService = deps.historicalService ?? getDefaultM5Services().historicalService;

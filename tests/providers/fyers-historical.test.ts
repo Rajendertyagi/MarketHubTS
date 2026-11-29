@@ -280,4 +280,59 @@ describe("FyersHistoricalAdapter", () => {
     expect(outcome.candles[0]!.oi).toBe(2500000);
     expect(outcome.candles[0]!.provider).toBe("FYERS");
   });
+
+  test("P1-A: empty-string/null OHLC values cause row to be skipped (never zero)", async () => {
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "ok", candles: [
+        [1767225600, "", 102, 99, 101, 1000, 0],
+        [1767312000, 100, null, 99, 101, 1000, 0],
+        [1767398400, 100, 102, "  ", 101, 1000, 0],
+        [1767484800, 100, 102, 99, "", 1000, 0],
+        [1767571200, 100, 102, 99, 101, 1000, 0]
+      ] })
+    });
+    const candles = (await adapter.fetchCandles(request())).candles;
+    expect(candles.length).toBe(1);
+    expect(candles[0]!.open).toBe(100);
+    expect(candles[0]!.close).toBe(101);
+  });
+
+  test("P1-A: empty-string volume/OI become null; negative/fractional become null; valid preserved", async () => {
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "ok", candles: [
+        [1767225600, 100, 102, 99, 101, "", ""],
+        [1767312000, 100, 102, 99, 101, null, null],
+        [1767398400, 100, 102, 99, 101, -1, -5],
+        [1767484800, 100, 102, 99, 101, 1.5, 2.7],
+        [1767571200, 100, 102, 99, 101, 1000, 50]
+      ] })
+    });
+    const candles = (await adapter.fetchCandles(request())).candles;
+    expect(candles.length).toBe(5);
+    expect(candles[0]!.volume).toBeNull();
+    expect(candles[0]!.oi).toBeNull();
+    expect(candles[1]!.volume).toBeNull();
+    expect(candles[1]!.oi).toBeNull();
+    expect(candles[2]!.volume).toBeNull();
+    expect(candles[2]!.oi).toBeNull();
+    expect(candles[3]!.volume).toBeNull();
+    expect(candles[3]!.oi).toBeNull();
+    expect(candles[4]!.volume).toBe(1000);
+    expect(candles[4]!.oi).toBe(50);
+  });
+
+  test("P1-B: REST candles carry provider-rest provenance, not streaming feed", async () => {
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "ok", candles: [[1767225600, 100, 102, 99, 101, 1000, 50]] })
+    });
+    const candles = (await adapter.fetchCandles(request())).candles;
+    expect(candles[0]!.provenance.source).toBe("provider-rest");
+    expect(candles[0]!.provenance.provider).toBe("FYERS");
+    expect(candles[0]!.provenance.notes).toContain("REST retrieval");
+    expect(candles[0]!.provenance.notes).toContain("not a streaming observation");
+    expect(candles[0]!.provenance.source).not.toBe("provider-feed");
+  });
 });
