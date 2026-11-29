@@ -542,9 +542,32 @@ describe("G0 integration fixes (commit 2c22402)", () => {
         providers: [{ id: "UPSTOX", fetchCandles: async () => historicalGate.promise }]
       });
       const snapshotGate = deferred<import("../../packages/contracts/src/index").OptionChainSnapshotEnvelope>();
+      const snapshotCatalog = {
+        async getMapping(provider: string, nativeIdentifier: string) {
+          return provider === "UPSTOX" && nativeIdentifier === "NSE_EQ|TEST"
+            ? { provider: "UPSTOX", nativeIdentifier: "NSE_EQ|TEST", canonicalId: "NSE_EQ|TEST", status: "ACTIVE" }
+            : null;
+        },
+        async listMappingsByCanonicalId(canonicalId: string) {
+          return canonicalId === "NSE_EQ|TEST"
+            ? [{ provider: "UPSTOX", nativeIdentifier: "NSE_EQ|TEST", canonicalId: "NSE_EQ|TEST", status: "ACTIVE" }]
+            : [];
+        },
+        async getInstrumentByCanonicalId(canonicalId: string) {
+          return canonicalId === "NSE_EQ|TEST"
+            ? {
+                canonicalId: "NSE_EQ|TEST", identityKey: "NSE_EQ|TEST", identityVersion: 1,
+                exchange: "NSE", segment: "CASH", marketType: "CASH",
+                instrumentCategory: "EQUITY", canonicalSymbol: "TEST",
+                displayName: "TEST", tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE"
+              }
+            : null;
+        }
+      } as any;
       const snapshot = new OptionChainSnapshotService({
         snapshots, settings, writeGuard: coordinator,
-        providers: [{ id: "UPSTOX", fetchOptionChain: async () => snapshotGate.promise }]
+        providers: [{ id: "UPSTOX", fetchOptionChain: async () => snapshotGate.promise }],
+        catalog: snapshotCatalog
       });
 
       resetConfigCache();

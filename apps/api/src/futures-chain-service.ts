@@ -12,6 +12,7 @@ import {
 } from "@markethub/broker-fyers";
 import {
   fetchWithRetry,
+  hasMappingExchangeMismatch,
   sanitizeError,
   type CatalogRepository,
   type FetchLike,
@@ -367,6 +368,9 @@ export class FuturesChainService {
       if (!instrument) {
         throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: underlying instrument not found in catalogue");
       }
+      if (hasMappingExchangeMismatch(fyersMapping.exchange, instrument.exchange)) {
+        throw new Error("FUTURES_MAPPING_EXCHANGE_MISMATCH: mapping exchange does not match instrument exchange");
+      }
       validateEligibleUnderlying(instrument);
       // Resolved native symbol must still be an in-scope NSE/BSE underlying.
       if (!/^(NSE|BSE):.+$/.test(trimmed)) {
@@ -399,6 +403,9 @@ export class FuturesChainService {
       const instrument = await catalog.getInstrumentByCanonicalId(mapping.canonicalId);
       if (!instrument) {
         throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: underlying instrument not found in catalogue");
+      }
+      if (hasMappingExchangeMismatch(mapping.exchange, instrument.exchange)) {
+        throw new Error("FUTURES_MAPPING_EXCHANGE_MISMATCH: mapping exchange does not match instrument exchange");
       }
       validateEligibleUnderlying(instrument);
     }
@@ -550,6 +557,9 @@ export class FuturesChainService {
       const instrument = await catalog.getInstrumentByCanonicalId(underlyingCanonicalId);
       if (!instrument) {
         throw new Error("FUTURES_UNDERLYING_NOT_ELIGIBLE: underlying instrument not found in catalogue");
+      }
+      if (hasMappingExchangeMismatch(mapping.exchange, instrument.exchange)) {
+        throw new Error("FUTURES_MAPPING_EXCHANGE_MISMATCH: mapping exchange does not match instrument exchange");
       }
       validateEligibleUnderlying(instrument);
     }

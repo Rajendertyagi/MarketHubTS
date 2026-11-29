@@ -1200,4 +1200,60 @@ describe("WP5G futures-chain service", () => {
     expect(fetch.calls).toHaveLength(0);
     expect(credentials.reads).toHaveLength(0);
   });
+
+  test("FYERS native: mismatched mapping exchange fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const bseSensexCanon = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const nativeSymbol = "NSE:SENSEX-BAD";
+    const sensex: CanonicalInstrument = {
+      canonicalId: bseSensexCanon, identityKey: bseSensexCanon, identityVersion: 1,
+      exchange: "BSE", segment: "INDEX", marketType: "INDEX", instrumentCategory: "INDEX",
+      canonicalSymbol: "SENSEX", displayName: "S&P BSE SENSEX", stableIdentifier: nativeSymbol,
+      tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE"
+    };
+    const catalog = new FakeCatalog([sensex], [{ ...mapping("FYERS", nativeSymbol, bseSensexCanon), exchange: "NSE" }]);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+    await expect(service.read(fyersRequest({ underlying: nativeSymbol }))).rejects.toThrow(/FUTURES_MAPPING_EXCHANGE_MISMATCH/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("FYERS canonical-id: mismatched mapping exchange fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const bseSensexCanon = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const nativeSymbol = "BSE:SENSEX-INDEX";
+    const sensex: CanonicalInstrument = {
+      canonicalId: bseSensexCanon, identityKey: bseSensexCanon, identityVersion: 1,
+      exchange: "BSE", segment: "INDEX", marketType: "INDEX", instrumentCategory: "INDEX",
+      canonicalSymbol: "SENSEX", displayName: "S&P BSE SENSEX", stableIdentifier: nativeSymbol,
+      tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE"
+    };
+    const catalog = new FakeCatalog([sensex], [{ ...mapping("FYERS", nativeSymbol, bseSensexCanon), exchange: "NSE" }]);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+    await expect(
+      service.read({ provider: "FYERS", underlying: bseSensexCanon, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FUTURES_MAPPING_EXCHANGE_MISMATCH/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("Upstox native: mismatched mapping exchange fails closed with zero provider calls and zero credential reads", async () => {
+    const fetch = new FakeFetch((call) => json(upstoxQuotesResponse(call.url)));
+    const credentials = new FakeCredentials(UP_TOKEN_A);
+    const bseSensexCanon = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const nativeSymbol = "NSE_INDEX|SENSEX-BAD";
+    const sensex: CanonicalInstrument = {
+      canonicalId: bseSensexCanon, identityKey: bseSensexCanon, identityVersion: 1,
+      exchange: "BSE", segment: "INDEX", marketType: "INDEX", instrumentCategory: "INDEX",
+      canonicalSymbol: "SENSEX", displayName: "S&P BSE SENSEX", stableIdentifier: nativeSymbol,
+      tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE"
+    };
+    const catalog = new FakeCatalog([sensex], [{ ...mapping("UPSTOX", nativeSymbol, bseSensexCanon), exchange: "NSE" }]);
+    const service = upstoxService(fetch.handler, credentials, catalog);
+    await expect(service.read(upstoxRequest({ underlying: nativeSymbol }))).rejects.toThrow(/FUTURES_MAPPING_EXCHANGE_MISMATCH/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
 });

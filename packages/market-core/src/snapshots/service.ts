@@ -10,6 +10,19 @@ import {
   type SnapshotPageResult, type SnapshotPageSelector
 } from "./page";
 
+/**
+ * True when a mapping declares an exchange that disagrees with the resolved
+ * canonical instrument's exchange. A present-but-mismatched exchange is a
+ * fail-closed validation error (wrong-instrument attribution risk). An absent
+ * mapping.exchange is tolerated for legacy mappings.
+ */
+export function hasMappingExchangeMismatch(
+  mappingExchange: string | undefined,
+  instrumentExchange: string
+): boolean {
+  return mappingExchange !== undefined && mappingExchange !== instrumentExchange;
+}
+
 /** Structural seam — market-core never imports the database package. */
 export interface SnapshotStore {
   putCaptureConfig(config: OptionChainCaptureConfig): void;
@@ -51,12 +64,13 @@ export interface SnapshotServiceOptions {
   /** G0-C: optional injected write guard for background skip/retry (§7 #26). */
   writeGuard?: CatalogWriteGuard;
   /**
-   * Optional catalog seam for resolving/validating provider-native identifiers.
+   * Catalog seam for resolving/validating provider-native identifiers.
    * When present, capture() resolves a missing nativeIdentifier from ACTIVE
    * mappings for the underlying canonical ID + provider, and validates an
-   * explicitly supplied nativeIdentifier against the same catalog. When absent
-   * (legacy/test construction), resolution/validation is skipped and the request
-   * is passed through as-is; production composition must always pass a catalog.
+   * explicitly supplied nativeIdentifier against the same catalog. Required
+   * when providers are configured; absent is only allowed for no-provider
+   * constructions (locked/empty composition). Production composition must
+   * always pass a catalog.
    */
   catalog?: CatalogRepository;
 }
@@ -74,6 +88,11 @@ export interface CaptureResult {
 export class OptionChainSnapshotService {
   private readonly now: () => number;
   constructor(private readonly options: SnapshotServiceOptions) {
+    if (options.providers.length > 0 && !options.catalog) {
+      throw new Error(
+        "OPTION_CHAIN_CATALOG_REQUIRED: catalog is required when option-chain providers are configured"
+      );
+    }
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -164,8 +183,9 @@ export class OptionChainSnapshotService {
 
   /**
    * Resolve and/or validate the provider-native identifier for a capture request.
-   * When no catalog is configured, the request is passed through unchanged
-   * (legacy/test construction); production composition always supplies a catalog.
+   * When no catalog is configured, the request is passed through unchanged; the
+   * constructor only allows this for no-provider constructions. Production
+   * composition always supplies a catalog.
    *
    * Returns the request to send to the adapter, or an error string that must be
    * surfaced without calling any adapter.
@@ -188,7 +208,10 @@ export class OptionChainSnapshotService {
       if (mapping.status !== "ACTIVE") {
         return { error: "OPTION_CHAIN_MAPPING_INACTIVE" };
       }
-      const eligibilityError = await this.validateOptionChainUnderlying(request.underlyingCanonicalId);
+      const eligibilityError = await this.validateOptionChainUnderlying(
+        request.underlyingCanonicalId,
+        mapping.exchange
+      );
       if (eligibilityError) return { error: eligibilityError };
       return { request };
     }
@@ -196,7 +219,10 @@ export class OptionChainSnapshotService {
     const mappings = await catalog.listMappingsByCanonicalId(request.underlyingCanonicalId);
     const active = mappings.filter((m) => m.provider === providerId && m.status === "ACTIVE");
     if (active.length === 1) {
-      const eligibilityError = await this.validateOptionChainUnderlying(request.underlyingCanonicalId);
+      const eligibilityError = await this.validateOptionChainUnderlying(
+        request.underlyingCanonicalId,
+        active[0]!.exchange
+      );
       if (eligibilityError) return { error: eligibilityError };
       return { request: { ...request, nativeIdentifier: active[0]!.nativeIdentifier } };
     }
@@ -213,10 +239,15 @@ export class OptionChainSnapshotService {
   /**
    * Validate that the canonical instrument is an eligible option-chain underlying.
    * Only active NSE equities, approved NSE indices, and BSE SENSEX are allowed.
+   * When a mapping exchange is present, it must match the canonical instrument's
+   * exchange; an absent mapping exchange is tolerated for legacy mappings.
    * Returns a value-free error code, or null when eligible. Must be called before
    * any adapter/network/credential work.
    */
-  private async validateOptionChainUnderlying(underlyingCanonicalId: string): Promise<string | null> {
+  private async validateOptionChainUnderlying(
+    underlyingCanonicalId: string,
+    mappingExchange?: string
+  ): Promise<string | null> {
     const catalog = this.options.catalog;
     if (!catalog) return null;
     if (typeof catalog.getInstrumentByCanonicalId !== "function") {
@@ -224,6 +255,9 @@ export class OptionChainSnapshotService {
     }
     const instrument = await catalog.getInstrumentByCanonicalId(underlyingCanonicalId);
     if (!instrument) return "OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE";
+    if (hasMappingExchangeMismatch(mappingExchange, instrument.exchange)) {
+      return "OPTION_CHAIN_MAPPING_EXCHANGE_MISMATCH";
+    }
     if (instrument.instrumentCategory !== "INDEX" && instrument.instrumentCategory !== "EQUITY") {
       return "OPTION_CHAIN_UNDERLYING_NOT_ELIGIBLE";
     }

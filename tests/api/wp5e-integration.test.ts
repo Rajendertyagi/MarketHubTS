@@ -370,6 +370,7 @@ describe("WP5E — API / MCP / WebUI parity and providerExtensions persistence",
         candles: h.candles, snapshots: h.snapshots, settings: h.appSettings,
         historicalProviders: [fakeHistoricalProvider("UPSTOX", historyCalls)],
         optionChainProviders: [fakeOptionChainProvider("UPSTOX", chainCalls)],
+        catalog: fakeCatalog([{ provider: "UPSTOX", nativeIdentifier: NATIVE, canonicalId: CANON, status: "ACTIVE" }]),
         now: () => NOW
       });
       const app = createApp({
@@ -433,7 +434,8 @@ describe("WP5E — API / MCP / WebUI parity and providerExtensions persistence",
       const calls: string[] = [];
       const { snapshotService } = createM5Services({
         candles: h.candles, snapshots: h.snapshots, settings: h.appSettings,
-        historicalProviders: [], optionChainProviders: [fakeOptionChainProvider("FYERS", calls)]
+        historicalProviders: [], optionChainProviders: [fakeOptionChainProvider("FYERS", calls)],
+        catalog: fakeCatalog([{ provider: "FYERS", nativeIdentifier: NATIVE, canonicalId: CANON, status: "ACTIVE" }])
       });
       const result = await snapshotService.captureOnDemand({
         underlyingCanonicalId: CANON, expiryDate: "2026-06-25", provider: "FYERS"

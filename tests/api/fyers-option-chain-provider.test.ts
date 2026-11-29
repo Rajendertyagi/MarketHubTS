@@ -134,6 +134,31 @@ function request(overrides: Partial<OptionChainRequest> = {}): OptionChainReques
   };
 }
 
+function fakeCatalog() {
+  return {
+    async getMapping(provider: string, nativeIdentifier: string) {
+      return provider === "FYERS" && nativeIdentifier === NATIVE
+        ? { provider: "FYERS", nativeIdentifier: NATIVE, canonicalId: CANON, status: "ACTIVE" }
+        : null;
+    },
+    async listMappingsByCanonicalId(canonicalId: string) {
+      return canonicalId === CANON
+        ? [{ provider: "FYERS", nativeIdentifier: NATIVE, canonicalId: CANON, status: "ACTIVE" }]
+        : [];
+    },
+    async getInstrumentByCanonicalId(canonicalId: string) {
+      return canonicalId === CANON
+        ? {
+            canonicalId: CANON, identityKey: CANON, identityVersion: 1,
+            exchange: "NSE", segment: "INDEX", marketType: "INDEX",
+            instrumentCategory: "INDEX", canonicalSymbol: "NIFTY50",
+            displayName: "NIFTY 50", tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE"
+          }
+        : null;
+    }
+  } as any;
+}
+
 function paramsOf(url: string): URLSearchParams {
   return new URL(url).searchParams;
 }
@@ -588,7 +613,7 @@ describe("FyersOptionChainProvider (WP5D request-time credential + field preserv
         fetchImpl: fetch.handler, now: () => NOW
       });
       const service = new OptionChainSnapshotService({
-        snapshots, settings, providers: [provider], now: () => NOW
+        snapshots, settings, providers: [provider], catalog: fakeCatalog(), now: () => NOW
       });
 
       const result = await service.captureOnDemand(request());
@@ -640,7 +665,7 @@ describe("FyersOptionChainProvider (WP5D request-time credential + field preserv
         fetchImpl: fetch.handler, now: () => NOW
       });
       const service = new OptionChainSnapshotService({
-        snapshots, settings, providers: [provider], now: () => NOW
+        snapshots, settings, providers: [provider], catalog: fakeCatalog(), now: () => NOW
       });
       const result = await service.captureOnDemand(request());
       expect(result.snapshot).toBeNull();

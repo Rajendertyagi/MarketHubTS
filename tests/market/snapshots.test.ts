@@ -90,10 +90,18 @@ function harness(providers: OptionChainProvider[], catalog?: any) {
   const handle = openDatabase({ dbPath: join(dir, "s.sqlite"), migrate: true });
   const snapshots = new SnapshotRepository(handle.db, handle.sqlite);
   const settings = new AppSettings(handle.db);
+  const effectiveCatalog = catalog ?? (providers.length > 0
+    ? fakeCatalog(providers.map((p) => ({
+        provider: p.id,
+        nativeIdentifier: `NATIVE-${p.id}`,
+        canonicalId: UNDERLYING,
+        status: "ACTIVE"
+      })))
+    : undefined);
   const service = new OptionChainSnapshotService({
     snapshots, settings, providers,
     now: () => Date.parse("2026-01-01T00:00:00.000Z"),
-    ...(catalog ? { catalog } : {})
+    ...(effectiveCatalog ? { catalog: effectiveCatalog } : {})
   });
   return { dir, handle, snapshots, settings, service };
 }
@@ -428,16 +436,26 @@ describe("OptionChainSnapshotService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
-  test("without catalog, capture passes request through unchanged (legacy behavior)", async () => {
-    const fyers = new FakeOptionProvider("FYERS");
-    const h = harness([fyers]); // no catalog
+  test("constructor fails closed when providers are configured without a catalog", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-snapshots-"));
+    const handle = openDatabase({ dbPath: join(dir, "s.sqlite"), migrate: true });
+    try {
+      const snapshots = new SnapshotRepository(handle.db, handle.sqlite);
+      const settings = new AppSettings(handle.db);
+      expect(() => new OptionChainSnapshotService({
+        snapshots, settings, providers: [new FakeOptionProvider("FYERS")]
+      })).toThrow("OPTION_CHAIN_CATALOG_REQUIRED");
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("no-provider construction works without a catalog (locked/empty composition)", async () => {
+    const h = harness([]); // no providers, no catalog
     try {
       const result = await h.service.captureOnDemand({
         underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", provider: "FYERS"
       });
-      expect(result.error).toBeNull();
-      expect(fyers.calls.length).toBe(1);
-      expect(fyers.calls[0]!.nativeIdentifier).toBeUndefined();
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("no provider available");
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
@@ -599,6 +617,43 @@ describe("OptionChainSnapshotService", () => {
       });
       expect(result.snapshot).toBeNull();
       expect(result.error).toBe("OPTION_CHAIN_MAPPING_NOT_FOUND");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("mismatched mapping exchange fails closed with zero provider calls (explicit nativeIdentifier path)", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const bseSensexId = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const catalog = fakeCatalog(
+      [{ provider: "FYERS", nativeIdentifier: "NSE:SENSEX-BAD", canonicalId: bseSensexId, status: "ACTIVE", exchange: "NSE" }],
+      [eligibleIndexInstrument({ canonicalId: bseSensexId, identityKey: bseSensexId, exchange: "BSE", segment: "INDEX", marketType: "INDEX", instrumentCategory: "INDEX", canonicalSymbol: "SENSEX", displayName: "SENSEX" })]
+    );
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: bseSensexId, expiryDate: "2026-01-29", provider: "FYERS",
+        nativeIdentifier: "NSE:SENSEX-BAD"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_MAPPING_EXCHANGE_MISMATCH");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("mismatched mapping exchange fails closed with zero provider calls (canonical resolution path)", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const bseSensexId = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const catalog = fakeCatalog(
+      [{ provider: "FYERS", nativeIdentifier: "NSE:SENSEX-BAD", canonicalId: bseSensexId, status: "ACTIVE", exchange: "NSE" }],
+      [eligibleIndexInstrument({ canonicalId: bseSensexId, identityKey: bseSensexId, exchange: "BSE", segment: "INDEX", marketType: "INDEX", instrumentCategory: "INDEX", canonicalSymbol: "SENSEX", displayName: "SENSEX" })]
+    );
+    const h = harness([fyers], catalog);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: bseSensexId, expiryDate: "2026-01-29", provider: "FYERS"
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_MAPPING_EXCHANGE_MISMATCH");
       expect(fyers.calls.length).toBe(0);
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
