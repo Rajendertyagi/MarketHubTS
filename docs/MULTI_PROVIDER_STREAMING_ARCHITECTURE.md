@@ -46,7 +46,7 @@ This section reflects the actual `develop` source (unchanged since `2e2384b`), n
 | FYERS | `packages/broker-fyers/src/index.ts` — V3 non-trading-app OAuth adapter; `packages/broker-fyers/src/stream.ts` — Data Socket streaming adapter (M4 Stage C, official `fyers-api-v3@2.4.1`, adapter-only, structurally compatible driver interfaces, no `apps/api` imports). Production wiring remains locked. |
 | REST/SSE | `apps/api/src/market-routes.ts` — `GET /api/market/snapshot`, `GET /api/market/stream` (SSE), `GET/PUT /api/market/subscriptions` (PUT local-owner-only). `packages/realtime/src/hub.ts` — bounded replay/per-client queues, drop counters, coalesced `snapshot-required`, periodic `refresh`, cursor precedence. |
 | WebUI | `apps/web/src/lib/live.ts` — pure reducer + canonical-field-only display projection; `value.native` and provider-native fields are never displayed. Stage E live-data tab exists. |
-| MCP | `apps/mcp-server/src/index.ts` — STDIO `markethub_health` only; no market tools. |
+| MCP | `apps/api` HTTP `/mcp` + `apps/mcp-server` STDIO share `@markethub/mcp-core`; 10 tools, 20 descriptors, STDIO/HTTP parity (M6-A/B1/B2/B3/C + data-completion). |
 
 ### 3.2 Key issues discovered in existing code
 

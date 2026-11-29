@@ -1,7 +1,7 @@
 # Architecture
 
 > **Status:** Target architecture and current implementation mapping (authoritative design baseline). Items marked **(planned)** or **(verify)** are not implemented/confirmed.
-> **Last updated:** 2026-11-17
+> **Last updated:** 2026-11-29
 > **Related:** [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md) (canonical), [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md), [MULTI_PROVIDER_STREAMING_ARCHITECTURE.md](MULTI_PROVIDER_STREAMING_ARCHITECTURE.md) (proposed target design), [MARKET_DATA_AND_CATALOG.md](MARKET_DATA_AND_CATALOG.md), [PROVIDER_INTEGRATION.md](PROVIDER_INTEGRATION.md), [MCP_INTERFACE.md](MCP_INTERFACE.md), [WEBUI_AND_CONFIGURATION.md](WEBUI_AND_CONFIGURATION.md), [DATA_LIFECYCLE_AND_STORAGE.md](DATA_LIFECYCLE_AND_STORAGE.md), [PROJECT_STATUS.md](PROJECT_STATUS.md)
 
 ## 1. System overview
@@ -10,7 +10,7 @@ MarketHubTS is the **only intended future MarketHub application** (clean, indepe
 
 It collects, normalizes, organizes, maintains, and exposes market data through a **single canonical data and application-services foundation** consumed by **MCP** (AI agents/applications) and **REST/SSE + WebUI** (humans, devices, and LAN clients). **LAN access is required** so other applications, devices, and multiple MCP clients can connect to the same running application. Local browser-based WebUI is acceptable; a native desktop wrapper is optional (do not prematurely force either). No cloud hosting, no public internet exposure, no application-level login/authentication. LAN reachability and the single-owner model do not by themselves establish that every LAN client is trusted or authorized for every operation; safe exposure boundaries for sensitive data and operations must be defined and reviewed (without introducing an application-level login system or changing confirmed product scope).
 
-**Current state:** M1 runtime foundation, M2 canonical catalog/persistence/sync, M3 provider adapter framework, M4 Stages A/B/C/D/E/F and the M5 offline implementation (Phases 1–4A) are published on `develop`; M6-A, M6-B1, M6-B2 and M6-B3 are implemented and published, and M6-C is accepted and closed at `32b034a`. M6-D/E source and tests are present but neither phase is accepted; M6-B4 remains separately owned. Stage D delivers the provider-ready live-data backend: canonical live service notifications, bounded realtime hub, subscription persistence with durable generation, supervisor, REST/SSE market endpoints, and a locked production driver boundary. Stage E delivers the WebUI live-data experience: streaming selections, canonical-field-only live views, and a deterministic named-event SSE client with recovery and refresh. M5 adds offline historical candle and option-chain snapshot persistence with local API/WebUI panels. No live provider connection is attempted and no real feed has been tested; watchlists/alerts/scanners, charts, backup/restore and News/X/Twitter remain unimplemented. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the verified state.
+**Current state:** M1 runtime foundation, M2 canonical catalog/persistence/sync, M3 provider adapter framework, M4 Stages A/B/C/D/E/F and the M5 offline implementation (Phases 1–4A) are published on `develop`; M6-A, M6-B1, M6-B2 and M6-B3 are implemented and published, and M6-C is accepted and closed at `32b034a`. M6-D/E source and tests are present but neither phase is accepted; M6-B4 remains separately owned. Stage D delivers the provider-ready live-data backend: canonical live service notifications, bounded realtime hub, subscription persistence with durable generation, supervisor, REST/SSE market endpoints, and a locked production driver boundary. Stage E delivers the WebUI live-data experience: streaming selections, canonical-field-only live views, and a deterministic named-event SSE client with recovery and refresh. M5 adds offline historical candle and option-chain snapshot persistence with local API/WebUI panels. The M4 Stage G + M5 Phase 4B data-completion plan's 12 work packages are implemented **offline** (G1/G2/G3 driver bridges + locked factory; WP5A–D historical/option-chain providers; WP5F on-demand quote/depth; WP5I futures import; WP5G futures chain; WP5H SENSEX coverage; WP5E integration), with three lead audit rounds, a pre-G4 repair batch and final hardening closed; the full local suite is **1578 pass / 0 fail** (not CI). MCP now exposes **10 tools** (including `on_demand_quote_depth` and real `futures_chain`) with 20 descriptors and STDIO/HTTP parity. Dev and production use a **single-port 7070** topology: `bun run dev` builds the WebUI then runs only the Bun/Hono API in watch mode (no Vite dev server/proxy/second port), and the API serves WebUI + REST/SSE + MCP on one listener; API and MCP STDIO share `loadConfig()` from `@markethub/config`. **No live provider connection is attempted, no real feed has been tested, no credentials are present, and no G4 activation or live REST verification has been performed; the production boundary remains locked.** Stage G, M5 Phase 4B, M7 and Phase 3 remain locked. Watchlists/alerts/scanners, charts, backup/restore and News/X/Twitter remain unimplemented. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the verified state.
 
 **Engineering approach:** modular monolith with clear module boundaries, defined interfaces/contracts, fault containment, and bounded resources per [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md) (not microservices; no claim of absolute isolation in a shared process).
 
@@ -32,11 +32,12 @@ flowchart TB
   end
 
   subgraph Core[Canonical Foundation - single source of truth]
-    CAT[Common Instrument Catalog]
+    CAT[Common Instrument Catalog\n+ futures import]
     NORM[Normalization & Provenance]
     LIVE[In-memory Live State\nquotes/depth/ticks]
-    HIST[Historical Cache & Retrieval]
-    SNAP[Option-chain Snapshot Store]
+    HIST[Historical Cache & Retrieval\nprovider-backed offline adapters]
+    SNAP[Option-chain Snapshot Store\nfield preservation]
+    FUT[Futures / On-demand\nquote-depth paths]
     SEL[Source Selection\ncapability/freshness/reliability/limits]
   end
 
@@ -49,37 +50,59 @@ flowchart TB
     DIAG[Diagnostics/Health]
   end
 
-  subgraph Interfaces[Consumer Interfaces]
-    MCP[MCP Server\nStreamable HTTP + SSE events (mandatory M6 deliverable)\nSTDIO (retained for compatibility)]
+  subgraph Boundary[Locked Production Boundary]
+    LOCK[No credentials / no live provider calls\nNo G4 activation / no live REST verification]
+  end
+
+  subgraph Runtime[Single local listener :7070 - Bun/Hono]
     API[REST + SSE]
-    UI[WebUI]
+    MCPH[MCP Streamable HTTP /mcp]
+    UI[Built WebUI static assets]
+  end
+
+  subgraph Compat[Compatibility process]
+    MCPSTDIO[MCP STDIO]
+  end
+
+  subgraph SharedCfg[Shared config]
+    CFGPKG["@markethub/config\nloadConfig()"]
   end
 
   subgraph Clients[Clients]
-    AI[AI Agents]
+    AI[AI Agents / MCP clients]
     HUM[Humans / LAN devices]
   end
 
-  U --> UA --> NORM
-  F --> FA --> NORM
+  U -. locked .-> LOCK
+  F -. locked .-> LOCK
+  LOCK -. gates .-> UA
+  LOCK -. gates .-> FA
+  UA --> NORM
+  FA --> NORM
   N --> MKT
   NORM --> CAT
   NORM --> LIVE
   NORM --> HIST
   NORM --> SNAP
+  NORM --> FUT
   SEL --> MKT
   CAT --> MKT
   LIVE --> MKT
   HIST --> MKT
   SNAP --> MKT
+  FUT --> MKT
   MKT --> WL
   MKT --> ALT
   MKT --> SCN
   CFG --> Services
-  Services --> MCP
   Services --> API
+  Services --> MCPH
+  Services --> MCPSTDIO
   API --> UI
-  MCP --> AI
+  CFGPKG --> Runtime
+  CFGPKG --> MCPSTDIO
+  MCPH --> AI
+  MCPSTDIO --> AI
   UI --> HUM
   API --> HUM
 ```
@@ -88,19 +111,27 @@ flowchart TB
 
 | Subsystem | Responsibility (planned unless noted) | Current state |
 |---|---|---|
-| Provider adapters (`packages/broker-upstox`, `broker-fyers`) | Auth/token lifecycle, REST/WS connections, subscriptions, reconnect, rate/subscription limits, health/error reporting, normalization input | **Implemented (M3 auth; M4-B Upstox stream):** Upstox Analytics Token REST validation and V3 SDK streaming adapter; FYERS V3 non-trading OAuth with loopback callback. Stage D production uses a locked driver; no real socket is opened. |
-| Canonical catalog & identity (`packages/market-core`, `packages/contracts`) | Canonical instrument/contract identity, mappings, aliases, lifecycle, transactional sync, validation | **Implemented (M2):** contracts, normalized identity keys, sync service, repository ports; not yet fed by real providers |
-| Normalization/provenance | Stable canonical fields + preserved provider-specific fields, attribution, timestamps, freshness/availability | **Implemented (M4-A/B):** canonical observation normalization, provenance, session-aware freshness; Upstox feed translation in adapter |
+| Provider adapters (`packages/broker-upstox`, `broker-fyers`) | Auth/token lifecycle, REST/WS connections, subscriptions, reconnect, rate/subscription limits, health/error reporting, normalization input | **Implemented (M3 auth; M4-B Upstox stream; M4-C FYERS stream adapter; M5 offline REST adapters):** Upstox Analytics Token REST validation and V3 SDK streaming adapter; FYERS V3 non-trading OAuth with loopback callback and Data Socket adapter. Offline historical/option-chain/on-demand quote-depth/futures adapters exist with mocked-fetch coverage; production composition keeps provider collections empty and drivers locked — no real socket, no live REST call, no G4 activation. |
+| Canonical catalog & identity (`packages/market-core`, `packages/contracts`) | Canonical instrument/contract identity, mappings, aliases, lifecycle, transactional sync, validation | **Implemented (M2 + M5 data-completion):** contracts, normalized identity keys, sync service, repository ports; futures import and canonical mapping resolution for option-chain/futures/historical paths; product scope enforced at import (six NSE index underlyings + SENSEX; BSE stock derivatives excluded). Not fed by live providers. |
+| Normalization/provenance | Stable canonical fields + preserved provider-specific fields, attribution, timestamps, freshness/availability | **Implemented (M4-A/B + M5):** canonical observation normalization, provenance, session-aware freshness; Upstox feed translation in adapter; REST provenance `provider-rest`; strict numeric parsing and exchange-consistency checks in offline data paths. |
 | Source selection | Automatic choice by capability/availability/freshness/reliability/limits; optional manual preferences (WebUI) | **Implemented (M4-A):** deterministic selection over per-provider observations and connection state |
 | Live state | In-memory ticks/quotes/depth for display/consumption; repopulated from streams on restart | **Implemented (M4-A/D):** bounded `LiveStateStore` with monotonic revision, consistent snapshots, synchronous change notifications |
-| Historical service | On-demand retrieval, user-configured sync, local candle cache, gap fill from suitable provider, clear unavailability | **Implemented (M5 offline, Phases 1–4A):** five-table persistence, derived coverage, first-write-wins conflicts, fail-closed retention, local API/WebUI; provider-backed activation remains Stage-G gated |
-| Option-chain snapshots | Persistent snapshots per WebUI capture config (underlying/expiry/strikes/capture/streaming independent) | **Implemented (M5 offline, Phases 1–4A):** canonical envelope, WebUI-owned capture config, on-demand immutability, deletion safety; provider-backed capture remains Stage-G gated |
-| Shared services | Market data, watchlists, alerts, scanners, config, diagnostics — single implementation for all consumers | **Market data + health/status foundation**; watchlists/alerts/scanners pending |
-| MCP (`apps/api` HTTP `/mcp`, `apps/mcp-server` STDIO, `packages/mcp-core` shared registration) | AI-facing tools/resources/events over shared services; no separate market logic | **Implemented (M6-A/B1/B2):** Streamable HTTP at `/mcp` + retained STDIO, one shared factory, nine tools, catalog-search and event-feed read seams with runtime-scoped cursors; resources/prompts and snapshot pagination (B3) implemented and published on `develop` at `0d58bbb`; activity history (M6-C) accepted and closed at `32b034a`; M6-D/E source and tests present, formal acceptance pending |
-| REST/SSE (`apps/api`) | Human/UI and programmatic access over shared services; SSE for realtime/events | **Implemented (M4-D):** `/api/market/snapshot`, `/api/market/stream` (SSE), `/api/market/subscriptions` (GET/PUT, local-owner-only), plus health/status foundation |
-| WebUI (`apps/web`) | Human interface and operational control centre | System-status shell (real backend/runtime status) plus Stage E live-data tab: streaming selections and canonical-field-only live views with explicit locked/unavailable/stale/error states |
+| Historical service | On-demand retrieval, user-configured sync, local candle cache, gap fill from suitable provider, clear unavailability | **Implemented (M5 offline, Phases 1–4A + data-completion WP5A–D):** five-table persistence, derived coverage, first-write-wins conflicts, fail-closed retention, local API/WebUI; provider-backed offline adapters with chunking and canonical mapping resolution. Provider-backed activation remains Stage-G gated; no live REST verification. |
+| Option-chain snapshots | Persistent snapshots per WebUI capture config (underlying/expiry/strikes/capture/streaming independent) | **Implemented (M5 offline, Phases 1–4A + WP5A–D/H):** canonical envelope, WebUI-owned capture config, on-demand immutability, deletion safety, field preservation, SENSEX coverage in offline scope. Provider-backed capture remains Stage-G gated. |
+| Shared services | Market data, watchlists, alerts, scanners, config, diagnostics — single implementation for all consumers | **Market data + health/status foundation**; historical/snapshot/futures/on-demand quote-depth paths implemented offline behind canonical services; watchlists/alerts/scanners pending |
+| MCP (`apps/api` HTTP `/mcp`, `apps/mcp-server` STDIO, `packages/mcp-core` shared registration) | AI-facing tools/resources/events over shared services; no separate market logic | **Implemented (M6-A/B1/B2/B3/C + data-completion):** Streamable HTTP at `/mcp` + retained STDIO, one shared factory, **10 tools** (`markethub_health`, `catalog_search`, `provider_status`, `market_snapshot`, `historical_candles`, `option_chain_snapshot`, `on_demand_retrieval`, `on_demand_quote_depth`, `futures_chain`, `market_information`), 20 descriptors, STDIO/HTTP parity; catalog-search and event-feed read seams with runtime-scoped cursors; resources/prompts and snapshot pagination (B3) published; activity history (M6-C) accepted and closed at `32b034a`; M6-D/E source and tests present, formal acceptance pending |
+| REST/SSE (`apps/api`) | Human/UI and programmatic access over shared services; SSE for realtime/events | **Implemented (M4-D + M5 + M6):** `/api/market/snapshot`, `/api/market/stream` (SSE), `/api/market/subscriptions` (GET/PUT, local-owner-only), historical/snapshot/retention endpoints, MCP HTTP `/mcp`, catalog search/events, plus health/status foundation. Serves built WebUI on the same single listener in dev/prod. |
+| WebUI (`apps/web`) | Human interface and operational control centre | System-status shell (real backend/runtime status) plus live-data, streaming selections, historical/snapshot panels, MCP/Activity inspection, and metadata-discovery increments (Phases 1–5 complete, Phase 4/6 complete per plan records). Served from the same single port as API in normal dev/prod workflow. |
+| Config/runtime (`packages/config`, `apps/api`, `apps/mcp-server`) | Centralized validated runtime config and process composition | **Implemented (M1 + single-port/shared-config):** `@markethub/config` is the shared source of truth; API and MCP STDIO both load config through `loadConfig()`. Default port 7070 (`MARKETHUB_PORT`, `PORT` alias); `MARKETHUB_WEB_PORT`/`MARKETHUB_WEB_HOST` removed; `MARKETHUB_API_URL` explicit override retained for MCP STDIO. |
 | Database (`packages/database`) | SQLite persistence, migrations, WAL, controlled writes, backup/restore support | **Implemented foundation + M2 catalog + M4-D subscriptions + M5 historical/snapshot + M6-C activity:** `app_meta`, catalog tables, `streaming_subscriptions` with durable generation, five M5 tables, `mcp_activity`; migrations `0000`–`0006` |
 | Realtime/analytics (`packages/realtime`, `analytics`) | Bounded event delivery, derived indicators/analytics (separately labelled) | **Realtime hub implemented (M4-D):** bounded replay/per-client queues, drop counters, coalesced `snapshot-required`, `refresh`; analytics placeholder |
+## 3.1 Single-port topology and shared config
+
+- **One listener (default 7070):** in normal dev and production, the Bun/Hono API serves the built WebUI, REST/SSE, and MCP Streamable HTTP (`/mcp`) on one port. `MARKETHUB_PORT` is canonical; `PORT` is an alias. `MARKETHUB_WEB_PORT` and `MARKETHUB_WEB_HOST` are removed.
+- **Dev workflow:** `bun run dev` builds the WebUI, then runs only the Bun/Hono API in watch mode. There is no Vite dev server, no proxy, and no second port in the normal workflow; frontend edits require `bun run build:web` or restarting `bun run dev`. `bun run dev:web` remains a troubleshooting escape hatch, not the normal workflow.
+- **Static serving:** production serves built WebUI assets; dev serves built assets only when `index.html` exists (`existsSync` gate) and does not pretend to be production.
+- **Shared config source of truth:** `@markethub/config` owns validated runtime config. The API and MCP STDIO both load config through `loadConfig()`; `MARKETHUB_API_URL` remains an explicit override for MCP STDIO. No process should invent a second config source for the same runtime values.
+
 ## 4. Provider-adapter boundary
 
 - All provider-specific protocols, auth, identifiers, field names, limits, and quirks remain inside adapters.
@@ -360,3 +391,4 @@ flowchart TB
 11. App must start/operate with locally available and non-broker data when providers are disconnected.
 12. Credentials/sensitive tokens never logged or exposed via ordinary data APIs; full restore accounts for required key material/state.
 13. Backend and shared contracts own WebUI selectable options, capabilities and domain entities; the WebUI discovers them from the owning source and never maintains a duplicate backend-owned list ([METADATA_AND_CAPABILITY_DISCOVERY.md](METADATA_AND_CAPABILITY_DISCOVERY.md), AD-025). This architecture requirement is now implemented for the delivered increments: shared-contract enum options (interval, transport, status, operation type), registration-derived MCP operation descriptors, catalog instrument search, and provider status/capability rendering (Phases 1–3 and 5). Derivative expiry discovery is now implemented for the delivered increment (Phase 4, complete: a local catalogue from public Upstox BOD + FYERS Symbol Master files, a bounded `GET /api/catalog/derivative-expiries` with honest FRESH/STALE/UNKNOWN freshness, and a Snapshot Panel expiry selector with manual fallback marked unverified; no live provider connection or full exchange catalogue claim). Provider extensibility remains gated on its own prerequisites.
+14. Runtime configuration has one validated source of truth: `@markethub/config` `loadConfig()` is shared by the API and MCP STDIO; normal dev/prod serve WebUI + REST/SSE + MCP on one local listener (default 7070), with no second-port Vite dev server in the normal workflow.

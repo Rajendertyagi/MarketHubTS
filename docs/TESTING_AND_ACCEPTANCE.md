@@ -1,7 +1,7 @@
 # Testing and Acceptance
 
 > **Status:** Validation strategy and acceptance criteria; automated coverage spans foundation, catalog, provider auth, live contracts, Upstox stream, the M4 Stage D backend vertical slice, and the Stage E WebUI live-data experience.
-> **Last updated:** 2026-11-22 (metadata acceptance expanded to project-wide centralization assertions mapped to roadmap phases)
+> **Last updated:** 2026-11-29 (offline verification baseline 1578/0 local, not CI; single-port 7070 runtime check note; MCP 10 tools)
 > **Related:** [IMPLEMENTATION_ROADMAP.md](IMPLEMENTATION_ROADMAP.md), [ARCHITECTURE.md](ARCHITECTURE.md), [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md), [PROVIDER_INTEGRATION.md](PROVIDER_INTEGRATION.md), [MCP_INTERFACE.md](MCP_INTERFACE.md), [PROJECT_STATUS.md](PROJECT_STATUS.md)
 
 ## 1. Validation strategy
@@ -46,6 +46,14 @@
 - **Display:** canonical-field-only projection excludes `native`/depth; `item-removed` removes items; `streamStatus = live` is not presented as a streaming provider feed; StrictMode remount resumes with `?since=` from the stored snapshot.
 
 No real network call occurs in any Stage D or Stage E test; all SSE/fetch behavior uses deterministic fakes.
+
+### 2.3 Current offline verification baseline (2026-11-29, local — not CI)
+
+- `bun test`: **PASS** — **1578 pass, 0 fail** (local verification; not GitHub CI evidence).
+- `bun run typecheck`: **PASS** — all 12 workspace packages/apps.
+- `bun run build`: **PASS** — package/app checks and web Vite production build.
+- `git diff --check`: **PASS** (exit 0).
+- Single-port runtime check (local): `bun run dev` builds the WebUI then serves API + built WebUI + MCP on one listener (default 7070, `MARKETHUB_PORT` override); no Vite dev server/proxy in the normal workflow. This is a runtime smoke check, not a substitute for the acceptance criteria in this document.
 
 ## 3. Provider-state matrix (required)
 
@@ -137,7 +145,7 @@ Additional required assertions (map to roadmap Phases 1–7):
 - **shared SSE event-name consistency** between hub, API and WebUI (a single `as const` source; `snapshot` handled explicitly);
 - **shared CE/PE and HTTP/STDIO definitions** consumed instead of re-declared; DB SQL CHECKs remain literal by design;
 - **provider-status response schema validation in WebUI** (replace the current raw cast) and iteration over providers rather than fixed-key access;
-- **operation descriptor parity** with actual MCP registrations (9 tools, 7 resource registrations, 3 prompts) and no SDK-internal access;
+- **operation descriptor parity** with actual MCP registrations (10 tools, 7 resource registrations, 3 prompts) and no SDK-internal access;
 - **newly registered MCP operations visible** without an independent WebUI list edit;
 - **catalog search populating all intended selectors** with context-aware filters only where the repository supports them, and bounded pagination;
 - **expiry options from real derivative records** — never weekday-derived or hardcoded; honest empty/unavailable state while the DB is empty;

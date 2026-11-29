@@ -1,7 +1,7 @@
 # Project Overview
 
-> **Status:** Authoritative product/architecture overview (documentation baseline). Implementation spans M1–M5 offline and M6-A/B1/B2/B3/C; see [PROJECT_STATUS.md](PROJECT_STATUS.md) for the verified current state.
-> **Last updated:** 2026-11-16
+> **Status:** Authoritative product/architecture overview (documentation baseline). Implementation spans M1–M5 offline, M6-A/B1/B2/B3/C, and the offline M4 Stage G + M5 Phase 4B data-completion work packages; MCP exposes 10 tools with 20 descriptors and STDIO/HTTP parity. Dev/prod use a single-port 7070 topology with shared `@markethub/config` loading. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the verified current state.
+> **Last updated:** 2026-11-29
 > **Related:** [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md), [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md)
 
 ## 1. Identity and vision
