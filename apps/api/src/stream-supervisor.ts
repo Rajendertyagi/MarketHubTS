@@ -9,6 +9,7 @@ import type {
   SubscriptionStateView
 } from "@markethub/contracts";
 import type { CatalogRepository, MarketDataService, NormalizeObservationInput } from "@markethub/market-core";
+import { isFyersProcessRestartRequiredReason } from "@markethub/broker-fyers";
 
 // --- Provider-agnostic streaming driver seam ---
 // SDK translation stays in broker-upstox. Stage D production uses the locked
@@ -238,6 +239,14 @@ export class StreamSupervisor {
   private limitedGeneration: number | null = null;
   /** Capability results from the terminal failure, retained across driver retirement. */
   private capabilities: CapabilityResult[] = [];
+  /**
+   * Process-level latch: set when a terminal failure requires a full API process
+   * restart (e.g. FYERS token expiry/rotation). The FYERS SDK singleton cannot be
+   * re-authenticated in-process, so a fresh driver in the same process must not be
+   * created. Cleared only by constructing a new StreamSupervisor (i.e. a new API
+   * process). Never cleared by clearLimitationState() or by a new desired generation.
+   */
+  private processFatalReason: string | null = null;
 
   constructor(private readonly opts: StreamSupervisorOptions) {
     this.provider = opts.provider ?? "UPSTOX";
@@ -332,6 +341,11 @@ export class StreamSupervisor {
       try {
         const state = await this.opts.subscriptions.load();
         if (state.generation < expectedGeneration) return;
+        // Process-fatal latch: a token-expiry/rotation failure requires a full API
+        // process restart. Block ALL reconcile/apply attempts for any generation in
+        // this supervisor instance — no createDriver(), no getInstance(), no reconnect.
+        // Cleared only by constructing a new StreamSupervisor (new API process).
+        if (this.isProcessFatal()) return;
         // Re-check the terminal guard at RUN time, not only at enqueue time: a
         // terminal failure may have landed after this reconcile was queued.
         // Block the exact generation that hit the limit; clear stale limitation
@@ -360,6 +374,7 @@ export class StreamSupervisor {
   /** Returns true only when this generation's runtime state was fully applied. */
   private async applySelections(selections: SubscriptionSelection[], generation: number): Promise<boolean> {
     if (this.stopped) return false;
+    if (this.isProcessFatal()) return false;
     const enabled = selections.filter((s) => s.enabled);
 
     // Phase 1: resolve mappings (async). No canonical service or driver mutation.
@@ -622,10 +637,15 @@ export class StreamSupervisor {
 
   /**
    * Record a failure message. When a typed terminal failure is active for the
-   * current generation, its reason is authoritative and must not be overwritten
-   * by the paired connection-failure callback or promise rejection.
+   * current generation, or a process-fatal latch is set, its reason is
+   * authoritative and must not be overwritten by the paired connection-failure
+   * callback or promise rejection.
    */
   private recordError(message: string): void {
+    if (this.processFatalReason !== null) {
+      this.lastError = this.processFatalReason;
+      return;
+    }
     if (this.terminalFailure !== null && this.limitedGeneration === this.generation) {
       this.lastError = this.terminalFailure.reason;
       return;
@@ -638,7 +658,18 @@ export class StreamSupervisor {
     return this.terminalFailure !== null && this.limitedGeneration === this.generation;
   }
 
-  /** Clear stale limitation info when a genuinely new generation is attempted. */
+  /** True when a process-restart-required terminal failure has latched this supervisor. */
+  private isProcessFatal(): boolean {
+    return this.processFatalReason !== null;
+  }
+
+  /**
+   * Clear stale generation-scoped limitation info when a genuinely new generation
+   * is attempted. Never clears the process-level fatal latch: a process-restart-
+   * required failure (e.g. FYERS token expiry/rotation) is latched for the
+   * lifetime of this StreamSupervisor instance (i.e. until the API process is
+   * restarted) and must not be bypassed by a subscription/generation change.
+   */
   private clearLimitationState(): void {
     this.terminalFailure = null;
     this.limitedGeneration = null;
@@ -680,7 +711,16 @@ export class StreamSupervisor {
         this.terminalFailure = failure;
         this.limitedGeneration = generation;
         this.capabilities = failure.capabilities.map((c) => ({ ...c }));
-        this.lastError = failure.reason;
+        // Process-restart-required failures (e.g. FYERS token expiry/rotation) latch
+        // at process level: the SDK singleton cannot be re-authenticated in-process,
+        // so no subsequent reconcile/apply attempt in this supervisor instance may
+        // create a driver or call getInstance(). Only a new StreamSupervisor (new API
+        // process) clears this latch.
+        if (this.processFatalReason === null && isFyersProcessRestartRequiredReason(failure.reason)) {
+          this.processFatalReason = failure.reason;
+          this.cancelReconnectTimer();
+        }
+        this.lastError = this.processFatalReason ?? failure.reason;
       },
       onConnectionState: (state, error) => {
         if (!instance.callbacksEnabled || this.stopped || epoch !== this.epoch) return;
@@ -733,6 +773,7 @@ export class StreamSupervisor {
 
   /** Returns true only when the driver start completed for the current epoch. */
   private async startDriver(subscriptions: DriverSubscription[], generation: number): Promise<boolean> {
+    if (this.isProcessFatal()) return false;
     let instance: DriverInstance;
     try {
       instance = this.acquireInstance();
@@ -805,6 +846,7 @@ export class StreamSupervisor {
   private scheduleGenerationRetry(generation: number | null, cause: string): void {
     if (generation === null) return; // no owning generation: no retry
     if (generation !== this.generation) return;
+    if (this.isProcessFatal()) return;
     if (this.isCurrentGenerationTerminal()) return;
     this.scheduleReconnect(generation, this.epoch, cause);
   }
@@ -812,6 +854,9 @@ export class StreamSupervisor {
   private scheduleReconnect(generation: number, epoch: number, cause: string): void {
     // Terminal failures (e.g. LIMITED) are non-retryable: never schedule an
     // automatic reconnect for a generation blocked by a typed terminal failure.
+    // Process-fatal failures (e.g. FYERS token expiry) are latched for the
+    // lifetime of this supervisor instance and must never retry in-process.
+    if (this.isProcessFatal()) return;
     if (this.isCurrentGenerationTerminal()) return;
     if (this.stopped || this.lockedDriver) return;
     const existing = this.reconnectTimer;
@@ -843,7 +888,7 @@ export class StreamSupervisor {
       // A cancelled/late callback must not clear or suppress a newer timer.
       const current = this.reconnectTimer;
       if (!current || current.token !== token) return;
-      if (this.stopped || generation !== this.generation || epoch !== this.epoch || this.isCurrentGenerationTerminal()) {
+      if (this.stopped || generation !== this.generation || epoch !== this.epoch || this.isProcessFatal() || this.isCurrentGenerationTerminal()) {
         this.reconnectTimer = null; // consume only the timer we still own
         return;
       }
@@ -853,6 +898,7 @@ export class StreamSupervisor {
         // generation other than the one captured when this timer was scheduled.
         if (this.stopped) return;
         if (generation !== this.generation || epoch !== this.epoch) return;
+        if (this.isProcessFatal()) return;
         if (this.isCurrentGenerationTerminal()) return;
         if (this.reconnectTimer !== null) return; // a newer timer owns recovery
         // A driver that confirmed STREAMING during the delay already recovered;

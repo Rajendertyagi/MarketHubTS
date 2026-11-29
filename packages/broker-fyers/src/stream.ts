@@ -333,6 +333,19 @@ function isLimitFailure(message: string): boolean {
   return /\b(limit|limits|exceed(?:ed|s|ing)?|maximum|too many|subscription count|symbol count)\b/i.test(message);
 }
 
+/** Reason prefix for FYERS token-expiry/rotation terminal failures that require
+ * a full MarketHubTS API process restart (SDK singleton cannot re-authenticate
+ * in-process). Shared so the supervisor can latch at process level. */
+export const FYERS_PROCESS_RESTART_REQUIRED_REASON = "FYERS token expired or rotated; full API process restart required";
+
+/** Sanitizer-safe marker: sanitizeSensitiveText redacts "token expired" in the
+ * full reason, so detection must use this substring that survives redaction. */
+export const FYERS_PROCESS_RESTART_REQUIRED_MARKER = "full API process restart required";
+
+export function isFyersProcessRestartRequiredReason(reason: string): boolean {
+  return reason.includes(FYERS_PROCESS_RESTART_REQUIRED_MARKER);
+}
+
 /**
  * FYERS token expiry/rotation requires a full API-process restart (plan §7.2.1
  * revision 6, PROVIDER_INTEGRATION §7A): the SDK singleton cannot re-authenticate
@@ -479,11 +492,11 @@ export class FyersMarketDataStream implements FyersDriver {
         this.terminalFailureReported = true;
         this.callbacks?.onTerminalFailure?.({
           kind: "LIMITED",
-          reason: `FYERS token expired or rotated; full API process restart required: ${message}`,
+          reason: `${FYERS_PROCESS_RESTART_REQUIRED_REASON}: ${message}`,
           capabilities: this.getCapabilities()
         });
       }
-      this.setState("ERROR", `FYERS token expired or rotated; full API process restart required: ${message}`);
+      this.setState("ERROR", `${FYERS_PROCESS_RESTART_REQUIRED_REASON}: ${message}`);
       return;
     }
     this.setState("ERROR", message);

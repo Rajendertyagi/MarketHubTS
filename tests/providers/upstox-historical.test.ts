@@ -192,4 +192,147 @@ describe("UpstoxHistoricalAdapter", () => {
     expect(outcome.candles[0]!.oi).toBe(2500000);
     expect(outcome.candles[0]!.provider).toBe("UPSTOX");
   });
+
+  test("month-end 1m chunks clamp to target month end (Jan 29/30/31 2026), stay contiguous, and never cross into March incorrectly", async () => {
+    for (const startDay of [29, 30, 31]) {
+      const calls: string[] = [];
+      const adapter = new UpstoxHistoricalAdapter({
+        token: "t", now: () => NOW,
+        fetchImpl: async (u) => { calls.push(String(u)); return json({ status: "success", data: { candles: [] } }); }
+      });
+      const fromMs = Date.parse(`2026-01-${String(startDay).padStart(2, "0")}T00:00:00.000Z`);
+      const toMs = Date.parse("2026-04-05T00:00:00.000Z");
+      await adapter.fetchCandles(request({ interval: "1m", fromMs, toMs }));
+      expect(calls.length).toBeGreaterThan(1);
+
+      const chunks = calls.map((u) => {
+        const parts = u.split("/");
+        return { to: parts[parts.length - 2]!, from: parts[parts.length - 1]! };
+      });
+
+      // Full range covered.
+      expect(chunks[0]!.from).toBe(`2026-01-${String(startDay).padStart(2, "0")}`);
+      expect(chunks[chunks.length - 1]!.to).toBe("2026-04-05");
+
+      // Contiguous, non-overlapping, no gaps (IST date params may be same/adjacent at ms boundaries).
+      for (let i = 1; i < chunks.length; i++) {
+        const prevTo = Date.parse(`${chunks[i - 1]!.to}T00:00:00Z`);
+        const nextFrom = Date.parse(`${chunks[i]!.from}T00:00:00Z`);
+        expect(nextFrom).toBeGreaterThanOrEqual(prevTo);
+        expect(nextFrom).toBeLessThanOrEqual(prevTo + 2 * 24 * 60 * 60 * 1000);
+      }
+
+      // Each chunk span <= 1 calendar month: to-date must not exceed the clamped
+      // end-of-target-month for a 1-month advance from the chunk's from-date.
+      for (const chunk of chunks) {
+        const fromDate = new Date(`${chunk.from}T00:00:00Z`);
+        const y = fromDate.getUTCFullYear();
+        const m = fromDate.getUTCMonth();
+        const lastDayOfTargetMonth = new Date(Date.UTC(y, m + 2, 0)).getUTCDate();
+        const clampedLimitDay = Math.min(fromDate.getUTCDate(), lastDayOfTargetMonth);
+        const limitEnd = Date.UTC(y, m + 1, clampedLimitDay);
+        const toDate = Date.parse(`${chunk.to}T00:00:00Z`);
+        expect(toDate).toBeLessThanOrEqual(limitEnd);
+      }
+
+      // Jan 31 start must not produce a first chunk that crosses into March.
+      if (startDay === 31) {
+        const firstTo = new Date(`${chunks[0]!.to}T00:00:00Z`);
+        expect(firstTo.getUTCMonth()).toBeLessThan(2); // before March (month index 2)
+        expect(chunks[0]!.to).toBe("2026-02-28");
+      }
+    }
+  });
+
+  test("quarter boundary clamps Nov 30 + 3 months to Feb 28 (30m interval, 3-month limit)", async () => {
+    const calls: string[] = [];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => { calls.push(String(u)); return json({ status: "success", data: { candles: [] } }); }
+    });
+    const fromMs = Date.parse("2025-11-30T00:00:00.000Z");
+    const toMs = Date.parse("2026-04-15T00:00:00.000Z");
+    await adapter.fetchCandles(request({ interval: "30m", fromMs, toMs }));
+
+    expect(calls.length).toBeGreaterThan(1);
+    for (const url of calls) expect(url).toContain("/v3/historical-candle/NSE_EQ%7CINE848E01016/minutes/30/");
+
+    const chunks = calls.map((u) => {
+      const parts = u.split("/");
+      return { to: parts[parts.length - 2]!, from: parts[parts.length - 1]! };
+    });
+
+    expect(chunks[0]!.from).toBe("2025-11-30");
+    expect(chunks[chunks.length - 1]!.to).toBe("2026-04-15");
+
+    // Contiguous, non-overlapping, no gaps.
+    for (let i = 1; i < chunks.length; i++) {
+      const prevTo = Date.parse(`${chunks[i - 1]!.to}T00:00:00Z`);
+      const nextFrom = Date.parse(`${chunks[i]!.from}T00:00:00Z`);
+      expect(nextFrom).toBeGreaterThanOrEqual(prevTo);
+      expect(nextFrom).toBeLessThanOrEqual(prevTo + 2 * 24 * 60 * 60 * 1000);
+    }
+
+    // Each 30m chunk must stay within 3 calendar months.
+    for (const chunk of chunks) {
+      const fromDate = new Date(`${chunk.from}T00:00:00Z`);
+      const y = fromDate.getUTCFullYear();
+      const m = fromDate.getUTCMonth();
+      const lastDayOfTargetMonth = new Date(Date.UTC(y, m + 4, 0)).getUTCDate();
+      const clampedLimitDay = Math.min(fromDate.getUTCDate(), lastDayOfTargetMonth);
+      const limitEnd = Date.UTC(y, m + 3, clampedLimitDay);
+      const toDate = Date.parse(`${chunk.to}T00:00:00Z`);
+      expect(toDate).toBeLessThanOrEqual(limitEnd);
+    }
+
+    // Nov 30 + 3 months must clamp to Feb 28, not roll into March.
+    expect(chunks[0]!.to).toBe("2026-02-28");
+  });
+
+  test("leap-year 1D chunks clamp Feb 29 + 10 years to Feb 28 (not Mar 1)", async () => {
+    const calls: string[] = [];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => { calls.push(String(u)); return json({ status: "success", data: { candles: [] } }); }
+    });
+    // 1D interval has a 10-year chunk limit; a range > 10 years forces chunking.
+    // Feb 29 2024 + 10 years must clamp to Feb 28 2034 (2034 is not a leap year), not Mar 1 2034.
+    const fromMs = Date.parse("2024-02-29T00:00:00.000Z");
+    const toMs = Date.parse("2035-03-15T00:00:00.000Z");
+    await adapter.fetchCandles(request({ interval: "1D", fromMs, toMs }));
+
+    expect(calls.length).toBeGreaterThan(1);
+    for (const url of calls) expect(url).toContain("/v3/historical-candle/NSE_EQ%7CINE848E01016/days/1/");
+
+    const chunks = calls.map((u) => {
+      const parts = u.split("/");
+      return { to: parts[parts.length - 2]!, from: parts[parts.length - 1]! };
+    });
+
+    expect(chunks[0]!.from).toBe("2024-02-29");
+    expect(chunks[chunks.length - 1]!.to).toBe("2035-03-15");
+
+    // Contiguous, non-overlapping, no gaps.
+    for (let i = 1; i < chunks.length; i++) {
+      const prevTo = Date.parse(`${chunks[i - 1]!.to}T00:00:00Z`);
+      const nextFrom = Date.parse(`${chunks[i]!.from}T00:00:00Z`);
+      expect(nextFrom).toBeGreaterThanOrEqual(prevTo);
+      expect(nextFrom).toBeLessThanOrEqual(prevTo + 2 * 24 * 60 * 60 * 1000);
+    }
+
+    // First chunk must end on Feb 28 2034 (clamped), not Mar 1 2034.
+    expect(chunks[0]!.to).toBe("2034-02-28");
+
+    // Each 1D chunk must stay within 10 calendar years.
+    for (const chunk of chunks) {
+      const fromDate = new Date(`${chunk.from}T00:00:00Z`);
+      const y = fromDate.getUTCFullYear();
+      const m = fromDate.getUTCMonth();
+      const lastDayOfTargetMonth = new Date(Date.UTC(y + 10, m + 1, 0)).getUTCDate();
+      const clampedLimitDay = Math.min(fromDate.getUTCDate(), lastDayOfTargetMonth);
+      const limitEnd = Date.UTC(y + 10, m, clampedLimitDay);
+      const toDate = Date.parse(`${chunk.to}T00:00:00Z`);
+      expect(toDate).toBeLessThanOrEqual(limitEnd);
+    }
+  });
 });

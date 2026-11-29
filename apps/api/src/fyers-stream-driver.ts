@@ -4,6 +4,7 @@ import type {
 } from "@markethub/contracts";
 import {
   FyersMarketDataStream,
+  isFyersProcessRestartRequiredReason,
   type FyersDriverCallbacks,
   type FyersDriverSubscription,
   type FyersStreamerFactory
@@ -155,7 +156,11 @@ export class FyersStreamDriver implements StreamingDriver {
         ? {
             onTerminalFailure: (failure) => callbacks.onTerminalFailure!({
               ...failure,
-              reason: sanitizeError(failure.reason)
+              // Process-restart reasons are composed of a known-safe constant prefix
+              // plus an already-sanitized message; re-sanitizing mangles the prefix.
+              reason: isFyersProcessRestartRequiredReason(failure.reason)
+                ? failure.reason
+                : sanitizeError(failure.reason)
             })
           }
         : {})

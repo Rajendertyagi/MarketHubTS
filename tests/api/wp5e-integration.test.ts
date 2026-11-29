@@ -145,6 +145,26 @@ describe("WP5E — locked-by-default composition seam", () => {
     expect(fetchCalls).toEqual([]);
   });
 
+  test("live read services require a catalogue (type contract + runtime guard)", () => {
+    const credentials = fakeCredentials();
+    const settings = fakeSettings();
+    expect(() =>
+      // @ts-expect-error — live mode requires catalog; omitting it must be a type error
+      createM5ReadServices({ mode: "live", credentials, settings })
+    ).toThrow("M5_LIVE_CATALOG_REQUIRED");
+
+    // Defensive guard also rejects when the type contract is bypassed.
+    expect(() =>
+      createM5ReadServices({ mode: "live", credentials, settings } as any)
+    ).toThrow("M5_LIVE_CATALOG_REQUIRED");
+
+    const reads = createM5ReadServices({
+      mode: "live", credentials, settings, catalog: {} as any
+    });
+    expect(reads.onDemand).not.toBeNull();
+    expect(reads.futuresChain).not.toBeNull();
+  });
+
   test("production streaming drivers remain locked", () => {
     const source = readFileSync(join(process.cwd(), "apps/api/src/index.ts"), "utf8");
     expect(source).toContain('createUpstoxDriver({ mode: "locked" })');

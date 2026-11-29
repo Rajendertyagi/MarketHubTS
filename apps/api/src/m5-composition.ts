@@ -144,22 +144,30 @@ export type M5ReadServicesRequest =
   | { readonly mode: "locked"; catalog?: import("@markethub/market-core").CatalogRepository }
   | ({ readonly mode: "live" } & LiveRestProviderOptions & {
     /**
-     * Canonical catalogue. Required for Upstox futures-chain derivation from
-     * WP5I rows and for on-demand identity validation (WP5F) so a mismatched
-     * canonical/native pair cannot be fetched or mislabelled.
+     * Canonical catalogue. Required in live mode for Upstox futures-chain
+     * derivation from WP5I rows and for on-demand identity validation (WP5F)
+     * so a mismatched canonical/native pair cannot be fetched or mislabelled.
+     * The live-mode type contract enforces presence; production composition
+     * must always pass it.
      */
-    catalog?: import("@markethub/market-core").CatalogRepository;
+    catalog: import("@markethub/market-core").CatalogRepository;
   });
 
 /**
  * Construct the dedicated on-demand quote/depth and futures-chain read paths.
  * Both are null in locked mode so a production caller receives an explicit
  * "unavailable" state rather than a service that could make a live call.
+ *
+ * Live mode requires a canonical catalogue (type-enforced) so identity
+ * validation cannot be silently skipped in a live composition.
  */
 export function createM5ReadServices(request: M5ReadServicesRequest): M5ReadServices {
   if (request.mode === "locked") return { onDemand: null, futuresChain: null };
   const { mode: _mode, credentials, settings, catalog, fetchImpl, timeoutMs, now } = request;
   void _mode;
+  if (!catalog) {
+    throw new Error("M5_LIVE_CATALOG_REQUIRED: live read services require a canonical catalogue");
+  }
   const common = {
     ...(fetchImpl ? { fetchImpl } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
@@ -167,10 +175,10 @@ export function createM5ReadServices(request: M5ReadServicesRequest): M5ReadServ
   };
   return {
     onDemand: new OnDemandQuoteService({
-      credentials, settings, ...(catalog ? { catalog } : {}), ...common
+      credentials, settings, catalog, ...common
     }),
     futuresChain: new FuturesChainService({
-      credentials, settings, ...(catalog ? { catalog } : {}), ...common
+      credentials, settings, catalog, ...common
     })
   };
 }

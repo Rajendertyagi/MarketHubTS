@@ -323,17 +323,44 @@ export class FuturesChainService {
   // --- FYERS: native endpoint ---
 
   private async readFyers(request: FuturesChainRequest, receivedAtMs: number): Promise<FuturesChainResult> {
-    const symbol = request.underlying;
-    if (typeof symbol !== "string" || symbol.trim() === "") {
-      throw new Error("FUTURES_INVALID_SYMBOL: missing underlying symbol");
-    }
-    const trimmed = symbol.trim();
-    // Documented examples are NSE:*-INDEX / NSE:*-EQ / BSE:*-INDEX. MCX futures
-    // symbols are also documented by FYERS, but MCX is out of MarketHubTS product
-    // scope, so they are rejected here along with other non-NSE/BSE symbols.
-    // Reject a clearly invalid symbol locally before any credential read or network call.
-    if (!/^(NSE|BSE):.+$/.test(trimmed)) {
-      throw new Error("FYERS_INVALID_SYMBOL: symbol must be an NSE/BSE underlying symbol");
+    let trimmed: string;
+    if (request.underlyingIsCanonicalId === true) {
+      const raw = request.underlying;
+      if (typeof raw !== "string" || raw.trim() === "") {
+        throw new Error("FUTURES_INVALID_SYMBOL: missing underlying symbol");
+      }
+      const canonicalId = raw.trim();
+      const catalog = this.options.catalog;
+      if (!catalog) {
+        throw new Error("FYERS_UNDERLYING_NOT_FOUND: no catalogue available to resolve canonical id");
+      }
+      const mappings = await catalog.listMappingsByCanonicalId(canonicalId);
+      const fyersMapping = mappings.find((m) => m.provider === "FYERS" && m.status === "ACTIVE");
+      if (!fyersMapping) {
+        throw new Error("FYERS_UNDERLYING_NOT_FOUND: no active FYERS mapping for canonical id");
+      }
+      const native = fyersMapping.nativeIdentifier;
+      if (typeof native !== "string" || native.trim() === "") {
+        throw new Error("FYERS_UNDERLYING_NOT_FOUND: no active FYERS mapping for canonical id");
+      }
+      trimmed = native.trim();
+      // Resolved native symbol must still be an in-scope NSE/BSE underlying.
+      if (!/^(NSE|BSE):.+$/.test(trimmed)) {
+        throw new Error("FYERS_INVALID_SYMBOL: symbol must be an NSE/BSE underlying symbol");
+      }
+    } else {
+      const symbol = request.underlying;
+      if (typeof symbol !== "string" || symbol.trim() === "") {
+        throw new Error("FUTURES_INVALID_SYMBOL: missing underlying symbol");
+      }
+      trimmed = symbol.trim();
+      // Documented examples are NSE:*-INDEX / NSE:*-EQ / BSE:*-INDEX. MCX futures
+      // symbols are also documented by FYERS, but MCX is out of MarketHubTS product
+      // scope, so they are rejected here along with other non-NSE/BSE symbols.
+      // Reject a clearly invalid symbol locally before any credential read or network call.
+      if (!/^(NSE|BSE):.+$/.test(trimmed)) {
+        throw new Error("FYERS_INVALID_SYMBOL: symbol must be an NSE/BSE underlying symbol");
+      }
     }
 
     // Request-time credential retrieval (§7.2.1): never freeze a token in a

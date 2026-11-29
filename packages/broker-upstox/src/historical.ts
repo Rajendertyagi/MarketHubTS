@@ -101,12 +101,19 @@ function upstoxChunkLimit(interval: string): UpstoxChunkLimit {
 
 function addCalendarMonthsUtc(utcMs: number, months: number): number {
   const d = new Date(utcMs);
-  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+  const target = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + months, 1));
+  const y = target.getUTCFullYear();
+  const m = target.getUTCMonth();
+  const maxDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return Date.UTC(y, m, Math.min(d.getUTCDate(), maxDay), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
 }
 
 function addCalendarYearsUtc(utcMs: number, years: number): number {
   const d = new Date(utcMs);
-  return Date.UTC(d.getUTCFullYear() + years, d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+  const y = d.getUTCFullYear() + years;
+  const m = d.getUTCMonth();
+  const maxDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return Date.UTC(y, m, Math.min(d.getUTCDate(), maxDay), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
 }
 
 function advanceChunkEnd(fromMs: number, limit: UpstoxChunkLimit): number {

@@ -746,6 +746,61 @@ describe("WP5G futures-chain service", () => {
     expect(result.contracts[1].canonicalId).toBeNull(); // no invented canonical id
   });
 
+  test("FYERS: WebUI canonical-id request resolves active FYERS mapping to native symbol", async () => {
+    const canonicalId = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const nativeSymbol = "BSE:SENSEX-INDEX";
+    const catalog = new FakeCatalog([], [mapping("FYERS", nativeSymbol, canonicalId)]);
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+
+    const result = await service.read({
+      provider: "FYERS",
+      underlying: canonicalId,
+      underlyingIsCanonicalId: true
+    });
+
+    expect(fetch.calls).toHaveLength(1);
+    expect(fetch.calls[0].url).toBe(
+      `https://api-t1.fyers.in/data/futures-chain?symbol=${encodeURIComponent(nativeSymbol)}`
+    );
+    expect(fetch.calls[0].authorization).toBe(`${APP_ID}:${FY_TOKEN_A}`);
+    expect(result.provider).toBe("FYERS");
+    expect(result.derivation).toBe("NATIVE_ENDPOINT");
+    expect(result.underlyingSymbol).toBe(nativeSymbol);
+    expect(result.contracts).toHaveLength(2);
+  });
+
+  test("FYERS: canonical-id request with missing FYERS mapping fails closed before any request", async () => {
+    const canonicalId = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const catalog = new FakeCatalog([], []);
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+
+    await expect(
+      service.read({ provider: "FYERS", underlying: canonicalId, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FYERS_UNDERLYING_NOT_FOUND/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("FYERS: canonical-id request with inactive FYERS mapping fails closed before any request", async () => {
+    const canonicalId = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const catalog = new FakeCatalog([], [
+      { ...mapping("FYERS", "BSE:SENSEX-INDEX", canonicalId), status: "INACTIVE" }
+    ]);
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+
+    await expect(
+      service.read({ provider: "FYERS", underlying: canonicalId, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FYERS_UNDERLYING_NOT_FOUND/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
   test("provider attribution is explicit and per-contract", async () => {
     const fyFetch = new FakeFetch(() => json(fyersChain()));
     const fyResult = await fyersService(fyFetch.handler).read(fyersRequest());

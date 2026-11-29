@@ -690,4 +690,109 @@ describe("FyersStreamDriver — G2 auth format and token-expiry terminal failure
 
     supervisor.stop();
   });
+
+  test("token expiry latches at process level: subscription change (new generation) must not createDriver/getInstance again", async () => {
+    const { StreamSupervisor } = await import("../../apps/api/src/stream-supervisor");
+    const { MarketDataService } = await import("../../packages/market-core/src/index");
+
+    const streamer = new FakeStreamer();
+    let createDriverCalls = 0;
+    let factoryCalls = 0;
+    const factory: FyersStreamerFactory = (_token, _logPath, _logging) => {
+      factoryCalls++;
+      return streamer;
+    };
+
+    const service = new MarketDataService({
+      now: () => new Date(NOW),
+      policy: { openMaxAgeMs: 15_000, unknownMaxAgeMs: 5_000, maxRetainedObservationAgeMs: 60_000 },
+      maxInstruments: 10,
+      session: () => "OPEN"
+    });
+    service.track("eq");
+
+    let generation = 1;
+    let selections: Array<{ canonicalId: string; enabled: boolean }> = [{ canonicalId: "eq", enabled: true }];
+    const subscriptions = {
+      load: async () => ({ generation, selections: selections.map((s) => ({ ...s })) }),
+      replace: async (next: Array<{ canonicalId: string; enabled: boolean }>) => {
+        generation += 1;
+        selections = next.map((s) => ({ ...s }));
+        return generation;
+      }
+    };
+    const catalog = {
+      getInstrumentByCanonicalId: async (id: string) => ({ canonicalId: id }),
+      listMappingsByCanonicalId: async (id: string) => [{ provider: "FYERS", status: "ACTIVE", nativeIdentifier: id === "eq" ? EQUITY : "NSE:RELIANCE-EQ" }]
+    };
+
+    const supervisor = new StreamSupervisor({
+      service: service as any,
+      subscriptions: subscriptions as any,
+      catalog: catalog as any,
+      provider: "FYERS",
+      reconnect: { maxAttempts: 5, baseDelayMs: 1 },
+      random: () => 0,
+      createDriver: () => {
+        createDriverCalls++;
+        return new FyersStreamDriver({
+          credentials: new FakeCredentials("raw-access-token"),
+          appId: "appid",
+          now: () => new Date(NOW),
+          connectTimeoutMs: 1000,
+          streamerFactory: factory
+        });
+      }
+    });
+
+    const startPromise = supervisor.start();
+    await flush();
+    await flush();
+    streamer.emit("connect");
+    await startPromise;
+    await flush();
+
+    expect(createDriverCalls).toBe(1);
+    expect(factoryCalls).toBe(1);
+
+    // Token expiry/rotation: process-restart-required terminal failure.
+    streamer.emit("error", { code: -16, message: "access token expired" });
+    await flush();
+    await Bun.sleep(20);
+    await flush();
+
+    expect(supervisor.getView().runtime.lastError).toContain("process restart required");
+    expect(createDriverCalls).toBe(1);
+    expect(factoryCalls).toBe(1);
+
+    // Change subscriptions (new generation) after token expiry. This must NOT
+    // clear the process-level latch, must NOT create a new driver, and must NOT
+    // call the SDK factory/getInstance again in the same process.
+    await supervisor.replaceSubscriptions([
+      { canonicalId: "eq", enabled: true },
+      { canonicalId: "eq2", enabled: true }
+    ]);
+    await flush();
+    await Bun.sleep(20);
+    await flush();
+
+    const after = supervisor.getView();
+    expect(after.generation).toBe(2); // desired state committed
+    expect(after.runtime.lastError).toContain("process restart required");
+    expect(after.runtime.connectionState).toBe("ERROR");
+    expect(createDriverCalls).toBe(1);
+    expect(factoryCalls).toBe(1);
+
+    // A second generation change also must not bypass the latch.
+    await supervisor.replaceSubscriptions([{ canonicalId: "eq2", enabled: true }]);
+    await flush();
+    await Bun.sleep(20);
+    await flush();
+
+    expect(supervisor.getView().generation).toBe(3);
+    expect(createDriverCalls).toBe(1);
+    expect(factoryCalls).toBe(1);
+
+    supervisor.stop();
+  });
 });
