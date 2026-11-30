@@ -234,7 +234,7 @@ function AuthResultBanner() {
   if (!result) return null;
   return result.ok ? (
     <p className="mb-3 rounded-lg border border-emerald-800/60 bg-emerald-950/30 p-3 text-sm text-emerald-200" role="status">
-      FYERS connected successfully. Live data is ready to use.
+      FYERS authentication completed successfully.
     </p>
   ) : (
     <p className="mb-3 rounded-lg border border-rose-800/60 bg-rose-950/30 p-3 text-sm text-rose-200" role="alert">

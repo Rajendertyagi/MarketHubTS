@@ -31,14 +31,14 @@ These decisions govern M3 implementation. Full source list in [REFERENCES.md](RE
 - Access tokens expire **daily at 6:30 AM**. The response may include a `refresh_token`, but no refresh endpoint was confirmed — do not assume renewal; re-authenticate.
 - Profile endpoint is used **only** to validate credentials; returned personal account data is never persisted or exposed.
 - Logout/revoke the token when the user explicitly removes the provider.
-- Callback: loopback-only listener on a configurable port; the exact URI must match the app's registered redirect URI. FYERS permits any redirect URL under the developer's control. No public callback collector. State is random, short-lived, single-use, invalidated on completion/failure; callback query parameters are never logged.
+- Callback: the registered redirect URI is loopback-only (`http://localhost:7070/api/provider/fyers/callback`); the exact URI must match the app's registration. FYERS permits any redirect URL under the developer's control, but this app registers a loopback URI and rejects non-loopback values. No public callback collector. State is random, short-lived, single-use, invalidated on completion/failure; callback query parameters are never logged. This loopback-only callback is distinct from credential management: provider configuration and credential routes are LAN-accessible when LAN binding is enabled, but starting FYERS login from a separate LAN device is not supported with the current loopback redirect (see §9).
 - Design for **Standard** limits (Data APIs 5/s, 50/min, 5,000/day; Transaction/User Info 10/s, 200/min, 100,000/day as of 16 Oct 2026). Prime-only capabilities (expired F&O, historical Greeks, 1,000-symbol quotes, 5,000 data-socket symbols, 15 TBT) are not assumed.
 
 **Shared M3 decisions**
 - Bun native `fetch` for REST; no broker SDKs; no new runtime dependencies. **M4 Stage B exception:** Upstox market-data streaming uses the official `upstox-js-sdk@2.31.0` (pinned) — a deliberate, scoped reversal of the no-SDK decision for that one provider's feed only (see §6). **M4 Stage C exception:** FYERS Data Socket streaming uses the official `fyers-api-v3@2.4.1` (pinned) — a second scoped reversal for that one provider's feed only (see §7A). FYERS REST/auth still uses native `fetch`; the SDK is confined to the streaming adapter.
 - Credentials stored via a portable encrypted store (see AD-021): encrypted in SQLite with one key file in the app folder; no Windows/OS credential store, no plaintext fallback.
 - No hardcoded plan limits; report actual capability and restrictions; unknown entitlements stay unknown.
-- Privileged credential operations are loopback-only; CORS/Origin is not security; no app-level login introduced.
+- Provider configuration and credential management are LAN-accessible when LAN binding is enabled; the FYERS OAuth callback itself remains loopback-only. CORS/Origin is not security; no app-level login introduced.
 
 ## 2. Required provider behavior (confirmed)
 
@@ -126,7 +126,7 @@ Stage C adds `packages/broker-fyers/src/stream.ts`: a thin, adapter-only wrapper
 
 - **No order placement** during testing or in product.
 - Credentials are stored via the portable encrypted store (AD-021): encrypted in SQLite with one key file in the app folder; no Windows/OS credential store, no plaintext, no logs, no ordinary data APIs.
-- Privileged credential operations are loopback-only; CORS/Origin is not security; no app-level login introduced.
+- Provider configuration and credential management are LAN-accessible when LAN binding is enabled; the FYERS OAuth callback itself remains loopback-only. CORS/Origin is not security; no app-level login introduced.
 - Full backup/restore (AD-014) must include the key file; a database-only copy is not a complete backup. Backup/restore implementation is M9.
 
 ## 9. Current implementation status (M1–M3 + M4 Stage B, published on `develop`)
