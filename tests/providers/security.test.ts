@@ -45,13 +45,13 @@ afterEach(() => {
   while (dirs.length) { try { removeTempDir(dirs.pop()!); } catch {} }
 });
 
-describe("local-owner provider routes", () => {
-  test("LAN peer cannot change credentials", async () => {
+describe("provider routes (LAN accessible)", () => {
+  test("LAN peer can change credentials", async () => {
     const { app } = setup();
     const res = await request(app, "/api/provider/upstox/token", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: "x" })
     }, "192.168.1.25");
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
   });
 
   test("loopback peer can change credentials", async () => {
@@ -62,13 +62,13 @@ describe("local-owner provider routes", () => {
     expect(res.status).toBe(200);
   });
 
-  test("IPv6 loopback accepted; forwarded headers ignored", async () => {
+  test("IPv6 loopback and LAN peers are both accepted; forwarded headers ignored", async () => {
     const { app } = setup();
     expect((await request(app, "/api/provider/UPSTOX/validate", { method: "POST" }, "::1")).status).toBe(200);
-    const spoofed = await request(app, "/api/provider/upstox/token", {
+    const lan = await request(app, "/api/provider/upstox/token", {
       method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": "127.0.0.1" }, body: JSON.stringify({ token: "x" })
     }, "10.0.0.5");
-    expect(spoofed.status).toBe(403);
+    expect(lan.status).toBe(200);
   });
 
   test("read-only provider status is LAN accessible and contains no secrets", async () => {
@@ -88,9 +88,10 @@ describe("local-owner provider routes", () => {
     expect((await request(app, "/api/credentials/reset", { method: "POST", headers, body: "{}" })).status).toBe(400);
   });
 
-  test("FYERS callback is loopback-only", async () => {
+  test("FYERS callback is reachable from LAN and redirects with a failed result", async () => {
     const { app } = setup();
     const res = await request(app, "/api/provider/fyers/callback?code=x&state=y", {}, "192.168.1.25");
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toContain("fyers_auth=failed");
   });
 });

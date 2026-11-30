@@ -3,6 +3,10 @@ import type { CatalogWriteGuard, ProviderAuthStateStore, ProviderId } from "@mar
 import { providerAuthStates } from "./schema";
 import type { DatabaseHandle } from "./index";
 
+function isSha256Hex(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
 /**
  * Shared SQLite-backed auth-state store for all providers.
  * Stores only SHA-256 hashes of random states; originals are never persisted.
@@ -18,8 +22,19 @@ export class SqliteProviderAuthStateStore implements ProviderAuthStateStore {
     this.now = now ?? (() => Date.now());
   }
 
+  private isValidExpiry(value: unknown): value is number {
+    return Number.isSafeInteger(value) && (value as number) > this.now();
+  }
+
   async create(provider: ProviderId, stateHash: string, expiresAtMs: number): Promise<void> {
+    if (!isSha256Hex(stateHash)) {
+      throw new Error("Invalid provider auth state hash: expected lowercase 64-character SHA-256 hex");
+    }
+    if (!this.isValidExpiry(expiresAtMs)) {
+      throw new Error("Invalid provider auth state expiry: expected a safe integer strictly in the future");
+    }
     this.guard?.assertWritable("I");
+    await this.purgeExpired();
     this.handle.db
       .insert(providerAuthStates)
       .values({
@@ -33,6 +48,9 @@ export class SqliteProviderAuthStateStore implements ProviderAuthStateStore {
   }
 
   async consume(provider: ProviderId, stateHash: string): Promise<boolean> {
+    if (!isSha256Hex(stateHash)) {
+      return false;
+    }
     this.guard?.assertWritable("I");
     const nowMs = this.now();
     // Atomic single-use consume: one DELETE ... RETURNING removes at most one

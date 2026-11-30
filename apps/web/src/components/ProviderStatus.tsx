@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ProviderStatusesResponse } from "@markethub/contracts";
 import { StatusBadge } from "./StatusBadge";
 
@@ -136,6 +136,24 @@ function ProviderControls({ onChanged }: { onChanged: () => void }) {
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const startFyersAuth = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/provider/fyers/auth/start", { method: "POST" });
+      const payload = await res.json().catch(() => ({})) as any;
+      if (!res.ok) {
+        setMessage(payload?.message ?? `Request failed (${res.status})`);
+      } else if (payload?.authorizationUrl) {
+        // Standard redirect flow: the callback page reports the result and
+        // brings the user back to the WebUI automatically.
+        window.location.href = payload.authorizationUrl;
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const post = async (path: string, body: unknown) => {
     setBusy(true);
     setMessage(null);
@@ -182,22 +200,46 @@ function ProviderControls({ onChanged }: { onChanged: () => void }) {
         <div className="flex flex-wrap gap-2">
           <button type="button" disabled={busy} className={button} onClick={() => void post("/api/provider/fyers/config", { appId, redirectUri })}>Save config</button>
           <button type="button" disabled={busy} className={button} onClick={() => void post("/api/provider/fyers/app-secret", { appSecret })}>Save secret</button>
-          <button type="button" disabled={busy} className={button} onClick={async () => {
-            setBusy(true);
-            try {
-              const res = await fetch("/api/provider/fyers/auth/start", { method: "POST" });
-              const payload = await res.json().catch(() => ({})) as any;
-              if (!res.ok) setMessage(payload?.message ?? `Request failed (${res.status})`);
-              else if (payload?.authorizationUrl) window.location.href = payload.authorizationUrl;
-            } finally { setBusy(false); }
-          }}>Start authorization</button>
+          <button type="button" disabled={busy} className={button} onClick={() => void startFyersAuth()}>Start authorization</button>
           <button type="button" disabled={busy} className={button} onClick={() => void post("/api/provider/FYERS/validate", {})}>Validate</button>
           <button type="button" disabled={busy} className={button} onClick={() => void post("/api/provider/FYERS/remove", { confirm: true })}>Remove</button>
         </div>
       </div>
       {message && <p className="sm:col-span-2 text-xs text-slate-300" role="status">{message}</p>}
-      <p className="sm:col-span-2 text-xs text-slate-500">Credential management works only from the application host. From a LAN device you can view status but cannot change credentials.</p>
     </div>
+  );
+}
+
+/**
+ * One-shot banner for the FYERS callback result. The callback page redirects
+ * back with `?fyers_auth=success|failed` and a sanitized reason; we show it
+ * clearly, then strip the params so a refresh does not repeat it.
+ */
+function AuthResultBanner() {
+  const [result] = useState(() => {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    const value = params.get("fyers_auth");
+    if (value !== "success" && value !== "failed") return null;
+    return { ok: value === "success", reason: params.get("reason") };
+  });
+  useEffect(() => {
+    if (!result || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    params.delete("fyers_auth");
+    params.delete("reason");
+    const query = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+  }, [result]);
+  if (!result) return null;
+  return result.ok ? (
+    <p className="mb-3 rounded-lg border border-emerald-800/60 bg-emerald-950/30 p-3 text-sm text-emerald-200" role="status">
+      FYERS connected successfully. Live data is ready to use.
+    </p>
+  ) : (
+    <p className="mb-3 rounded-lg border border-rose-800/60 bg-rose-950/30 p-3 text-sm text-rose-200" role="alert">
+      FYERS login failed{result.reason ? `: ${result.reason}` : ". Review provider status below."}
+    </p>
   );
 }
 
@@ -212,6 +254,7 @@ export function ProviderStatusContent({
 }) {
   return (
     <>
+      <AuthResultBanner />
       {isError && <p className="text-sm text-rose-300">Unable to read provider status.</p>}
       {providers === undefined && !isError && <p className="text-sm text-slate-400">Loading provider status...</p>}
       {providers === null && !isError && <p className="text-sm text-slate-400">Provider status is currently unavailable.</p>}

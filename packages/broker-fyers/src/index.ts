@@ -191,12 +191,12 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   async completeAuth(input: AuthCompleteInput): Promise<ProviderStatus> {
-    if (input.error) {
-      this.status = { ...this.status, authState: "ERROR", error: `FYERS authorization failed: ${sanitizeError(input.error)}`, lastErrorAt: this.now().toISOString() };
-      return this.getStatus();
-    }
     if (!(await this.verifyState(input.state))) {
       this.status = { ...this.status, authState: "ERROR", error: "FYERS state mismatch, replay or expiry", lastErrorAt: this.now().toISOString() };
+      return this.getStatus();
+    }
+    if (input.error) {
+      this.status = { ...this.status, authState: "ERROR", error: `FYERS authorization failed: ${sanitizeError(input.error)}`, lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
     if (!input.code) {

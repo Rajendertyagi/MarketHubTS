@@ -77,11 +77,14 @@ export interface OnDemandInstrument {
   canonicalId: string;
   /** Provider-native key: Upstox `instrument_key` or FYERS `symbol`. */
   nativeIdentifier: string;
-  /**
-   * Provider response-key hint derived from a validated ACTIVE mapping
-   * (e.g. `SEGMENT:NATIVE_SYMBOL` for Upstox ISIN-key responses). Internal to
-   * the read path; never derived from an unvalidated/mismatched/inactive mapping.
-   */
+}
+
+/**
+ * Internal validated instrument. `responseKeyHint` is derived exclusively from a
+ * matching ACTIVE catalog mapping and must never be accepted from callers or
+ * echoed in failure responses.
+ */
+interface ValidatedOnDemandInstrument extends OnDemandInstrument {
   responseKeyHint?: string;
 }
 
@@ -235,7 +238,12 @@ function allFailures(
 ): OnDemandResult {
   return {
     snapshots: [],
-    failures: batch.map((instrument) => ({ ...instrument, reason, ...(status ? { status } : {}) }))
+    failures: batch.map((instrument) => ({
+      canonicalId: instrument.canonicalId,
+      nativeIdentifier: instrument.nativeIdentifier,
+      reason,
+      ...(status ? { status } : {})
+    }))
   };
 }
 
@@ -486,7 +494,7 @@ export class OnDemandQuoteService {
       if (canonicalId.trim() === "" || nativeIdentifier.trim() === "") {
         invalidInstrumentFailures.push({ canonicalId, nativeIdentifier, reason: "MALFORMED_RESPONSE" });
       } else {
-        instruments.push(instrument);
+        instruments.push({ canonicalId, nativeIdentifier });
       }
     }
     if (instruments.length === 0) return { snapshots: [], failures: invalidInstrumentFailures };
@@ -495,7 +503,7 @@ export class OnDemandQuoteService {
     // mapping for the supplied canonicalId before any credential read or provider
     // fetch. This prevents a mismatched pair from returning one instrument's data
     // under another instrument's identity.
-    const validatedInstruments: OnDemandInstrument[] = [];
+    const validatedInstruments: ValidatedOnDemandInstrument[] = [];
     const identityFailures: OnDemandFailure[] = [];
     const checks = await Promise.all(
       instruments.map(async (instrument) => {
@@ -505,11 +513,23 @@ export class OnDemandQuoteService {
     );
     for (const { instrument, mapping } of checks) {
       if (!mapping) {
-        identityFailures.push({ ...instrument, reason: "MAPPING_NOT_FOUND" });
+        identityFailures.push({
+          canonicalId: instrument.canonicalId,
+          nativeIdentifier: instrument.nativeIdentifier,
+          reason: "MAPPING_NOT_FOUND"
+        });
       } else if (mapping.canonicalId !== instrument.canonicalId) {
-        identityFailures.push({ ...instrument, reason: "MAPPING_MISMATCH" });
+        identityFailures.push({
+          canonicalId: instrument.canonicalId,
+          nativeIdentifier: instrument.nativeIdentifier,
+          reason: "MAPPING_MISMATCH"
+        });
       } else if (mapping.status !== "ACTIVE") {
-        identityFailures.push({ ...instrument, reason: "MAPPING_INACTIVE" });
+        identityFailures.push({
+          canonicalId: instrument.canonicalId,
+          nativeIdentifier: instrument.nativeIdentifier,
+          reason: "MAPPING_INACTIVE"
+        });
       } else {
         const responseKeyHint =
           typeof mapping.segment === "string" &&
@@ -518,9 +538,11 @@ export class OnDemandQuoteService {
           mapping.nativeSymbol !== ""
             ? `${mapping.segment}:${mapping.nativeSymbol}`
             : undefined;
-        validatedInstruments.push(
-          responseKeyHint !== undefined ? { ...instrument, responseKeyHint } : { ...instrument }
-        );
+        validatedInstruments.push({
+          canonicalId: instrument.canonicalId,
+          nativeIdentifier: instrument.nativeIdentifier,
+          ...(responseKeyHint !== undefined ? { responseKeyHint } : {})
+        });
       }
     }
 
@@ -585,7 +607,7 @@ export class OnDemandQuoteService {
   private async fetchBatch(
     provider: ProviderId,
     component: OnDemandComponent,
-    batch: OnDemandInstrument[],
+    batch: ValidatedOnDemandInstrument[],
     authorization: string
   ): Promise<OnDemandResult> {
     const receivedAtMs = this.now();
@@ -597,7 +619,7 @@ export class OnDemandQuoteService {
 
   private async fetchUpstox(
     component: OnDemandComponent,
-    batch: OnDemandInstrument[],
+    batch: ValidatedOnDemandInstrument[],
     authorization: string,
     receivedAtMs: number
   ): Promise<OnDemandResult> {
@@ -628,7 +650,11 @@ export class OnDemandQuoteService {
     for (const instrument of batch) {
       const raw = lookupUpstox(body.data, instrument.nativeIdentifier, instrument.responseKeyHint);
       if (raw === null) {
-        failures.push({ ...instrument, reason: "NO_DATA" });
+        failures.push({
+          canonicalId: instrument.canonicalId,
+          nativeIdentifier: instrument.nativeIdentifier,
+          reason: "NO_DATA"
+        });
         continue;
       }
       try {
@@ -637,19 +663,27 @@ export class OnDemandQuoteService {
             ? mapUpstoxQuote(instrument.canonicalId, raw, receivedAtMs)
             : mapUpstoxDepth(instrument.canonicalId, raw, receivedAtMs);
         if (component === "quote" && Object.keys(mapped.update.set).length === 0) {
-          failures.push({ ...instrument, reason: "NO_DATA" });
+          failures.push({
+            canonicalId: instrument.canonicalId,
+            nativeIdentifier: instrument.nativeIdentifier,
+            reason: "NO_DATA"
+          });
         } else {
           snapshots.push(mapped);
         }
       } catch {
-        failures.push({ ...instrument, reason: "MALFORMED_RESPONSE" });
+        failures.push({
+          canonicalId: instrument.canonicalId,
+          nativeIdentifier: instrument.nativeIdentifier,
+          reason: "MALFORMED_RESPONSE"
+        });
       }
     }
     return { snapshots, failures };
   }
 
   private async fetchFyersQuotes(
-    batch: OnDemandInstrument[],
+    batch: ValidatedOnDemandInstrument[],
     authorization: string,
     receivedAtMs: number
   ): Promise<OnDemandResult> {
@@ -694,14 +728,19 @@ export class OnDemandQuoteService {
     for (const instrument of batch) {
       const entry = bySymbol.get(instrument.nativeIdentifier);
       if (!entry) {
-        failures.push({ ...instrument, reason: "NO_DATA" });
+        failures.push({
+          canonicalId: instrument.canonicalId,
+          nativeIdentifier: instrument.nativeIdentifier,
+          reason: "NO_DATA"
+        });
         continue;
       }
       const status = typeof entry.s === "string" ? entry.s : "";
       if (status !== "ok") {
         const safe = safeStatus(status);
         failures.push({
-          ...instrument,
+          canonicalId: instrument.canonicalId,
+          nativeIdentifier: instrument.nativeIdentifier,
           reason: status === "no_data" ? "NO_DATA" : "SYMBOL_ERROR",
           ...(safe !== undefined ? { status: safe } : {})
         });
@@ -710,19 +749,27 @@ export class OnDemandQuoteService {
       try {
         const mapped = mapFyersQuote(instrument.canonicalId, entry, receivedAtMs);
         if (Object.keys(mapped.update.set).length === 0) {
-          failures.push({ ...instrument, reason: "NO_DATA" });
+          failures.push({
+            canonicalId: instrument.canonicalId,
+            nativeIdentifier: instrument.nativeIdentifier,
+            reason: "NO_DATA"
+          });
         } else {
           snapshots.push(mapped);
         }
       } catch {
-        failures.push({ ...instrument, reason: "MALFORMED_RESPONSE" });
+        failures.push({
+          canonicalId: instrument.canonicalId,
+          nativeIdentifier: instrument.nativeIdentifier,
+          reason: "MALFORMED_RESPONSE"
+        });
       }
     }
     return { snapshots, failures };
   }
 
   private async fetchFyersDepth(
-    batch: OnDemandInstrument[],
+    batch: ValidatedOnDemandInstrument[],
     authorization: string,
     receivedAtMs: number
   ): Promise<OnDemandResult> {

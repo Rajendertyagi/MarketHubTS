@@ -383,7 +383,7 @@ describe("G0-B — child refresh pipeline", () => {
   });
 
   test("IPC payload bound and no staging-file writes", () => {
-    expect(MAX_IPC_MESSAGE_BYTES).toBeLessThanOrEqual(8192);
+    expect(MAX_IPC_MESSAGE_BYTES).toBeLessThanOrEqual(256 * 1024);
     expect(parseChildMessage({
       type: "result", runId: "r", status: "COMPLETED", counts: { instrumentsUpserted: 8 }
     }).ok).toBe(true);

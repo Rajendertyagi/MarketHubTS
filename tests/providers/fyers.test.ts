@@ -177,4 +177,82 @@ describe("FYERS V3 non-trading adapter", () => {
     await adapter.validate();
     expect(calls.every((c) => !c.url.includes("/orders") && !c.url.includes("/positions"))).toBe(true);
   });
+
+  test("valid state + provider error returns sanitized FYERS error and consumes state", async () => {
+    const { adapter, calls } = setup();
+    const started = await adapter.startAuth();
+    const status = await adapter.completeAuth({ error: "access_denied", state: started.state });
+    expect(status.authState).toBe("ERROR");
+    expect(status.error).toContain("FYERS authorization failed");
+    expect(status.error).toContain("access_denied");
+    expect(status.error).not.toContain(started.state);
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(0);
+    // state consumed - replay must be rejected
+    const replay = await adapter.completeAuth({ error: "access_denied", state: started.state });
+    expect(replay.authState).toBe("ERROR");
+    expect(replay.error).toContain("state mismatch, replay or expiry");
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(0);
+  });
+
+  test("invalid state + provider error returns state-mismatch and triggers no token exchange", async () => {
+    const { adapter, calls } = setup();
+    await adapter.startAuth();
+    const status = await adapter.completeAuth({ error: "access_denied", state: "wrong-state" });
+    expect(status.authState).toBe("ERROR");
+    expect(status.error).toContain("state mismatch, replay or expiry");
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(0);
+  });
+
+  test("missing state + provider error returns state-mismatch and triggers no token exchange", async () => {
+    const { adapter, calls } = setup();
+    await adapter.startAuth();
+    const status = await adapter.completeAuth({ error: "access_denied" });
+    expect(status.authState).toBe("ERROR");
+    expect(status.error).toContain("state mismatch, replay or expiry");
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(0);
+  });
+
+  test("expired state + provider error returns state-mismatch and triggers no token exchange", async () => {
+    const { adapter, calls, setNow } = setup(new Date("2026-11-16T10:00:00.000Z"));
+    const started = await adapter.startAuth();
+    setNow(new Date("2026-11-16T10:06:00.000Z"));
+    const status = await adapter.completeAuth({ error: "access_denied", state: started.state });
+    expect(status.authState).toBe("ERROR");
+    expect(status.error).toContain("state mismatch, replay or expiry");
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(0);
+  });
+
+  test("replayed error callback is rejected as state-mismatch with no token exchange", async () => {
+    const { adapter, calls } = setup();
+    const started = await adapter.startAuth();
+    const first = await adapter.completeAuth({ error: "access_denied", state: started.state });
+    expect(first.authState).toBe("ERROR");
+    expect(first.error).toContain("FYERS authorization failed");
+    const second = await adapter.completeAuth({ error: "access_denied", state: started.state });
+    expect(second.authState).toBe("ERROR");
+    expect(second.error).toContain("state mismatch, replay or expiry");
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(0);
+  });
+
+  test("successful callback still works after state-first validation", async () => {
+    const { adapter, credentials, calls } = setup();
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+    const status = await adapter.completeAuth({ code: "single-use-code", state: started.state });
+    expect(status.authState).toBe("AUTHENTICATED");
+    expect(await credentials.get("FYERS", "access_token")).toBe("fyers-access-token");
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(1);
+  });
+
+  test("invalid callbacks never trigger token exchange", async () => {
+    const { adapter, calls, setNow } = setup(new Date("2026-11-16T10:00:00.000Z"));
+    const started = await adapter.startAuth();
+
+    await adapter.completeAuth({ error: "access_denied", state: "wrong-state" });
+    await adapter.completeAuth({ error: "access_denied" });
+    setNow(new Date("2026-11-16T10:06:00.000Z"));
+    await adapter.completeAuth({ error: "access_denied", state: started.state });
+
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(0);
+  });
 });

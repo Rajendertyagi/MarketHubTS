@@ -102,6 +102,18 @@
 
 ---
 
+> ## Reconciliation note (2026-11-30, revision 7) — historical planning instructions superseded by offline implementation; remaining work is authorized real-provider verification
+>
+> This plan is re-affirmed on **2026-11-30** against `develop` HEAD **`50c7619b105a19795e506db0ede0143ebe5fa625`** (`Add shared auth-state persistence and fix live Upstox data paths`). All 19 sections, the final recommendation, historical figures, official-source facts, locked gates (Stage G / M5 Phase 4B / M7 / Phase 3), G0 safeguards, plan-only status and every pre-existing reconciliation note are preserved. **No product scope, locked gate, or official-source fact is changed.** This pass is documentation-only; no source, test, schema, migration, dependency, manifest or config was changed; no commit/stage/push was performed.
+>
+> 1. **Historical planning instructions superseded.** The instructions in this plan that describe building G1/G2/G3 and WP5 providers (including the work-package build/implementation steps in §6–§7, §8 ordering as originally written, and related acceptance/build guidance) are **HISTORICAL PLANNING INSTRUCTIONS**. They are now superseded by the offline implementation recorded in current project status ([PROJECT_STATUS.md](PROJECT_STATUS.md) §11 and §12): the 12 M4 Stage G + M5 Phase 4B data-completion work packages are implemented offline (G1/G2/G3 driver bridges + locked factory; WP5A–D historical/option-chain providers; WP5F on-demand quote/depth; WP5I futures import; WP5G futures chain; WP5H SENSEX coverage; WP5E integration), with audit/hardening rounds closed. Local verification: `bun test` **1590 pass / 0 fail at `50c7619`; 1604 pass / 0 fail including the 14 hardening tests in the follow-up diff**, `bun run typecheck` / `bun run build` / `git diff --check` clean — **local verification, NOT CI** (CI has not run).
+> 2. **Remaining work is authorized real-provider verification, not rebuilding.** The remaining work is **AUTHORIZED REAL-PROVIDER VERIFICATION** of the already-completed offline implementations, not rebuilding them. Production drivers remain locked; no credentials, no live provider connection, no G4 activation, and no live REST verification have been performed as a standing production activation. Upstox-only live streaming and on-demand REST verification was performed reversibly under G4 authorization and reverted (evidence: `D:\Coding\OpenCode\user\tmp\opencode\G4_UPSTOX_EVIDENCE.md`; no secrets copied). FYERS real-provider verification remains gated/not done (token exchange `code -437` provider-side intermittent; requires user login). Stage G / M5 Phase 4B remain separately authorized and gated.
+> 3. **Revision 6 preserved.** The FYERS full API-process restart decision from revision 6 (2026-11-28) is preserved in full and remains in force: FYERS token rotation/expiry requires a full MarketHubTS API process restart; do not claim Upstox keeps streaming during FYERS rotation; do not confuse the G0 catalogue-refresh child process with the API/streaming process; no separate FYERS worker is introduced. This reconciliation note does not remove, weaken, or rewrite that decision.
+>
+> **Verification basis:** documentation-only; no source, test, schema, migration, dependency, manifest or config was changed; no commit/stage/push was performed. Pre-existing user work elsewhere in `docs/` was left untouched. Exact `git diff --check` and changed-file results are recorded in the accompanying report.
+
+---
+
 ## 1. Executive decision
 
 **Do not start M7 implementation yet.** MarketHubTS has substantial provider-independent infrastructure and offline adapter code, but it is not yet receiving live Upstox/FYERS data in its production application.
@@ -113,6 +125,8 @@ The next implementation programme is:
 3. **Test every path offline** with deterministic fixtures before any real provider connection is attempted.
 4. **Run ONE coordinated real-provider verification** covering both providers and all supported data types only after the complete integration is reviewed and explicitly authorized; then finish the coverage report and confirm WebUI/API/MCP receive the same data.
 5. Only then authorize **M7 â€” Watchlists, Alerts and Scanners** against verified data.
+
+> **Historical planning note (2026-11-30, rev 7):** Items 1–2 above are **historical planning instructions**. The corresponding offline implementations are complete and recorded in [PROJECT_STATUS.md](PROJECT_STATUS.md) §11–§12; remaining work is **authorized real-provider verification**, not rebuilding already-completed offline implementations. See reconciliation note (2026-11-30, revision 7) at the top of this document.
 
 The work must reuse the existing architecture. It must not introduce a parallel market-data service, duplicate provider-specific logic in the WebUI/MCP layers, or silently downgrade unsupported data.
 

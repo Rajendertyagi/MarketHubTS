@@ -55,7 +55,7 @@ describe("M6-B2 HTTP adapter", () => {
       expect(json.providers).toBeDefined();
       expect(json.providers.UPSTOX).toBeDefined();
       expect(json.providers.FYERS).toBeDefined();
-      expect(json.localManagement).toBe(true);
+      expect(json.localManagement).toBe(false);
     } finally { cleanup(); }
   });
 });

@@ -291,6 +291,7 @@ async function main() {
   const credentials = new SqliteCredentialStore(db, writeCoordinator ?? undefined);
   const settings = new SqliteProviderSettings(db, writeCoordinator ?? undefined);
   const authStates = new SqliteProviderAuthStateStore(db, writeCoordinator ?? undefined);
+  await authStates.purgeExpired();
   const providerConfig = providerConfigFromAppConfig(config);
   const registry = new ProviderRegistry();
   const upstox = new UpstoxAdapter({ credentials, settings, authStates, config: providerConfig });

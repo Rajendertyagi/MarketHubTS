@@ -25,6 +25,13 @@ import {
 
 /** Short bounded wait after a last-resort kill; G0-A has no transaction to unwind. */
 const EXIT_ESCALATION_TIMEOUT_MS = 1_000;
+/**
+ * Bounded deferral before exit-driven waiter rejection. On Windows/Bun the
+ * process-exit event can be observed before an already-queued IPC terminal
+ * message is delivered; deferring gives onIpc a chance to resolve the waiter.
+ * Genuine early exits with no terminal message still reject after this window.
+ */
+const EXIT_WAITER_REJECTION_DELAY_MS = 75;
 /** Bounded stderr tail retained for failure diagnostics (no large payloads). */
 const STDERR_CAPTURE_BYTES = 2_048;
 
@@ -360,7 +367,12 @@ export class CatalogRefreshChildManager {
   private rejectWaiters(run: ActiveRun, error: Error): void {
     for (const waiter of run.waiters.splice(0)) {
       clearTimeout(waiter.timer);
-      waiter.reject(error);
+      const already = run.messages.find((message) => waiter.types.includes(message.type));
+      if (already) {
+        waiter.resolve(already);
+      } else {
+        waiter.reject(error);
+      }
     }
   }
 
@@ -502,7 +514,7 @@ export class CatalogRefreshChildManager {
         const firstObservation = run.exitInfo === null;
         run.exitInfo = info;
         if (firstObservation) this.emit({ type: "exit", runId: request.runId, exit: info });
-        this.rejectWaiters(run, new ChildExitedError(info));
+        setTimeout(() => this.rejectWaiters(run, new ChildExitedError(info)), EXIT_WAITER_REJECTION_DELAY_MS);
       }
     });
     run.proc = proc;
@@ -517,7 +529,7 @@ export class CatalogRefreshChildManager {
         const info = readExitInfo(proc);
         run.exitInfo = info;
         this.emit({ type: "exit", runId: request.runId, exit: info });
-        this.rejectWaiters(run, new ChildExitedError(info));
+        setTimeout(() => this.rejectWaiters(run, new ChildExitedError(info)), EXIT_WAITER_REJECTION_DELAY_MS);
       }
     }).catch(() => {});
     this.emit({ type: "spawn", runId: request.runId, pid: proc.pid });

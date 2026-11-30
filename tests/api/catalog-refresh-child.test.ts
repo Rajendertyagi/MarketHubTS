@@ -143,10 +143,10 @@ describe("G0-A — child-process foundation", () => {
     }).ok).toBe(false);
     expect(parseParentMessage({ type: "unknown", runId: "r" }).ok).toBe(false);
 
-    const huge = { type: "pong", runId: "r", padding: "x".repeat(20_000) };
+    const huge = { type: "pong", runId: "r", padding: "x".repeat(MAX_IPC_MESSAGE_BYTES + 1) };
     expect(isIpcMessageWithinLimit(huge)).toBe(false);
     expect(ipcMessageByteLength(huge)).toBeGreaterThan(MAX_IPC_MESSAGE_BYTES);
-    expect(MAX_IPC_MESSAGE_BYTES).toBeLessThanOrEqual(8192);
+    expect(MAX_IPC_MESSAGE_BYTES).toBeLessThanOrEqual(256 * 1024);
     expect(ipcMessageByteLength(validReady)).toBeLessThan(MAX_IPC_MESSAGE_BYTES);
   });
 
@@ -268,6 +268,176 @@ describe("G0-A — child-process foundation", () => {
       expect(childSource).toContain("migrate: false");
     } finally {
       await manager.shutdown();
+      closeDatabaseHandle(parent);
+      await removeTempDirAsync(dir);
+    }
+  });
+
+  test("pipeline race: terminal result delivered at/after exit resolves successfully", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "g0a-race-ok-"));
+    const { dbPath, handle: parent } = makeDb(dir, "race.sqlite", true);
+    const originalSpawn = Bun.spawn;
+    try {
+      let capturedIpc: ((raw: unknown) => void) | undefined;
+      let capturedOnExit: ((child: any, code: number | null, signal: string | number | null) => void) | undefined;
+      let resolveExited!: (code: number) => void;
+      const exited = new Promise<number>((r) => { resolveExited = r; });
+      const sent: unknown[] = [];
+      const fakeProc: any = {
+        pid: 4242,
+        exitCode: null,
+        signalCode: null,
+        killed: false,
+        exited,
+        send: (msg: unknown) => { sent.push(msg); },
+        kill: () => { fakeProc.killed = true; fakeProc.exitCode = 137; fakeProc.signalCode = "SIGTERM"; resolveExited(137); },
+        stderr: null,
+      };
+
+      (Bun as any).spawn = (_args: unknown, opts: any) => {
+        capturedIpc = opts.ipc;
+        capturedOnExit = opts.onExit;
+        return fakeProc;
+      };
+
+      const manager = new CatalogRefreshChildManager({
+        dbPath,
+        mode: "pipeline",
+        pipelineExitTimeoutMs: 5_000,
+        messageTimeoutMs: 2_000,
+      });
+
+      const runPromise = manager.requestRefresh({
+        runId: "race-run",
+        provider: "UPSTOX",
+        nowIso: new Date().toISOString(),
+        intentKey: "race",
+        generation: 1,
+      });
+
+      // Let the manager send refresh and install handlers.
+      await Bun.sleep(10);
+      expect(capturedIpc).toBeDefined();
+      expect(capturedOnExit).toBeDefined();
+
+      // Child reports ready.
+      capturedIpc!({
+        type: "ready",
+        runId: "race-run",
+        pid: 4242,
+        dbPath: resolveDatabasePath(dbPath),
+        journalMode: "wal",
+        sqliteVersion: process.versions.sqlite ?? "3.54.1",
+      });
+      await Bun.sleep(10);
+
+      // Child requests txn grant; manager will auto-grant and send txn-granted.
+      capturedIpc!({ type: "txn-starting", runId: "race-run" });
+      await Bun.sleep(20);
+
+      // Race: exit fires, then terminal result arrives in the same tick.
+      fakeProc.exitCode = 0;
+      fakeProc.signalCode = null;
+      capturedOnExit!(fakeProc, 0, null);
+      resolveExited(0);
+      capturedIpc!({
+        type: "result",
+        runId: "race-run",
+        status: "COMPLETED",
+        counts: { instrumentsUpserted: 1 },
+      });
+
+      const result = await runPromise;
+      expect(result.ok).toBe(true);
+      expect(result.error).toBeUndefined();
+      expect(result.terminal?.type).toBe("result");
+      if (result.terminal?.type === "result") {
+        expect(result.terminal.status).toBe("COMPLETED");
+      }
+      expect(result.exit.code).toBe(0);
+
+      await manager.shutdown();
+    } finally {
+      (Bun as any).spawn = originalSpawn;
+      closeDatabaseHandle(parent);
+      await removeTempDirAsync(dir);
+    }
+  });
+
+  test("pipeline race: exit with no terminal message rejects after deferral", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "g0a-race-fail-"));
+    const { dbPath, handle: parent } = makeDb(dir, "racefail.sqlite", true);
+    const originalSpawn = Bun.spawn;
+    try {
+      let capturedIpc: ((raw: unknown) => void) | undefined;
+      let capturedOnExit: ((child: any, code: number | null, signal: string | number | null) => void) | undefined;
+      let resolveExited!: (code: number) => void;
+      const exited = new Promise<number>((r) => { resolveExited = r; });
+      const fakeProc: any = {
+        pid: 4343,
+        exitCode: null,
+        signalCode: null,
+        killed: false,
+        exited,
+        send: (_msg: unknown) => {},
+        kill: () => { fakeProc.killed = true; },
+        stderr: null,
+      };
+
+      (Bun as any).spawn = (_args: unknown, opts: any) => {
+        capturedIpc = opts.ipc;
+        capturedOnExit = opts.onExit;
+        return fakeProc;
+      };
+
+      const manager = new CatalogRefreshChildManager({
+        dbPath,
+        mode: "pipeline",
+        pipelineExitTimeoutMs: 5_000,
+        messageTimeoutMs: 2_000,
+      });
+
+      const runPromise = manager.requestRefresh({
+        runId: "race-fail-run",
+        provider: "UPSTOX",
+        nowIso: new Date().toISOString(),
+        intentKey: "race-fail",
+        generation: 1,
+      });
+
+      await Bun.sleep(10);
+      capturedIpc!({
+        type: "ready",
+        runId: "race-fail-run",
+        pid: 4343,
+        dbPath: resolveDatabasePath(dbPath),
+        journalMode: "wal",
+        sqliteVersion: process.versions.sqlite ?? "3.54.1",
+      });
+      await Bun.sleep(10);
+      capturedIpc!({ type: "txn-starting", runId: "race-fail-run" });
+      await Bun.sleep(20);
+
+      // Exit with no terminal message.
+      fakeProc.exitCode = 1;
+      fakeProc.signalCode = null;
+      capturedOnExit!(fakeProc, 1, null);
+      resolveExited(1);
+
+      const result = await runPromise;
+      expect(result.ok).toBe(false);
+      expect(result.terminal).toBeUndefined();
+      // Should report exit/failure, not hang.
+      expect(result.error).toBeDefined();
+      expect(
+        result.error!.includes("ChildExitedError") ||
+        result.error!.includes("child exited") ||
+        result.error!.includes("terminal result message")
+      ).toBe(true);
+
+      await manager.shutdown();
+    } finally {
+      (Bun as any).spawn = originalSpawn;
       closeDatabaseHandle(parent);
       await removeTempDirAsync(dir);
     }

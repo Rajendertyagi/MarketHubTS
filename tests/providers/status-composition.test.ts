@@ -72,7 +72,7 @@ describe("GET /api/providers/status composition", () => {
       expect(res.status).toBe(200);
       const json = await res.json();
       expect(Object.keys(json).sort()).toEqual(["localManagement", "note", "providers"]);
-      expect(json.localManagement).toBe(true);
+      expect(json.localManagement).toBe(false);
       expect(providerStatusMapSchema.safeParse(json.providers).success).toBe(true);
     } finally { h.cleanup(); }
   });

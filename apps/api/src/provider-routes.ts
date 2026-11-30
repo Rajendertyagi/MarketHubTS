@@ -9,10 +9,9 @@ import {
   type ProviderSettings,
   type ProviderStatus
 } from "@markethub/contracts";
-import type { MarketDataService, ProviderRegistry } from "@markethub/market-core";
+import { sanitizeError, type MarketDataService, type ProviderRegistry } from "@markethub/market-core";
 import type { UpstoxAdapter } from "@markethub/broker-upstox";
 import type { FyersAdapter } from "@markethub/broker-fyers";
-import { isLocalPeer } from "./lib/net";
 import { runInteractiveWrite, writeBusyResponse, type ApiWriteGuard } from "./catalog-write-coordinator";
 
 export interface ProviderRouteDependencies {
@@ -53,26 +52,9 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
   app.get("/api/providers/status", (c) => {
     return c.json(providerStatusesResponseSchema.parse({
       providers: composeProviderStatuses(deps),
-      localManagement: true,
-      note: "Credential management and authentication must be performed locally on the application host."
+      localManagement: false,
+      note: "Provider configuration and credential management are available to LAN clients when the application is reachable over LAN."
     }));
-  });
-
-  // Credential-changing routes are local-owner only (single simple peer check).
-  app.use("/api/provider/*", async (c, next) => {
-    if (c.req.method === "GET" && c.req.path.endsWith("/callback")) {
-      // FYERS callback: loopback-only, validated below.
-    }
-    if (!isLocalPeer(c.req.raw, c.env)) {
-      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Provider management is local-owner only" }), 403);
-    }
-    await next();
-  });
-  app.use("/api/credentials/*", async (c, next) => {
-    if (!isLocalPeer(c.req.raw, c.env)) {
-      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Credential management is local-owner only" }), 403);
-    }
-    await next();
   });
 
   if (deps.upstox && deps.credentials) {
@@ -139,9 +121,22 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
     });
 
     app.get("/api/provider/fyers/callback", async (c) => {
-      const code = c.req.query("code");
+      // FYERS returns `auth_code` as the authorization code and `code` as a
+      // numeric response status (e.g. 200). Never pass the numeric status as
+      // the authorization code.
+      const authCode = c.req.query("auth_code");
       const state = c.req.query("state");
-      const error = c.req.query("error");
+      const s = c.req.query("s");
+      const message = c.req.query("message");
+      let code: string | undefined;
+      let error: string | undefined;
+      if (s === "ok" && authCode) {
+        code = authCode;
+      } else if (s === "error") {
+        error = message || "FYERS authorization failed";
+      } else {
+        error = s === "ok" ? "FYERS authorization code missing" : "FYERS callback status missing or invalid";
+      }
       // G0-C #13: one scope spans credentials.set + settings.set + credentials.delete.
       const status = await runInteractiveWrite(deps.writeGuard, () => deps.fyers!.completeAuth({
         ...(code ? { code } : {}),
@@ -150,7 +145,12 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
       }));
       if (status instanceof Response) return status;
       const ok = status.authState === "AUTHENTICATED";
-      return c.html(`<!doctype html><title>MarketHubTS</title><p>${ok ? "FYERS authentication completed. You can close this window." : "FYERS authentication failed. Review provider status in the app."}</p>`);
+      // Standard redirect flow: bring the user back to the WebUI with a clear
+      // one-shot result banner. Only a short sanitized reason crosses the URL.
+      const reason = ok ? "" : sanitizeError(status.error ?? "login failed").slice(0, 120);
+      const query = new URLSearchParams({ fyers_auth: ok ? "success" : "failed" });
+      if (reason) query.set("reason", reason);
+      return c.redirect(`/?${query.toString()}`, 303);
     });
   }
 

@@ -113,16 +113,40 @@ export function fenceRepository(
 }
 
 /**
+ * Default child IPC send seam. Returns true when the message was handed to
+ * `process.send`, false when there is no IPC channel or the message exceeded
+ * the hard size bound. Oversized messages are never silently dropped: a bounded,
+ * control-character-free diagnostic is emitted to stderr (type + bytes only, no
+ * message contents).
+ */
+export function sendIpcMessage(message: unknown): boolean {
+  if (typeof process.send !== "function") return false;
+  const bytes = ipcMessageByteLength(message);
+  if (bytes > MAX_IPC_MESSAGE_BYTES) {
+    const rawType =
+      message && typeof message === "object" && "type" in message
+        ? (message as { type?: unknown }).type
+        : undefined;
+    const type =
+      typeof rawType === "string"
+        ? rawType.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 64)
+        : "unknown";
+    console.error(
+      `IPC message dropped: type=${type} bytes=${Number.isFinite(bytes) ? bytes : "nonserializable"} limit=${MAX_IPC_MESSAGE_BYTES}`
+    );
+    return false;
+  }
+  process.send(message);
+  return true;
+}
+
+/**
  * Install the child message handler. Must be called synchronously at module
  * startup so messages sent immediately after spawn are never dropped.
  */
 export function installChildPipeline(options: ChildPipelineOptions = {}): void {
   const fetchFn: MasterFetch = options.fetchFn ?? ((input, init) => fetch(input, init));
-  const send = options.send ?? ((message: unknown) => {
-    if (typeof process.send !== "function") return;
-    if (ipcMessageByteLength(message) > MAX_IPC_MESSAGE_BYTES) return;
-    process.send(message);
-  });
+  const send = options.send ?? sendIpcMessage;
   const grantTimeoutMs = options.grantTimeoutMs ?? DEFAULT_GRANT_TIMEOUT_MS;
 
   const argvDbPath = process.argv[2] ?? null;

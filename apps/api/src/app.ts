@@ -142,7 +142,7 @@ function corsOrigin(config: AppConfig) {
   return (origin: string) => (isAllowedCorsOrigin(origin, config) ? origin : undefined);
 }
 
-/** Simple local-owner check for credential-changing routes. No app-level login. */
+/** Application composition root. Provider/credential routes are LAN-reachable when LAN binding is enabled; no app-level login. */
 export function createApp(deps: AppDependencies) {
   const app = new Hono();
 

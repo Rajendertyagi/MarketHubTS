@@ -15,8 +15,16 @@
 import { z } from "zod";
 import { providerIdSchema } from "@markethub/contracts";
 
-/** Hard bound on any single IPC message (bytes, JSON encoded). */
-export const MAX_IPC_MESSAGE_BYTES = 4096;
+/**
+ * Hard bound on any single IPC message (bytes, JSON encoded).
+ *
+ * Must cover the largest schema-valid message (e.g. a `result` with 64
+ * conflicts of 300 chars each plus counts/error/sourceVersion/generation
+ * overhead). Keep this a hard bound — still small, no large object graphs —
+ * but never below the schema maximum, otherwise schema-valid terminal
+ * messages are silently dropped and the parent reports a spurious exit.
+ */
+export const MAX_IPC_MESSAGE_BYTES = 65_536;
 
 const runId = z.string().min(1).max(128);
 const dbPath = z.string().min(1).max(1024);

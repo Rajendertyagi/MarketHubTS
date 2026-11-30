@@ -841,4 +841,84 @@ describe("OnDemandQuoteService — WP5F dedicated non-live read path", () => {
     expect(result.failures).toEqual([{ canonicalId, nativeIdentifier, reason: "NO_DATA" }]);
     expect(fetch.calls.length).toBe(1);
   });
+
+  test("WP5F: caller-supplied responseKeyHint is ignored; validated mapping hint wins", async () => {
+    const canonicalId = "canon|NSE_EQ|INE585B01010";
+    const nativeIdentifier = "NSE_EQ|INE585B01010";
+    const catalog = new FakeCatalog([
+      {
+        provider: "UPSTOX",
+        nativeIdentifier,
+        canonicalId,
+        status: "ACTIVE",
+        segment: "NSE_EQ",
+        nativeSymbol: "MARUTI"
+      }
+    ]);
+    const { fetch } = upstoxHarness(() =>
+      json({
+        status: "success",
+        data: {
+          "NSE_EQ:MARUTI": { last_price: 13765 },
+          "NSE_EQ:OTHERSYMBOL": { last_price: 1 }
+        }
+      })
+    );
+    const svc = new OnDemandQuoteService({
+      credentials: new FakeCredentials("upstox-token"),
+      catalog: catalog.asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
+    const result = await svc.read({
+      provider: "UPSTOX",
+      component: "quote",
+      instruments: [{ canonicalId, nativeIdentifier, responseKeyHint: "NSE_EQ:OTHERSYMBOL" } as any]
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.snapshots).toHaveLength(1);
+    expect(result.snapshots[0]!.update.canonicalId).toBe(canonicalId);
+    expect(result.snapshots[0]!.update.set.ltp?.value).toBe(13765);
+    expect(fetch.calls.length).toBe(1);
+  });
+
+  test("WP5F: failure responses never contain responseKeyHint even when caller supplies one", async () => {
+    const canonicalId = "canon|NSE_EQ|INE585B01010";
+    const nativeIdentifier = "NSE_EQ|INE585B01010";
+    const catalog = new FakeCatalog([
+      {
+        provider: "UPSTOX",
+        nativeIdentifier,
+        canonicalId,
+        status: "ACTIVE",
+        segment: "NSE_EQ"
+        // nativeSymbol intentionally absent -> NO_DATA
+      }
+    ]);
+    const { fetch } = upstoxHarness(() =>
+      json({
+        status: "success",
+        data: {
+          "NSE_EQ:OTHERSYMBOL": { last_price: 1 }
+        }
+      })
+    );
+    const svc = new OnDemandQuoteService({
+      credentials: new FakeCredentials("upstox-token"),
+      catalog: catalog.asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
+    const result = await svc.read({
+      provider: "UPSTOX",
+      component: "quote",
+      instruments: [{ canonicalId, nativeIdentifier, responseKeyHint: "NSE_EQ:OTHERSYMBOL" } as any]
+    });
+    expect(result.snapshots).toEqual([]);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0]).toEqual({ canonicalId, nativeIdentifier, reason: "NO_DATA" });
+    expect(Object.keys(result.failures[0]!)).toEqual(["canonicalId", "nativeIdentifier", "reason"]);
+    expect("responseKeyHint" in result.failures[0]!).toBe(false);
+    expect(fetch.calls.length).toBe(1);
+  });
 });
