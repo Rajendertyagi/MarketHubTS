@@ -396,14 +396,19 @@ async function main() {
     reconnect: { maxAttempts: policy.reconnectMaxAttempts, baseDelayMs: policy.reconnectBaseDelayMs }
   };
   // G3: both runtimes obtain their driver from the explicit-mode factory.
-  // Production passes "locked" for both providers, so no SDK, socket,
-  // credential read or live connection is constructed at startup. The single
-  // coordinator and the shutdown/G0 drain ordering are unchanged.
+  // Production keeps Upstox locked (no SDK, socket, credential read or live
+  // connection) and runs FYERS live with the existing credential store and
+  // persisted App ID. REST provider registration and M5 read services remain
+  // locked. The single coordinator and the shutdown/G0 drain ordering are
+  // unchanged.
   const upstoxRuntime = new StreamSupervisor({
     ...runtimeOptions, provider: "UPSTOX", createDriver: () => createUpstoxDriver({ mode: "locked" })
   });
   const fyersRuntime = new StreamSupervisor({
-    ...runtimeOptions, provider: "FYERS", createDriver: () => createFyersDriver({ mode: "locked" })
+    ...runtimeOptions, provider: "FYERS", createDriver: () => createFyersDriver({
+      mode: "live", credentials,
+      ...(providerConfig.fyersAppId ? { appId: providerConfig.fyersAppId } : {})
+    })
   });
   coordinator = new SubscriptionCoordinator({
     service, subscriptions, catalog,

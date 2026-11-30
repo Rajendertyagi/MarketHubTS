@@ -197,12 +197,18 @@ describe("WP5E — locked-by-default composition seam", () => {
     expect(reads.futuresChain).not.toBeNull();
   });
 
-  test("production streaming drivers remain locked", () => {
+  test("production composition: FYERS live, Upstox locked, REST/M5 locked", () => {
     const source = readFileSync(join(process.cwd(), "apps/api/src/index.ts"), "utf8");
+    // Upstox streaming stays locked.
     expect(source).toContain('createUpstoxDriver({ mode: "locked" })');
-    expect(source).toContain('createFyersDriver({ mode: "locked" })');
     expect(source).not.toContain('createUpstoxDriver({ mode: "live"');
-    expect(source).not.toContain('createFyersDriver({ mode: "live"');
+    // FYERS streaming is live with the existing credentials and persisted App ID.
+    expect(source).toMatch(/createFyersDriver\(\{\s*mode: "live", credentials,/);
+    expect(source).toContain('providerConfig.fyersAppId ? { appId: providerConfig.fyersAppId } : {}');
+    expect(source).not.toContain('createFyersDriver({ mode: "locked" })');
+    // REST provider registration and M5 read services remain locked.
+    expect(source).toContain('createRestProviderRegistration({ mode: "locked" })');
+    expect(source).toContain('createM5ReadServices({ mode: "locked", catalog })');
   });
 });
 

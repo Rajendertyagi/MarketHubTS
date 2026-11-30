@@ -211,13 +211,18 @@ const INDEX_FILE = join(import.meta.dir, "../../apps/api/src/index.ts");
 const indexSource = readFileSync(INDEX_FILE, "utf8");
 
 describe("production composition invariants (source-level, exact index.ts)", () => {
-  test("exactly one supervisor per provider and one coordinator; both use locked factory mode", () => {
+  test("exactly one supervisor per provider and one coordinator; Upstox locked, FYERS live", () => {
     expect(indexSource.match(/new StreamSupervisor\(/g) ?? []).toHaveLength(2);
     expect(indexSource.match(/new SubscriptionCoordinator\(/g) ?? []).toHaveLength(1);
+    // Upstox remains locked: no SDK, socket or credential read at startup.
     expect(indexSource).toContain('createDriver: () => createUpstoxDriver({ mode: "locked" })');
-    expect(indexSource).toContain('createDriver: () => createFyersDriver({ mode: "locked" })');
+    // FYERS is live with the existing credential store and persisted App ID.
+    expect(indexSource).toMatch(/createDriver: \(\) => createFyersDriver\(\{\s*mode: "live", credentials,/);
+    expect(indexSource).toMatch(/createFyersDriver\(\{\s*mode: "live", credentials,\s*\.\.\.\(providerConfig\.fyersAppId \? \{ appId: providerConfig\.fyersAppId \} : \{\}\)/);
     expect(indexSource).not.toContain("new LockedProviderDriver(");
-    expect(indexSource).not.toContain('mode: "live"');
+    // REST and M5 read paths remain locked.
+    expect(indexSource).toContain('createRestProviderRegistration({ mode: "locked" })');
+    expect(indexSource).toContain('createM5ReadServices({ mode: "locked", catalog })');
   });
 
   test("shutdown order and G0 drain are unchanged", () => {
