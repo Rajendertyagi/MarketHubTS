@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderConfig } from "../../packages/contracts/src/index";
-import { openDatabase, SqliteCredentialStore } from "../../packages/database/src/index";
+import { openDatabase, SqliteCredentialStore, SqliteProviderAuthStateStore } from "../../packages/database/src/index";
 import {
   FYERS_AUTH_URL,
   FYERS_LOGOUT_URL,
@@ -17,13 +17,15 @@ import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
 const dirs: string[] = [];
 const handles: Array<{ close: () => void }> = [];
 
-function setup(now = new Date("2026-11-16T10:00:00.000Z")) {
+function setup(initialNow = new Date("2026-11-16T10:00:00.000Z")) {
+  let now = initialNow;
   const dir = join(tmpdir(), `mh-fyers-${crypto.randomUUID()}`);
   mkdirSync(dir, { recursive: true });
   dirs.push(dir);
   const handle = openDatabase({ dbPath: join(dir, "data", "markethub.sqlite"), migrate: true });
   handles.push(handle);
   const credentials = new SqliteCredentialStore(handle);
+  const authStates = new SqliteProviderAuthStateStore(handle, undefined, () => now.getTime());
   const config: ProviderConfig = {
     enabled: true,
     fyersAppId: "TESTAPP-100",
@@ -32,6 +34,7 @@ function setup(now = new Date("2026-11-16T10:00:00.000Z")) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const adapter = new FyersAdapter({
     credentials,
+    authStates,
     config,
     now: () => now,
     fetchImpl: async (url, init) => {
@@ -45,7 +48,7 @@ function setup(now = new Date("2026-11-16T10:00:00.000Z")) {
       return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
     }
   });
-  return { adapter, credentials, calls, dir, config };
+  return { adapter, credentials, authStates, calls, dir, config, handle, setNow: (next: Date) => { now = next; } };
 }
 
 afterEach(() => {
@@ -67,14 +70,14 @@ describe("FYERS V3 non-trading adapter", () => {
   test("state mismatch, replay and expiry are rejected", async () => {
     const { adapter } = setup();
     const started = await adapter.startAuth();
-    expect(adapter.verifyState("wrong-state")).toBe(false);
-    expect(adapter.verifyState(started.state)).toBe(true);
-    expect(adapter.verifyState(started.state)).toBe(false); // replay
+    expect(await adapter.verifyState("wrong-state")).toBe(false);
+    expect(await adapter.verifyState(started.state)).toBe(true);
+    expect(await adapter.verifyState(started.state)).toBe(false); // replay
 
     const expired = setup(new Date("2026-11-16T10:00:00.000Z"));
     const s = await expired.adapter.startAuth();
-    (expired.adapter as any).now = () => new Date("2026-11-16T10:06:00.000Z");
-    expect(expired.adapter.verifyState(s.state)).toBe(false);
+    expired.setNow(new Date("2026-11-16T10:06:00.000Z"));
+    expect(await expired.adapter.verifyState(s.state)).toBe(false);
   });
 
   test("successful code exchange stores encrypted token and computes appIdHash", async () => {
@@ -102,6 +105,26 @@ describe("FYERS V3 non-trading adapter", () => {
     expect(status.error).toContain("invalid code");
   });
 
+  test("token exchange error includes numeric FYERS code without leaking secrets", async () => {
+    const { adapter } = setup();
+    const appSecret = "top-secret-app-secret";
+    const authCode = "single-use-auth-code";
+    await adapter.setAppSecret(appSecret);
+    const started = await adapter.startAuth();
+    (adapter as any).fetchImpl = async () => new Response(
+      JSON.stringify({ s: "error", code: -16, message: "invalid auth code" }),
+      { status: 400 }
+    );
+    const status = await adapter.completeAuth({ code: authCode, state: started.state });
+    expect(status.authState).toBe("ERROR");
+    expect(status.error).toContain("code -16");
+    expect(status.error).toContain("invalid auth code");
+    expect(status.error).not.toContain(appSecret);
+    expect(status.error).not.toContain(authCode);
+    expect(status.error).not.toContain("fyers-access-token");
+    expect(status.error).not.toContain("appIdHash");
+  });
+
   test("token validation discards profile PII and reports expiry", async () => {
     const { adapter, credentials } = setup();
     await credentials.set("FYERS", "access_token", "fyers-access-token");
@@ -115,10 +138,10 @@ describe("FYERS V3 non-trading adapter", () => {
 
   test("6:30 AM IST expiry is testable and maps to EXPIRED", async () => {
     expect(nextIstExpiry(new Date("2026-11-16T01:00:00.000Z")).toISOString()).toBe("2026-11-17T01:00:00.000Z");
-    const { adapter, credentials } = setup(new Date("2026-11-16T01:00:00.000Z"));
+    const { adapter, credentials, setNow } = setup(new Date("2026-11-16T01:00:00.000Z"));
     await credentials.set("FYERS", "access_token", "token");
     (adapter as any).tokenExpiresAt = "2026-11-16T01:00:00.000Z";
-    (adapter as any).now = () => new Date("2026-11-16T01:01:00.000Z");
+    setNow(new Date("2026-11-16T01:01:00.000Z"));
     const status = await adapter.validate();
     expect(status.authState).toBe("EXPIRED");
     expect(status.error).toContain("06:30");

@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderConfig } from "../../packages/contracts/src/index";
-import { openDatabase, SqliteCredentialStore } from "../../packages/database/src/index";
+import { openDatabase, SqliteCredentialStore, SqliteProviderAuthStateStore } from "../../packages/database/src/index";
 import { ProviderRegistry } from "../../packages/market-core/src/index";
 import { UpstoxAdapter } from "../../packages/broker-upstox/src/index";
 import { FyersAdapter } from "../../packages/broker-fyers/src/index";
@@ -19,6 +19,7 @@ function setup() {
   const handle = openDatabase({ dbPath: join(dir, "data", "markethub.sqlite"), migrate: true });
   handles.push(handle);
   const credentials = new SqliteCredentialStore(handle);
+  const authStates = new SqliteProviderAuthStateStore(handle, undefined, () => new Date("2026-11-16T10:00:00.000Z").getTime());
   const config: ProviderConfig = {
     enabled: true,
     fyersAppId: "APP-100",
@@ -26,11 +27,11 @@ function setup() {
   };
   const registry = new ProviderRegistry({ now: () => new Date("2026-11-16T10:00:00.000Z") });
   const upstox = new UpstoxAdapter({
-    credentials, config, now: () => new Date("2026-11-16T10:00:00.000Z"),
+    credentials, authStates, config, now: () => new Date("2026-11-16T10:00:00.000Z"),
     fetchImpl: async () => new Response(JSON.stringify({ status: "success", data: { exchange: "NSE", status: "NORMAL_OPEN" } }), { status: 200 })
   });
   const fyers = new FyersAdapter({
-    credentials, config, now: () => new Date("2026-11-16T10:00:00.000Z"),
+    credentials, authStates, config, now: () => new Date("2026-11-16T10:00:00.000Z"),
     fetchImpl: async (url: string) => {
       if (url.includes("validate-authcode")) return new Response(JSON.stringify({ s: "ok", code: 200, access_token: "f-token" }), { status: 200 });
       return new Response(JSON.stringify({ s: "ok", code: 200, data: {} }), { status: 200 });
@@ -38,7 +39,7 @@ function setup() {
   });
   registry.register(upstox);
   registry.register(fyers);
-  return { registry, upstox, fyers, credentials, dir };
+  return { registry, upstox, fyers, credentials, authStates, dir };
 }
 
 async function configureBoth(upstox: UpstoxAdapter, fyers: FyersAdapter) {

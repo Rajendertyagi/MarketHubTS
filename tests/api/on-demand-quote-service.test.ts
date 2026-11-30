@@ -765,4 +765,80 @@ describe("OnDemandQuoteService — WP5F dedicated non-live read path", () => {
     expect(result.snapshots[0]!.update.provenance.source).toBe(ON_DEMAND_PROVENANCE_SOURCE);
     expect(fetch.calls.length).toBe(1);
   });
+
+  test("WP5F: Upstox ISIN-key response keyed by SEGMENT:NATIVE_SYMBOL resolves via validated mapping hint", async () => {
+    const canonicalId = "canon|NSE_EQ|INE585B01010";
+    const nativeIdentifier = "NSE_EQ|INE585B01010";
+    const catalog = new FakeCatalog([
+      {
+        provider: "UPSTOX",
+        nativeIdentifier,
+        canonicalId,
+        status: "ACTIVE",
+        segment: "NSE_EQ",
+        nativeSymbol: "MARUTI"
+      }
+    ]);
+    const { fetch } = upstoxHarness(() =>
+      json({
+        status: "success",
+        data: {
+          "NSE_EQ:MARUTI": { last_price: 13765 }
+        }
+      })
+    );
+    const svc = new OnDemandQuoteService({
+      credentials: new FakeCredentials("upstox-token"),
+      catalog: catalog.asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
+    const result = await svc.read({
+      provider: "UPSTOX",
+      component: "quote",
+      instruments: [{ canonicalId, nativeIdentifier }]
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.snapshots).toHaveLength(1);
+    expect(result.snapshots[0]!.update.canonicalId).toBe(canonicalId);
+    expect(result.snapshots[0]!.update.set.ltp?.value).toBe(13765);
+    expect(fetch.calls.length).toBe(1);
+  });
+
+  test("WP5F: Upstox ISIN-key response without nativeSymbol mapping hint remains NO_DATA", async () => {
+    const canonicalId = "canon|NSE_EQ|INE585B01010";
+    const nativeIdentifier = "NSE_EQ|INE585B01010";
+    const catalog = new FakeCatalog([
+      {
+        provider: "UPSTOX",
+        nativeIdentifier,
+        canonicalId,
+        status: "ACTIVE",
+        segment: "NSE_EQ"
+        // nativeSymbol intentionally absent
+      }
+    ]);
+    const { fetch } = upstoxHarness(() =>
+      json({
+        status: "success",
+        data: {
+          "NSE_EQ:MARUTI": { last_price: 13765 }
+        }
+      })
+    );
+    const svc = new OnDemandQuoteService({
+      credentials: new FakeCredentials("upstox-token"),
+      catalog: catalog.asRepository(),
+      fetchImpl: fetch.handler,
+      now: () => NOW
+    });
+    const result = await svc.read({
+      provider: "UPSTOX",
+      component: "quote",
+      instruments: [{ canonicalId, nativeIdentifier }]
+    });
+    expect(result.snapshots).toEqual([]);
+    expect(result.failures).toEqual([{ canonicalId, nativeIdentifier, reason: "NO_DATA" }]);
+    expect(fetch.calls.length).toBe(1);
+  });
 });

@@ -741,4 +741,26 @@ describe("Additional A/B/C — partial failure, mode normalization, feed types",
     expect(h.observations.length).toBe(2); // no observation for unknown type
     expect(h.states.some((x) => x.state === "ERROR")).toBe(true);
   });
+
+  test("real wire shape: initial_feed with omitted proto3 default type is accepted", async () => {
+    const h = setup();
+    await configure(h.stream, h.credentials);
+    await h.stream.start([{ instrumentKey: NIFTY_KEY, canonicalId: NIFTY_CANONICAL }], cbs(h));
+    const s = h.streamers[0]!;
+    await s.open();
+    await Bun.sleep(20);
+    const feed = { [NIFTY_KEY]: { ltpc: { ltp: 26188.1, ltt: NOW, ltq: 75, cp: 26216.05 }, requestMode: 0 } };
+    // Reproduce real Upstox V3 wire: field 1 (type, default initial_feed=0) is
+    // absent, so protobufjs toJSON() omits it. sdkSerialize() cannot reproduce
+    // this because FeedResponse.create({type:0}) sets type as an own property.
+    const wire = JSON.stringify(
+      FeedResponse.decode(FeedResponse.encode(FeedResponse.create({ currentTs: NOW, feeds: feed })).finish())
+    );
+    expect(wire).not.toContain('"type"');
+    s.emit("message", wire);
+    expect(h.observations.length).toBe(1);
+    expect(h.observations[0]!.canonicalId).toBe(NIFTY_CANONICAL);
+    expect(h.observations[0]!.value.ltp).toBe(26188.1);
+    expect(h.states.some((x) => x.state === "ERROR")).toBe(false);
+  });
 });

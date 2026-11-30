@@ -130,7 +130,8 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
 
     app.post("/api/provider/fyers/auth/start", async (c) => {
       try {
-        const result = await deps.fyers!.startAuth();
+        const result = await runInteractiveWrite(deps.writeGuard, () => deps.fyers!.startAuth());
+        if (result instanceof Response) return result;
         return c.json({ authorizationUrl: result.authorizationUrl, expiresAt: result.expiresAt });
       } catch (error) {
         return c.json(apiErrorSchema.parse({ error: "auth_error", message: error instanceof Error ? error.message : String(error) }), 400);

@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderConfig } from "../../packages/contracts/src/index";
-import { openDatabase, resolveCredentialKeyPath, SqliteCredentialStore } from "../../packages/database/src/index";
+import { openDatabase, resolveCredentialKeyPath, SqliteCredentialStore, SqliteProviderAuthStateStore } from "../../packages/database/src/index";
 import { ProviderRegistry, fetchWithRetry, fetchWithTimeout } from "../../packages/market-core/src/index";
 import { UpstoxAdapter } from "../../packages/broker-upstox/src/index";
 import { FyersAdapter, nextIstExpiry } from "../../packages/broker-fyers/src/index";
@@ -20,6 +20,7 @@ function setup(overrides: Partial<ProviderConfig> = {}) {
   const handle = openDatabase({ dbPath, migrate: true });
   handles.push(handle);
   const credentials = new SqliteCredentialStore(handle);
+  const authStates = new SqliteProviderAuthStateStore(handle, undefined, () => new Date("2026-11-16T10:00:00.000Z").getTime());
   const config: ProviderConfig = {
     enabled: true,
     fyersAppId: "APP-100",
@@ -28,18 +29,18 @@ function setup(overrides: Partial<ProviderConfig> = {}) {
   };
   const registry = new ProviderRegistry({ now: () => new Date("2026-11-16T10:00:00.000Z") });
   const upstox = new UpstoxAdapter({
-    credentials, config, retry: false, now: () => new Date("2026-11-16T10:00:00.000Z"),
+    credentials, authStates, config, retry: false, now: () => new Date("2026-11-16T10:00:00.000Z"),
     fetchImpl: async () => new Response(JSON.stringify({ status: "success", data: { exchange: "NSE", status: "NORMAL_OPEN" } }), { status: 200 })
   });
   const fyers = new FyersAdapter({
-    credentials, config, retry: false, now: () => new Date("2026-11-16T10:00:00.000Z"),
+    credentials, authStates, config, retry: false, now: () => new Date("2026-11-16T10:00:00.000Z"),
     fetchImpl: async (url: string) => url.includes("validate-authcode")
       ? new Response(JSON.stringify({ s: "ok", code: 200, access_token: "f-token" }), { status: 200 })
       : new Response(JSON.stringify({ s: "ok", code: 200, data: {} }), { status: 200 })
   });
   registry.register(upstox);
   registry.register(fyers);
-  return { dir, dbPath, handle, credentials, config, registry, upstox, fyers };
+  return { dir, dbPath, handle, credentials, authStates, config, registry, upstox, fyers };
 }
 
 afterEach(() => {
@@ -112,14 +113,19 @@ describe("M3 reliability under failure", () => {
     expect(calls).toBe(3);
   });
 
-  test("6. termination during auth: single-use state is lost and cannot be replayed after restart", async () => {
-    const { fyers } = setup();
+  test("6. termination during auth: persisted single-use state survives restart and cannot be replayed", async () => {
+    const { fyers, handle } = setup();
     const started = await fyers.startAuth();
+    // Simulate restart: new store instance over the same DB, no in-memory state.
+    const freshAuthStates = new SqliteProviderAuthStateStore(handle, undefined, () => new Date("2026-11-16T10:00:00.000Z").getTime());
     const fresh = new FyersAdapter({
       credentials: (fyers as any).options.credentials,
-      config: { enabled: true, fyersAppId: "APP-100", fyersRedirectUri: "http://127.0.0.1:3001/api/provider/fyers/callback" }
+      authStates: freshAuthStates,
+      config: { enabled: true, fyersAppId: "APP-100", fyersRedirectUri: "http://127.0.0.1:3001/api/provider/fyers/callback" },
+      now: () => new Date("2026-11-16T10:00:00.000Z")
     });
-    expect(fresh.verifyState(started.state)).toBe(false);
+    expect(await fresh.verifyState(started.state)).toBe(true);
+    expect(await fresh.verifyState(started.state)).toBe(false); // replay rejected
   });
 
   test("7. restart after interrupted credential update keeps last valid value", async () => {

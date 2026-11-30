@@ -54,6 +54,25 @@ export interface ProviderSettings {
   all(): Promise<Record<string, string>>;
 }
 
+/**
+ * Shared, provider-scoped durable auth-state store (OAuth state/nonce, etc.).
+ * Stores only SHA-256 hashes of random states — never original values.
+ * One SQLite-backed implementation serves all providers; no provider-specific stores.
+ */
+export interface ProviderAuthStateStore {
+  /** Persist a pending state hash with an absolute expiry (ms since epoch). */
+  create(provider: ProviderId, stateHash: string, expiresAtMs: number): Promise<void>;
+  /**
+   * Atomically consume a single unexpired state hash. Returns true only when an
+   * unexpired row existed and was deleted in the same DB operation (single-use).
+   */
+  consume(provider: ProviderId, stateHash: string): Promise<boolean>;
+  /** Delete all pending states for a provider (e.g. on provider removal). */
+  deleteAll(provider: ProviderId): Promise<void>;
+  /** Delete expired rows. Returns the number of rows removed. */
+  purgeExpired(nowMs?: number): Promise<number>;
+}
+
 // --- Provider status model ---
 export const providerAuthStateSchema = z.enum([
   "DISABLED",

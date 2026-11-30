@@ -107,4 +107,5 @@ export { AppSettings, RETENTION_SETTINGS_KEY } from "./app-settings";
 export type { RetentionReadResult } from "./app-settings";
 export { SqliteCredentialStore, resolveCredentialKeyPath } from "./credentials";
 export { SqliteProviderSettings, PROVIDER_SETTING_KEYS } from "./provider-settings";
+export { SqliteProviderAuthStateStore } from "./provider-auth-states";
 export { SqliteSubscriptionRepository, STREAMING_GENERATION_KEY } from "./subscriptions";

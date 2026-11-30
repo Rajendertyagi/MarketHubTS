@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VALIDATION_REQUIRED_ADVISORY } from "../../packages/contracts/src/index";
 import { loadConfig, providerConfigFromAppConfig } from "../../packages/config/src/index";
-import { openDatabase, SqliteCredentialStore, SqliteProviderSettings } from "../../packages/database/src/index";
+import { openDatabase, SqliteCredentialStore, SqliteProviderAuthStateStore, SqliteProviderSettings } from "../../packages/database/src/index";
 import { ProviderRegistry, fetchWithRetry, parseRetryAfter } from "../../packages/market-core/src/index";
 import { UpstoxAdapter } from "../../packages/broker-upstox/src/index";
 import { FyersAdapter, isValidFyersRedirectUri, nextIstExpiry } from "../../packages/broker-fyers/src/index";
@@ -25,16 +25,17 @@ function setup(now = new Date("2026-11-16T10:00:00.000Z")) {
   handles.push(handle);
   const credentials = new SqliteCredentialStore(handle);
   const settings = new SqliteProviderSettings(handle);
+  const authStates = new SqliteProviderAuthStateStore(handle, undefined, () => now.getTime());
   const config = loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } });
   const providerConfig = providerConfigFromAppConfig(config);
   const registry = new ProviderRegistry({ now: () => now });
-  const upstox = new UpstoxAdapter({ credentials, settings, config: providerConfig, now: () => now, fetchImpl: async () => validUpstox() });
-  const fyers = new FyersAdapter({ credentials, settings, config: providerConfig, now: () => now, fetchImpl: async (url: string) => url.includes("validate-authcode")
+  const upstox = new UpstoxAdapter({ credentials, settings, authStates, config: providerConfig, now: () => now, fetchImpl: async () => validUpstox() });
+  const fyers = new FyersAdapter({ credentials, settings, authStates, config: providerConfig, now: () => now, fetchImpl: async (url: string) => url.includes("validate-authcode")
     ? new Response(JSON.stringify({ s: "ok", code: 200, access_token: "f-token" }), { status: 200 })
     : validFyersProfile() });
   registry.register(upstox);
   registry.register(fyers);
-  return { dir, dbPath, handle, credentials, settings, config, providerConfig, registry, upstox, fyers };
+  return { dir, dbPath, handle, credentials, settings, authStates, config, providerConfig, registry, upstox, fyers };
 }
 
 afterEach(() => {
@@ -53,7 +54,7 @@ describe("M3 independent-review corrections", () => {
     const s2 = new SqliteProviderSettings(h2);
     const c2 = loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } });
     const pc2 = providerConfigFromAppConfig(c2);
-    const f2 = new FyersAdapter({ credentials: new SqliteCredentialStore(h2), settings: s2, config: pc2 });
+    const f2 = new FyersAdapter({ credentials: new SqliteCredentialStore(h2), settings: s2, authStates: new SqliteProviderAuthStateStore(h2), config: pc2 });
     await f2.initialize();
     expect(pc2.fyersAppId).toBe("APP-100");
     expect(pc2.fyersRedirectUri).toBe("http://127.0.0.1:3001/api/provider/fyers/callback");
@@ -75,7 +76,9 @@ describe("M3 independent-review corrections", () => {
     const s2 = new SqliteProviderSettings(h2);
     const pc2 = providerConfigFromAppConfig(loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } }));
     const f2 = new FyersAdapter({
-      credentials: new SqliteCredentialStore(h2), settings: s2, config: pc2,
+      credentials: new SqliteCredentialStore(h2), settings: s2,
+      authStates: new SqliteProviderAuthStateStore(h2, undefined, () => new Date("2026-11-16T01:01:00.000Z").getTime()),
+      config: pc2,
       now: () => new Date("2026-11-16T01:01:00.000Z")
     });
     await f2.initialize();
@@ -234,7 +237,7 @@ describe("final M3 corrections", () => {
     const c2 = loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } });
     const pc2 = providerConfigFromAppConfig(c2);
     const u2 = new UpstoxAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2, fetchImpl: async () => { throw new Error("offline"); } });
-    const f2 = new FyersAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2, now: () => new Date("2026-11-16T10:00:00.000Z"), fetchImpl: async () => { throw new Error("offline"); } });
+    const f2 = new FyersAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), authStates: new SqliteProviderAuthStateStore(h2, undefined, () => new Date("2026-11-16T10:00:00.000Z").getTime()), config: pc2, now: () => new Date("2026-11-16T10:00:00.000Z"), fetchImpl: async () => { throw new Error("offline"); } });
     await Promise.all([u2.initialize(), f2.initialize()]);
     const r2 = new ProviderRegistry();
     r2.register(u2); r2.register(f2);
@@ -293,7 +296,9 @@ describe("final startup-state corrections", () => {
     handles.push(h2);
     const pc2 = providerConfigFromAppConfig(loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } }));
     const f2 = new FyersAdapter({
-      credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2,
+      credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2),
+      authStates: new SqliteProviderAuthStateStore(h2),
+      config: pc2,
       fetchImpl: async () => { throw new Error("offline"); }
     });
     await f2.initialize();
@@ -315,7 +320,7 @@ describe("final startup-state corrections", () => {
     handles.push(h2);
     const pc2 = providerConfigFromAppConfig(loadConfig({ env: { MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3001" } }));
     const u2 = new UpstoxAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2, fetchImpl: async () => validUpstox() });
-    const f2 = new FyersAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), config: pc2, now: () => new Date("2026-11-16T10:00:00.000Z"), fetchImpl: async () => validFyersProfile() });
+    const f2 = new FyersAdapter({ credentials: new SqliteCredentialStore(h2), settings: new SqliteProviderSettings(h2), authStates: new SqliteProviderAuthStateStore(h2, undefined, () => new Date("2026-11-16T10:00:00.000Z").getTime()), config: pc2, now: () => new Date("2026-11-16T10:00:00.000Z"), fetchImpl: async () => validFyersProfile() });
     await Promise.all([u2.initialize(), f2.initialize()]);
     expect(u2.getStatus().restrictions).toContain(VALIDATION_REQUIRED_ADVISORY);
     expect(f2.getStatus().restrictions).toContain(VALIDATION_REQUIRED_ADVISORY);

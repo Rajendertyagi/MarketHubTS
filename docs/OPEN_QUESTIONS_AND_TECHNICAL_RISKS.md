@@ -62,6 +62,7 @@
 
 ## 6. Performance and reliability risks
 
+- **CONFIRMED DEFECT — catalog refresh startup busy-loop (OPEN, 2026-11-25):** the API process busy-loops on startup (~1 CPU core, memory to 3.7 GB in ~4 minutes) and never answers `/health`, `/ready`, or `/api/status`, making the WebUI unusable. Trigger identified as `createApp()` → `catalogRefresh.startIfNeeded()` immediate live master-file downloads (`apps/api/src/app.ts:191`, `packages/market-core/src/sync/refresh.ts:62-66`); disabling `catalogRefresh` restores a healthy API. The precise internal mechanism is **not isolated**. Full evidence, proven/not-proven split, constraints and (unauthorized) fix proposals: [`CATALOG_REFRESH_STARTUP_DEFECT.md`](CATALOG_REFRESH_STARTUP_DEFECT.md). This is a separate post-closeout defect — **M6 remains accepted and closed**; Stage G, M5 Phase 4B and M7 remain locked; no fix has been applied.
 - High-frequency live feeds causing memory/CPU pressure or UI jank without bounded buffers and efficient updates.
 - Unbounded queues or per-event persistence causing storage/memory growth (must be prevented by design).
 - Reconnect storms, subscription limit exhaustion, or partial provider outages affecting freshness/completeness.

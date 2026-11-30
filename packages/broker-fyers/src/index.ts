@@ -3,6 +3,7 @@ import type {
   AuthStartResult,
   CredentialStore,
   ProviderAdapter,
+  ProviderAuthStateStore,
   ProviderConfig,
   ProviderId,
   ProviderSettings,
@@ -37,6 +38,7 @@ export interface FyersAdapterOptions {
   credentials: CredentialStore;
   config: ProviderConfig;
   settings?: ProviderSettings;
+  authStates?: ProviderAuthStateStore;
   now?: () => Date;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
@@ -78,13 +80,14 @@ export class FyersAdapter implements ProviderAdapter {
   private readonly now: () => Date;
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
-  private readonly states = new Map<string, number>();
+  private readonly authStates: ProviderAuthStateStore | undefined;
   private tokenExpiresAt: string | null = null;
 
   constructor(private readonly options: FyersAdapterOptions) {
     this.now = options.now ?? (() => new Date());
     this.fetchImpl = options.fetchImpl ?? fetchWithTimeout;
     this.timeoutMs = options.timeoutMs ?? 8000;
+    this.authStates = options.authStates;
     this.status = emptyProviderStatus("FYERS", options.config.enabled);
     if (options.credentials.status().state === "UNAVAILABLE") {
       this.status = { ...this.status, authState: "CREDENTIALS_UNAVAILABLE", error: options.credentials.status().reason ?? "Credential store unavailable" };
@@ -166,23 +169,25 @@ export class FyersAdapter implements ProviderAdapter {
     if (this.options.credentials.status().state !== "AVAILABLE") {
       throw new Error(this.options.credentials.status().reason ?? "Credential store unavailable");
     }
+    if (!this.authStates) {
+      throw new Error("FYERS auth state store is unavailable; cannot start OAuth flow safely");
+    }
     const state = globalThis.crypto.randomUUID().replace(/-/g, "");
-    this.states.set(state, this.now().getTime() + STATE_TTL_MS);
+    const expiresAtMs = this.now().getTime() + STATE_TTL_MS;
+    await this.authStates.create("FYERS", await sha256Hex(state), expiresAtMs);
     const url = new URL(FYERS_AUTH_URL);
     url.searchParams.set("client_id", this.options.config.fyersAppId!);
     url.searchParams.set("redirect_uri", this.options.config.fyersRedirectUri!);
     url.searchParams.set("response_type", "code");
     url.searchParams.set("state", state);
-    return { authorizationUrl: url.toString(), state, expiresAt: new Date(this.now().getTime() + STATE_TTL_MS).toISOString() };
+    return { authorizationUrl: url.toString(), state, expiresAt: new Date(expiresAtMs).toISOString() };
   }
 
   /** Verify and consume single-use state. Returns false for mismatch, replay or expiry. */
-  verifyState(state: string | undefined): boolean {
+  async verifyState(state: string | undefined): Promise<boolean> {
     if (!state) return false;
-    const expires = this.states.get(state);
-    if (!expires) return false;
-    this.states.delete(state); // single-use: consume immediately
-    return expires > this.now().getTime();
+    if (!this.authStates) return false;
+    return this.authStates.consume("FYERS", await sha256Hex(state));
   }
 
   async completeAuth(input: AuthCompleteInput): Promise<ProviderStatus> {
@@ -190,7 +195,7 @@ export class FyersAdapter implements ProviderAdapter {
       this.status = { ...this.status, authState: "ERROR", error: `FYERS authorization failed: ${sanitizeError(input.error)}`, lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
-    if (!this.verifyState(input.state)) {
+    if (!(await this.verifyState(input.state))) {
       this.status = { ...this.status, authState: "ERROR", error: "FYERS state mismatch, replay or expiry", lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
@@ -220,10 +225,14 @@ export class FyersAdapter implements ProviderAdapter {
       }
       if (!response.ok || payload?.s !== "ok" || typeof payload?.access_token !== "string" || !payload.access_token.trim()) {
         const code = payload?.code;
+        const safeCode = typeof code === "number" && Number.isSafeInteger(code) ? code : undefined;
+        const detail = sanitizeError(payload?.message ?? `HTTP ${response.status}`);
         this.status = {
           ...this.status,
           authState: code === -429 || response.status === 429 ? "DEGRADED" : "ERROR",
-          error: `FYERS token exchange failed (${sanitizeError(payload?.message ?? `HTTP ${response.status}`)})`,
+          error: safeCode !== undefined
+            ? `FYERS token exchange failed (code ${safeCode}: ${detail})`
+            : `FYERS token exchange failed (${detail})`,
           lastErrorAt: this.now().toISOString()
         };
         return this.getStatus();
@@ -360,7 +369,7 @@ export class FyersAdapter implements ProviderAdapter {
     await this.options.credentials.delete("FYERS", FYERS_APP_SECRET_CREDENTIAL);
     await this.options.credentials.delete("FYERS", FYERS_CANDIDATE_SECRET_CREDENTIAL);
     await this.options.settings?.delete(FYERS_EXPIRY_SETTING);
-    this.states.clear();
+    await this.authStates?.deleteAll("FYERS");
     this.tokenExpiresAt = null;
     this.status = {
       ...emptyProviderStatus("FYERS", this.options.config.enabled),

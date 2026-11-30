@@ -77,6 +77,12 @@ export interface OnDemandInstrument {
   canonicalId: string;
   /** Provider-native key: Upstox `instrument_key` or FYERS `symbol`. */
   nativeIdentifier: string;
+  /**
+   * Provider response-key hint derived from a validated ACTIVE mapping
+   * (e.g. `SEGMENT:NATIVE_SYMBOL` for Upstox ISIN-key responses). Internal to
+   * the read path; never derived from an unvalidated/mismatched/inactive mapping.
+   */
+  responseKeyHint?: string;
 }
 
 export interface OnDemandRequest {
@@ -505,7 +511,16 @@ export class OnDemandQuoteService {
       } else if (mapping.status !== "ACTIVE") {
         identityFailures.push({ ...instrument, reason: "MAPPING_INACTIVE" });
       } else {
-        validatedInstruments.push(instrument);
+        const responseKeyHint =
+          typeof mapping.segment === "string" &&
+          mapping.segment !== "" &&
+          typeof mapping.nativeSymbol === "string" &&
+          mapping.nativeSymbol !== ""
+            ? `${mapping.segment}:${mapping.nativeSymbol}`
+            : undefined;
+        validatedInstruments.push(
+          responseKeyHint !== undefined ? { ...instrument, responseKeyHint } : { ...instrument }
+        );
       }
     }
 
@@ -611,7 +626,7 @@ export class OnDemandQuoteService {
     const snapshots: OnDemandSnapshot[] = [];
     const failures: OnDemandFailure[] = [];
     for (const instrument of batch) {
-      const raw = lookupUpstox(body.data, instrument.nativeIdentifier);
+      const raw = lookupUpstox(body.data, instrument.nativeIdentifier, instrument.responseKeyHint);
       if (raw === null) {
         failures.push({ ...instrument, reason: "NO_DATA" });
         continue;
@@ -745,8 +760,9 @@ export class OnDemandQuoteService {
 }
 
 /** Upstox response keys may use `:` where the request used `|` (or vice versa). */
-function lookupUpstox(data: Record<string, any>, key: string): Record<string, any> | null {
+function lookupUpstox(data: Record<string, any>, key: string, hint?: string): Record<string, any> | null {
   const candidates = [key, key.replace("|", ":"), key.replace(":", "|")];
+  if (typeof hint === "string" && hint !== "") candidates.push(hint);
   for (const candidate of candidates) {
     if (isRecord(data[candidate])) return data[candidate];
   }

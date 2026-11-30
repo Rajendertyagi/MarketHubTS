@@ -480,7 +480,7 @@ Report: exact HEAD/status before and after; files changed; bridge mapping and ca
 
 - **Verdict:** **ACCEPTED** (2026-11-25). §8.1 is fully checked.
 - **Reviewer:** `opencode/iceman-free` — fresh-context independent review, verdict **KEEP**, no blockers/majors.
-- **Reviewed range:** `9b47bdd` — the committed M6-D scope only; uncommitted E and B4 fixes were explicitly excluded.
+- **Reviewed range:** `9b47bdd` — the committed M6-D scope only; the E and B4 fixes were explicitly excluded (historical pre-publication snapshot, 2026-11-25: at review time those fixes were uncommitted; they were subsequently published with the closeout at `28a2f34`).
 - **Findings and disposition:** 2 nit — fanout test comment (**FIXED**); range-label ambiguity (**no code change**). No minor or major findings.
 - **Focused test results (local, not CI):** subscriptions + notification-bridge + fanout → **16 pass / 0 fail**; sse-design-a + slow-consumer → **16 pass / 0 fail**; activity → **26 pass / 0 fail**; d-recovery + feed-sync → **18 pass / 0 fail**.
 - **Verified behavior:** one process-wide bridge on `MarketDataService`; explicit capability advertisement; ack-first / exact filter / `subscriptionId`; concurrent-subscription isolation; cancellation and graceful shutdown; read-after-notify with cursor, pagination and snapshot recovery; fan-out measurements with the 16 KiB / 96-frame bound, ~1 MiB application-owned queue budget and the large-ack caveat; SSE overflow / healthy / disconnect behavior; notification-failure isolation; no custom protocol, migration, dependency or provider activation.
@@ -489,7 +489,7 @@ Report: exact HEAD/status before and after; files changed; bridge mapping and ca
 
 - **Verdict:** **ACCEPTED** (2026-11-25). §8.2 is fully checked and the combined §8.3 gate is **PASSED** (§8.3.1).
 - **Reviewer:** `opencode/iceman-free` — fresh-context independent review, verdict **KEEP**, no blockers/majors.
-- **Reviewed range:** `9b47bdd` **plus the uncommitted E test changes**.
+- **Reviewed range:** `9b47bdd` **plus the E test changes** (historical pre-publication snapshot, 2026-11-25: at review time those E test changes were uncommitted; they were subsequently published with the closeout at `28a2f34`).
 - **Findings and disposition:** 1 minor — evidence traceability for the two new tests (**FIXED** by adding the dated "M6-E combined-gap evidence (2026-11-25)" subsection in [`M6_E_EVIDENCE.md`](M6_E_EVIDENCE.md)); 1 nit — C3 evidence wording (**FIXED**).
 - **Focused test results (local, not CI):** http-integration + stdio-modern → **13 pass / 0 fail**; conformance + legacy-compat + lan-simulation → **18 pass / 0 fail**; sse-design-a + slow-consumer → **16 pass / 0 fail**.
 - **Both combined gaps verified as meaningful:** (1) **STDIO reconnect** — two spawned processes, explicit re-listen, honest (empty/unsupported) honored filter, `resources.subscribe` disabled, no auto-reopen; (2) **combined real HTTP D+E gate** — one continuous scenario on the same handler/bridge/listener, synthetic canonical change via `service.track`, notification, snapshot read, feed-by-cursor, `handler.close()` → `closed === "graceful"`. E1/E2 real-listener evidence is retained.
@@ -508,6 +508,6 @@ Report: exact HEAD/status before and after; files changed; bridge mapping and ca
 
 ### 14.4 Working-tree honesty and unchanged gates
 
-- The closeout documentation and the two new E tests are **uncommitted** at HEAD `9b47bdd8d8fafaab138bbff83ebc2cf716617041`; nothing here claims they are published. `main` remains untouched at `865d86f393a29bc1ec8d455a51d9efa82d722c48`.
+- **Publication state (updated 2026-11-25):** the closeout is **PUBLISHED at `28a2f3416f9ddcfdf5fab72abc4f3e26671d04b6`** on `develop` (commit `docs(m6): close B4, D, E and combined acceptance gates`, 12 files: 8 docs + 4 tests). `develop` and `origin/develop` are both at `28a2f34`; `main` remains untouched at `865d86f393a29bc1ec8d455a51d9efa82d722c48`. Historical pre-publication snapshot (2026-11-25): at that time the closeout documentation and the two new E tests were uncommitted at HEAD `9b47bdd8d8fafaab138bbff83ebc2cf716617041`; that state was superseded by the publication at `28a2f34`.
 - **Stage G, M5 Phase 4B and M7 remain locked.** No live provider connection, no live REST verification, no production activation and no provider activation occurred; production drivers remain locked.
 - The 16 KiB / 96-frame caps, the plain-EOF overflow contract, the SSE wrapper, SDK version 2.4.0, dependencies, manifests, lockfiles, DB and all application source/tests were **not changed** by this closeout. The resource-accounting caveat (§13.3) and the CLOSED — MITIGATED residual-risk decision (§13.2 / §5.4) remain intact.

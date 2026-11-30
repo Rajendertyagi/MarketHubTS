@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { loadConfig, providerConfigFromAppConfig, redactConfigForLog } from "@markethub/config";
 import {
   openDatabase, runMigrations, defaultMigrationsFolder, SqliteCredentialStore, SqliteProviderSettings,
-  SqliteSubscriptionRepository, SqliteCatalogRepository, AppSettings, CandleRepository, SnapshotRepository,
+  SqliteProviderAuthStateStore, SqliteSubscriptionRepository, SqliteCatalogRepository, AppSettings, CandleRepository, SnapshotRepository,
   McpActivityRepository, type DatabaseHandle
 } from "@markethub/database";
 import { createMcpHandler } from "@modelcontextprotocol/server";
@@ -290,10 +290,11 @@ async function main() {
   try {
   const credentials = new SqliteCredentialStore(db, writeCoordinator ?? undefined);
   const settings = new SqliteProviderSettings(db, writeCoordinator ?? undefined);
+  const authStates = new SqliteProviderAuthStateStore(db, writeCoordinator ?? undefined);
   const providerConfig = providerConfigFromAppConfig(config);
   const registry = new ProviderRegistry();
-  const upstox = new UpstoxAdapter({ credentials, settings, config: providerConfig });
-  const fyers = new FyersAdapter({ credentials, settings, config: providerConfig });
+  const upstox = new UpstoxAdapter({ credentials, settings, authStates, config: providerConfig });
+  const fyers = new FyersAdapter({ credentials, settings, authStates, config: providerConfig });
   await Promise.all([upstox.initialize(), fyers.initialize()]);
   registry.register(upstox);
   registry.register(fyers);

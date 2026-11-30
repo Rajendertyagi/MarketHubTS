@@ -249,6 +249,23 @@ export const providerCredentials = sqliteTable(
   (t) => [uniqueIndex("provider_credentials_identity_uq").on(t.provider, t.name)]
 );
 
+// Durable, provider-scoped OAuth/auth state hashes (SHA-256 only, never originals).
+// Shared by all providers; one row per pending state, single-use via atomic consume.
+export const providerAuthStates = sqliteTable(
+  "provider_auth_states",
+  {
+    id: text("id").primaryKey(),
+    provider: text("provider").notNull(),
+    stateHash: text("state_hash").notNull(),
+    createdAtMs: integer("created_at_ms").notNull(),
+    expiresAtMs: integer("expires_at_ms").notNull()
+  },
+  (t) => [
+    uniqueIndex("provider_auth_states_provider_hash_uq").on(t.provider, t.stateHash),
+    index("provider_auth_states_expires_at_idx").on(t.expiresAtMs)
+  ]
+);
+
 // Desired live-streaming selections. One row per canonical instrument; the
 // durable generation lives in app_meta under STREAMING_GENERATION_KEY.
 export const streamingSubscriptions = sqliteTable(
@@ -425,3 +442,5 @@ export type InstrumentIdentifierRow = typeof instrumentIdentifierHistory.$inferS
 export type NewInstrumentIdentifierRow = typeof instrumentIdentifierHistory.$inferInsert;
 export type CatalogSyncRunRow = typeof catalogSyncRuns.$inferSelect;
 export type NewCatalogSyncRunRow = typeof catalogSyncRuns.$inferInsert;
+export type ProviderAuthStateRow = typeof providerAuthStates.$inferSelect;
+export type NewProviderAuthStateRow = typeof providerAuthStates.$inferInsert;

@@ -452,6 +452,13 @@ export class UpstoxMarketDataStream {
     }
     // market_info is the first V3 message and has no feeds map — handle before feeds validation.
     if (message?.type === "market_info") return;
+    // Proto3 default enum values are omitted by protobufjs toJSON() and by the
+    // real Upstox V3 wire when field 1 (type, default initial_feed=0) is absent.
+    // Normalize missing/null to "initial_feed" so valid initial snapshots are
+    // processed; genuinely unsupported explicit types still error below.
+    if (message && typeof message === "object" && (message.type === null || message.type === undefined)) {
+      (message as Record<string, unknown>).type = "initial_feed";
+    }
     // Finding C: accept only documented feed types supported by this wrapper.
     if (!SUPPORTED_FEED_TYPES.has(message?.type)) {
       this.setState("ERROR", `Upstox SDK delivered an unsupported feed type: ${String(message?.type)}`);

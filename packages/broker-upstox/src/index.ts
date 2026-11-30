@@ -1,6 +1,7 @@
 import type {
   CredentialStore,
   ProviderAdapter,
+  ProviderAuthStateStore,
   ProviderConfig,
   ProviderId,
   ProviderSettings,
@@ -35,6 +36,7 @@ export interface UpstoxAdapterOptions {
   credentials: CredentialStore;
   config: ProviderConfig;
   settings?: ProviderSettings;
+  authStates?: ProviderAuthStateStore;
   now?: () => Date;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
@@ -55,11 +57,13 @@ export class UpstoxAdapter implements ProviderAdapter {
   private readonly now: () => Date;
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
+  private readonly authStates: ProviderAuthStateStore | undefined;
 
   constructor(private readonly options: UpstoxAdapterOptions) {
     this.now = options.now ?? (() => new Date());
     this.fetchImpl = options.fetchImpl ?? fetchWithTimeout;
     this.timeoutMs = options.timeoutMs ?? 8000;
+    this.authStates = options.authStates;
     this.status = emptyProviderStatus("UPSTOX", options.config.enabled);
     if (options.credentials.status().state === "UNAVAILABLE") {
       this.status = {
@@ -227,6 +231,7 @@ export class UpstoxAdapter implements ProviderAdapter {
   async remove(): Promise<void> {
     await this.options.credentials.delete("UPSTOX", UPSTOX_TOKEN_CREDENTIAL);
     await this.options.settings?.delete(UPSTOX_EXPIRY_SETTING);
+    await this.authStates?.deleteAll("UPSTOX");
     this.status = {
       ...emptyProviderStatus("UPSTOX", this.options.config.enabled),
       authState: this.options.config.enabled ? "AUTH_REQUIRED" : "DISABLED"
