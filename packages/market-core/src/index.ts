@@ -26,7 +26,8 @@ export type {
 export type {
   CatalogRepository, CatalogRepositoryTx, CatalogSyncRunRecord, DerivativeContractRecord, SyncService,
   ProviderCoverageTuple, ProviderReconciliationDescriptor, ProviderMappingReconciliationInput,
-  ProviderMappingReconciliationResult
+  ProviderMappingReconciliationResult, MappingWriteContext, UpsertMappingResult, TransitionMappingInput,
+  TransitionMappingResult, PreparedMappingWrite
 } from "./types";
 export { ProviderRegistry, fetchWithTimeout, fetchWithRetry, parseRetryAfter, sanitizeError } from "./provider";
 export type { FetchLike } from "./provider";

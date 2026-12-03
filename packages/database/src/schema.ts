@@ -119,15 +119,36 @@ export const providerInstrumentMappings = sqliteTable(
     status: text("status").notNull(),
     sourceMetaJson: text("source_meta_json"),
     provenanceJson: text("provenance_json"),
-    validFrom: text("valid_from"),
+    validFrom: text("valid_from").notNull(),
     validTo: text("valid_to"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull()
   },
   (t) => [
-    uniqueIndex("provider_mappings_provider_native_uq").on(t.provider, t.nativeIdentifier),
+    uniqueIndex("provider_mappings_provider_native_current_uq")
+      .on(t.provider, t.nativeIdentifier)
+      .where(sql`${t.validTo} IS NULL`),
+    index("provider_mappings_provider_native_valid_from_idx").on(t.provider, t.nativeIdentifier, t.validFrom),
     index("provider_mappings_canonical_idx").on(t.canonicalId),
     index("provider_mappings_provider_idx").on(t.provider)
+  ]
+);
+
+export const providerMappingTransitions = sqliteTable(
+  "provider_mapping_transitions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    provider: text("provider").notNull(),
+    nativeIdentifier: text("native_identifier").notNull(),
+    transitionId: text("transition_id").notNull(),
+    oldCanonicalId: text("old_canonical_id").notNull(),
+    newCanonicalId: text("new_canonical_id").notNull(),
+    effectiveAt: text("effective_at").notNull(),
+    evidenceJson: text("evidence_json").notNull(),
+    createdAt: text("created_at").notNull()
+  },
+  (t) => [
+    uniqueIndex("provider_mapping_transitions_key_uq").on(t.provider, t.nativeIdentifier, t.transitionId)
   ]
 );
 
@@ -436,6 +457,8 @@ export type DerivativeContractRow = typeof derivativeContracts.$inferSelect;
 export type NewDerivativeContractRow = typeof derivativeContracts.$inferInsert;
 export type ProviderMappingRow = typeof providerInstrumentMappings.$inferSelect;
 export type NewProviderMappingRow = typeof providerInstrumentMappings.$inferInsert;
+export type ProviderMappingTransitionRow = typeof providerMappingTransitions.$inferSelect;
+export type NewProviderMappingTransitionRow = typeof providerMappingTransitions.$inferInsert;
 export type InstrumentAliasRow = typeof instrumentAliases.$inferSelect;
 export type NewInstrumentAliasRow = typeof instrumentAliases.$inferInsert;
 export type InstrumentIdentifierRow = typeof instrumentIdentifierHistory.$inferSelect;

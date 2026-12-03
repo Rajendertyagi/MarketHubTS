@@ -49,7 +49,7 @@ function harness(drainTimeoutMs = 25) {
 function tempDb() {
   const dir = mkdtempSync(join(tmpdir(), "markethub-g0c-"));
   const handle = openDatabase({ dbPath: join(dir, "g0c.sqlite") });
-  runMigrations(handle.db, defaultMigrationsFolder);
+  runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
   return { dir, handle };
 }
 

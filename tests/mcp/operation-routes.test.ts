@@ -22,7 +22,7 @@ function harness() {
   const dbPath = join(dir, "test.sqlite");
   const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3999" } });
   const db = openDatabase({ dbPath });
-  runMigrations(db.db, defaultMigrationsFolder);
+  runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
   const app = createApp({ config, db, logger: createLogger("error"), startedAt: Date.now() });
   const localEnv = { requestIP: () => ({ address: "127.0.0.1" }) };
   return { app, localEnv, cleanup: () => { closeDatabaseHandle(db); removeTempDir(dir); } };

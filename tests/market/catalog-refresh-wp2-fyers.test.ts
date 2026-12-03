@@ -61,7 +61,7 @@ const POST_WP5I_FYERS = {
   mappings: 8,
   activeNativeIdentifiers: 7,
   skippedOutOfScope: 3,
-  hash: "03ac863e544ac6cada0177c73fdf94929b96c416de545e4ed6fc7ef095d5a807"
+  hash: "60acfdb31d4a00b956a2ab707c28ecf2bdf4f58da08d2938e757fe00ea605315"
 };
 
 function clone<T>(value: T): T {
@@ -596,11 +596,13 @@ describe("WP2-B FYERS bounded ingestion", () => {
       // Complete streaming source with one option removed -> that mapping retires.
       const files = clone(fyersFiles) as any;
       delete files.NSE_FO["NSE:RELIANCE26DEC3000CE"];
+      const LATER = new Date("2026-11-24T10:00:01.000Z");
       const refresh = new CatalogMasterRefresh({
-        catalog: proceedingCatalog(repo, "FYERS"), sync, now: () => CLOCK, fetch: fixtureFetch(files)
+        catalog: proceedingCatalog(repo, "FYERS"), sync, now: () => LATER, fetch: fixtureFetch(files)
       });
       await (refresh as any).refreshProvider("FYERS");
-      expect((await repo.getMapping("FYERS", "NSE:RELIANCE26DEC3000CE"))?.status).toBe("REMOVED");
+      expect((await repo.getLatestMapping("FYERS", "NSE:RELIANCE26DEC3000CE"))?.status).toBe("REMOVED");
+      expect((await repo.getMapping("FYERS", "NSE:NIFTY26DEC25000PE"))?.status).toBe("ACTIVE");
       expect((await repo.getMapping("FYERS", "NSE:NIFTY26DEC25000PE"))?.status).toBe("ACTIVE");
 
       const before = (await repo.listInstruments()).map((i) => i.canonicalId).sort();

@@ -155,12 +155,15 @@ describe("M2 corrected catalog foundation", () => {
     expect(names).toContain("app_meta");
     expect(names).toContain("canonical_instruments");
     expect(names).toContain("provider_instrument_mappings");
+    expect(names).toContain("provider_mapping_transitions");
     expect(names).toContain("instrument_aliases");
     expect(names).toContain("catalog_sync_runs");
     const indexes = handle.sqlite.query("SELECT name FROM sqlite_master WHERE type='index' ORDER BY name").all() as { name: string }[];
     const idx = indexes.map((i) => i.name);
     expect(idx).toContain("canonical_instruments_identity_key_uq");
-    expect(idx).toContain("provider_mappings_provider_native_uq");
+    expect(idx).toContain("provider_mappings_provider_native_current_uq");
+    expect(idx).toContain("provider_mappings_provider_native_valid_from_idx");
+    expect(idx).toContain("provider_mapping_transitions_key_uq");
     expect(idx).toContain("instrument_aliases_uq");
     handle.close();
   });

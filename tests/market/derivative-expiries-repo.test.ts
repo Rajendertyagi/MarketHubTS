@@ -74,9 +74,9 @@ function insertMapping(sqlite: Database, opts: {
   status: "ACTIVE" | "INACTIVE" | "REMOVED" | "UNKNOWN";
 }): void {
   sqlite.query(`INSERT INTO provider_instrument_mappings
-    (provider, native_identifier, canonical_id, exchange, segment, status, created_at, updated_at)
-    VALUES (?, ?, ?, 'NSE', 'NSE_FO', ?, ?, ?)`)
-    .run(opts.provider, opts.nativeIdentifier, opts.canonicalId, opts.status, NOW, NOW);
+    (provider, native_identifier, canonical_id, exchange, segment, status, valid_from, created_at, updated_at)
+    VALUES (?, ?, ?, 'NSE', 'NSE_FO', ?, ?, ?, ?)`)
+    .run(opts.provider, opts.nativeIdentifier, opts.canonicalId, opts.status, NOW, NOW, NOW);
 }
 
 function insertRun(sqlite: Database, opts: {
@@ -309,5 +309,16 @@ describe("WP4B repository: getLatestProviderSync", () => {
     });
     expect(await repo.getLatestProviderSync("UPSTOX", UPSTOX_SOURCE, UPSTOX_SCOPE, [], "COMPLETE")).toBeNull();
     expect(await repo.getLatestProviderSync("UPSTOX", UPSTOX_SOURCE, UPSTOX_SCOPE, ["COMPLETED"], [])).toBeNull();
+  });
+
+  test("A8: closed mapping not selected by listDerivativeExpiries", async () => {
+    const { handle, repo } = setup();
+    const s = handle.sqlite;
+    insertUnderlying(s, "U1", "RELIANCE");
+    insertContract(s, { canonicalId: "D1", underlyingCanonicalId: "U1", derivativeClass: "STOCK_OPTION", expiryDate: "2026-12-31", optionType: "CE" });
+    insertMapping(s, { provider: "UPSTOX", nativeIdentifier: "N1", canonicalId: "D1", status: "ACTIVE" });
+    s.exec("UPDATE provider_instrument_mappings SET valid_to='2026-01-02T00:00:00.000Z', status='REMOVED', updated_at='2026-01-02T00:00:00.000Z' WHERE native_identifier='N1'");
+    const expiries = await repo.listDerivativeExpiries({ underlyingCanonicalId: "U1", provider: "UPSTOX", today: "2026-01-01", limit: 100 });
+    expect(expiries.length).toBe(0);
   });
 });

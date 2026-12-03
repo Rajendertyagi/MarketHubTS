@@ -398,7 +398,7 @@ export class FuturesChainService {
       if (!catalog) {
         throw new Error("FUTURES_UNDERLYING_NOT_FOUND: no catalogue available to resolve native symbol");
       }
-      const mapping = await catalog.getMapping("FYERS", trimmed);
+      const mapping = await catalog.getCurrentMapping("FYERS", trimmed);
       if (!mapping) {
         throw new Error("FUTURES_UNDERLYING_NOT_FOUND: no active mapping for native symbol");
       }
@@ -551,7 +551,7 @@ export class FuturesChainService {
       validateEligibleUnderlying(instrument);
       underlyingCanonicalId = instrument.canonicalId;
     } else {
-      const mapping = await catalog.getMapping("UPSTOX", trimmed);
+      const mapping = await catalog.getCurrentMapping("UPSTOX", trimmed);
       if (!mapping) {
         throw new Error("FUTURES_UNDERLYING_NOT_FOUND: no active mapping for native symbol");
       }
@@ -737,7 +737,7 @@ export class FuturesChainService {
     const catalog = this.options.catalog;
     if (!catalog) return null;
     try {
-      const mapping = await catalog.getMapping(provider, nativeIdentifier);
+      const mapping = await catalog.getCurrentMapping(provider, nativeIdentifier);
       return mapping?.canonicalId ?? null;
     } catch {
       return null;

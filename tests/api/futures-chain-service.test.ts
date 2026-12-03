@@ -121,7 +121,15 @@ class FakeCatalog {
   }
   async getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
     this.reads.push(`getMapping:${provider}:${nativeIdentifier}`);
-    return this.mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
+    return this.mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier && !m.validTo) ?? null;
+  }
+  async getCurrentMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    this.reads.push(`getCurrentMapping:${provider}:${nativeIdentifier}`);
+    return this.mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier && !m.validTo) ?? null;
+  }
+  async getLatestMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    const rows = this.mappings.filter((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier);
+    return rows[rows.length - 1] ?? null;
   }
   async listInstruments(): Promise<CanonicalInstrument[]> {
     this.reads.push("listInstruments");
@@ -129,7 +137,7 @@ class FakeCatalog {
   }
   async listMappingsByCanonicalId(canonicalId: string): Promise<ProviderInstrumentMapping[]> {
     this.reads.push(`listMappingsByCanonicalId:${canonicalId}`);
-    return this.mappings.filter((m) => m.canonicalId === canonicalId);
+    return this.mappings.filter((m) => m.canonicalId === canonicalId && !m.validTo);
   }
   asRepository(): CatalogRepository { return this as unknown as CatalogRepository; }
 }
@@ -854,6 +862,22 @@ describe("WP5G futures-chain service", () => {
     const canonicalId = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
     const catalog = new FakeCatalog([], [
       { ...mapping("FYERS", "BSE:SENSEX-INDEX", canonicalId), status: "INACTIVE" }
+    ]);
+    const fetch = new FakeFetch(() => json(fyersChain()));
+    const credentials = new FakeCredentials(FY_TOKEN_A);
+    const service = fyersService(fetch.handler, credentials, undefined, catalog);
+
+    await expect(
+      service.read({ provider: "FYERS", underlying: canonicalId, underlyingIsCanonicalId: true })
+    ).rejects.toThrow(/FYERS_UNDERLYING_NOT_FOUND/);
+    expect(fetch.calls).toHaveLength(0);
+    expect(credentials.reads).toHaveLength(0);
+  });
+
+  test("A8: FYERS closed mapping (validTo set) not selected", async () => {
+    const canonicalId = "v1|BSE|INDEX|INDEX|CODE:SENSEX";
+    const catalog = new FakeCatalog([], [
+      { ...mapping("FYERS", "BSE:SENSEX-INDEX", canonicalId), status: "ACTIVE", validTo: "2026-01-02T00:00:00.000Z" } as any
     ]);
     const fetch = new FakeFetch(() => json(fyersChain()));
     const credentials = new FakeCredentials(FY_TOKEN_A);

@@ -22,7 +22,7 @@ function makeApp() {
   const dbPath = join(dir, "test.sqlite");
   const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_LAN: "false" } });
   const db = openDatabase({ dbPath });
-  runMigrations(db.db, defaultMigrationsFolder);
+  runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
   const service = new MarketDataService({
     now: () => new Date(BASE),
     policy: { openMaxAgeMs: 15_000, unknownMaxAgeMs: 5_000, maxRetainedObservationAgeMs: 60_000 },

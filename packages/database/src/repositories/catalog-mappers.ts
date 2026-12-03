@@ -163,6 +163,7 @@ export function rowToMapping(row: typeof providerInstrumentMappings.$inferSelect
     nativeIdentifier: row.nativeIdentifier,
     canonicalId: row.canonicalId,
     status: row.status,
+    validFrom: row.validFrom ?? row.createdAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt
   };
@@ -174,7 +175,6 @@ export function rowToMapping(row: typeof providerInstrumentMappings.$inferSelect
   if (sourceMeta !== undefined) base.sourceMeta = sourceMeta;
   const provenance = parseJson(row.provenanceJson);
   if (provenance !== undefined) base.provenance = provenance;
-  if (row.validFrom != null) base.validFrom = row.validFrom;
   if (row.validTo != null) base.validTo = row.validTo;
   return base as ProviderInstrumentMapping;
 }
@@ -191,7 +191,7 @@ export function mappingToRow(m: ProviderInstrumentMapping): typeof providerInstr
     status: m.status,
     sourceMetaJson: toJson(m.sourceMeta),
     provenanceJson: toJson(m.provenance),
-    validFrom: m.validFrom ?? null,
+    validFrom: (() => { const v = m.validFrom ?? m.createdAt; if (!v) throw new Error("MAPPING_VALID_FROM_REQUIRED"); return v; })(),
     validTo: m.validTo ?? null,
     createdAt: m.createdAt ?? new Date().toISOString(),
     updatedAt: m.updatedAt ?? new Date().toISOString()

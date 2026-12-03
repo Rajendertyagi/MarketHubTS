@@ -1,6 +1,7 @@
 import {
   catalogSyncBatchSchema,
   providerInstrumentMappingSchema,
+  type AuthorizedMappingTransition,
   type CanonicalInstrument,
   type CatalogSyncBatch,
   type CatalogSyncResult,
@@ -14,6 +15,8 @@ import type {
   CatalogRepository,
   CatalogRepositoryTx,
   CatalogSyncRunRecord,
+  MappingWriteContext,
+  PreparedMappingWrite,
   ProviderReconciliationDescriptor
 } from "../types";
 import {
@@ -49,6 +52,7 @@ interface AppliedBatch {
   conflicts: SyncConflict[];
   counts: CatalogSyncResult["counts"];
   finishedAt: string;
+  transitionedNativeIdentifiers: Set<string>;
 }
 
 interface PreparedRun {
@@ -104,7 +108,7 @@ export class CatalogSyncService {
     runRecord.scopeJson = serializeProviderCoverageScope(reconciliation.coverage);
     try {
       const applied = await this.repo.transaction(async (tx) => {
-        const result = await this.applyBatchInTx(tx, batch, runRecord, conflicts);
+        const result = await this.applyBatchInTx(tx, batch, runRecord, conflicts, reconciliation);
         const canReconcile =
           batch.provider === reconciliation.provider &&
           batch.completeness === "COMPLETE" &&
@@ -116,7 +120,9 @@ export class CatalogSyncService {
             activeNativeIdentifiers: reconciliation.activeNativeIdentifiers,
             ...(reconciliation.sourceVersion !== undefined ? { sourceVersion: reconciliation.sourceVersion } : {}),
             ...(reconciliation.sourceObservedAt !== undefined ? { sourceObservedAt: reconciliation.sourceObservedAt } : {}),
-            now: reconciliation.now
+            now: reconciliation.now,
+            ...(result.transitionedNativeIdentifiers.size > 0 ? { excludeNativeIdentifiers: result.transitionedNativeIdentifiers } : {}),
+            ...(reconciliation.transitions ? { transitions: reconciliation.transitions } : {})
           });
           await tx.updateSyncRun(runRecord.runId, {
             sourceVersion: reconciliation.sourceVersion ?? batch.sourceVersion,
@@ -148,7 +154,14 @@ export class CatalogSyncService {
     const runId = suppliedRunId ?? makeRunId();
     let batch: CatalogSyncBatch;
     try {
-      batch = catalogSyncBatchSchema.parse(rawBatch);
+      const raw = rawBatch as any;
+      const prefilled = {
+        ...raw,
+        mappings: Array.isArray(raw?.mappings)
+          ? raw.mappings.map((m: any) => ({ ...m, validFrom: m?.validFrom ?? m?.createdAt ?? startedAt }))
+          : raw?.mappings
+      };
+      batch = catalogSyncBatchSchema.parse(prefilled);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       const result: CatalogSyncResult = {
@@ -203,7 +216,8 @@ export class CatalogSyncService {
     tx: CatalogRepositoryTx,
     batch: CatalogSyncBatch,
     runRecord: CatalogSyncRunRecord,
-    conflicts: SyncConflict[]
+    conflicts: SyncConflict[],
+    reconciliation?: ProviderReconciliationDescriptor
   ): Promise<AppliedBatch> {
     const startedAt = runRecord.startedAt;
     const runId = runRecord.runId;
@@ -369,6 +383,32 @@ export class CatalogSyncService {
       }
     }
 
+    // A6: bulk prefetch current and latest mappings for all batch mappings (provider-scoped).
+    const mappingCtx: MappingWriteContext = {
+      now: reconciliation?.now ?? startedAt,
+      importTimestamp: batch.sourceObservedAt ?? reconciliation?.sourceObservedAt ?? reconciliation?.now ?? startedAt
+    };
+    const currentMappingsByKey = new Map<string, ProviderInstrumentMapping>();
+    const latestMappingsByKey = new Map<string, ProviderInstrumentMapping>();
+    if (batch.mappings.length > 0) {
+      const byProvider = new Map<string, Set<string>>();
+      for (const m of batch.mappings) {
+        const set = byProvider.get(m.provider) ?? new Set<string>();
+        set.add(m.nativeIdentifier);
+        byProvider.set(m.provider, set);
+      }
+      for (const [provider, idsSet] of byProvider) {
+        const ids = Array.from(idsSet);
+        const [prefetchedCurrent, prefetchedLatest] = await Promise.all([
+          tx.getCurrentMappingsBulk(provider, ids),
+          tx.getLatestMappingsBulk(provider, ids)
+        ]);
+        for (const [nativeId, v] of prefetchedCurrent) currentMappingsByKey.set(`${provider}\u0000${nativeId}`, v);
+        for (const [nativeId, v] of prefetchedLatest) latestMappingsByKey.set(`${provider}\u0000${nativeId}`, v);
+      }
+    }
+    const transitionedKeys = new Set<string>();
+
     const mergedInstruments: CanonicalInstrument[] = [];
     // Persist cash underlyings before derivatives so derivative_contracts FK references resolve
     // regardless of input array order. Identity resolution above is order-independent.
@@ -407,7 +447,7 @@ export class CatalogSyncService {
         const incomingDerivative = merged.derivative;
         const nativeIds = nativeIdsByCanonicalId.get(merged.canonicalId) ?? [];
         for (const nativeIdentifier of nativeIds) {
-          const existingMap = await tx.getMapping(batch.provider, nativeIdentifier);
+          const existingMap = currentMappingsByKey.get(`${batch.provider}\u0000${nativeIdentifier}`);
           const analysis = analyzeSharedDerivativeFields({
             existing: existing?.derivative,
             incoming: incomingDerivative,
@@ -514,32 +554,96 @@ export class CatalogSyncService {
       }
     }
 
+    const transitionsByKey = new Map<string, AuthorizedMappingTransition>();
+    for (const t of reconciliation?.transitions ?? []) {
+      transitionsByKey.set(`${t.provider}\u0000${t.nativeIdentifier}`, t);
+    }
+    const seenMappingKeys = new Set<string>();
+
     for (const m of batch.mappings) {
       const nm = normalizeMapping(m, startedAt);
       const patch = sourceMetaPatches.get(`${nm.provider}\u0000${nm.nativeIdentifier}`);
       if (patch) nm.sourceMeta = { ...(nm.sourceMeta ?? {}), ...patch };
-      const existingMap = await tx.getMapping(nm.provider, nm.nativeIdentifier);
       const targetCanonicalId = await resolveCanonicalId(nm.canonicalId);
       if (!targetCanonicalId) {
         conflicts.push({ type: "MAPPING_UNKNOWN_CANONICAL", severity: "ERROR", message: `Mapping refers to unknown canonical instrument`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: nm.canonicalId });
         continue;
       }
-      if (existingMap && existingMap.canonicalId !== targetCanonicalId) {
-        conflicts.push({ type: "AMBIGUOUS_MAPPING", severity: "ERROR", message: `Provider native identifier already mapped to different canonical instrument`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId, details: { existingCanonicalId: existingMap.canonicalId } });
+      nm.canonicalId = targetCanonicalId;
+
+      const key = `${nm.provider}\u0000${nm.nativeIdentifier}`;
+      if (seenMappingKeys.has(key)) {
+        conflicts.push({ type: "DUPLICATE_BATCH_MAPPING_KEY", severity: "ERROR", message: `Duplicate mapping key in batch: ${nm.provider}:${nm.nativeIdentifier}`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId });
         continue;
       }
-      const merged: ProviderInstrumentMapping = existingMap
-        ? providerInstrumentMappingSchema.parse({
-            ...existingMap,
-            ...nm,
-            canonicalId: targetCanonicalId,
-            createdAt: existingMap.createdAt ?? nm.createdAt ?? startedAt,
-            updatedAt: startedAt,
-            sourceMeta: { ...(existingMap.sourceMeta ?? {}), ...(nm.sourceMeta ?? {}) }
-          })
-        : { ...nm, canonicalId: targetCanonicalId, createdAt: nm.createdAt ?? startedAt, updatedAt: startedAt };
-      await tx.upsertMapping(merged);
-      mappingsUpserted++;
+      seenMappingKeys.add(key);
+      const transition = transitionsByKey.get(key);
+      const currentMap = currentMappingsByKey.get(key);
+
+      if (transition) {
+        if (transition.newCanonicalId !== targetCanonicalId) {
+          conflicts.push({ type: "MAPPING_TRANSITION_INVALID", severity: "ERROR", message: "Transition target canonical mismatch", provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId, details: { expected: transition.newCanonicalId } });
+          continue;
+        }
+        try {
+          const tRes = await tx.transitionMapping({
+            transition,
+            incomingMapping: nm,
+            now: startedAt,
+            ...(patch ? { sourceMetaPatch: patch } : {}),
+            preloadedCurrent: currentMappingsByKey.get(key) ?? null,
+            preloadedLatest: latestMappingsByKey.get(key) ?? null
+          });
+          transitionedKeys.add(nm.nativeIdentifier);
+          mappingsUpserted++;
+          currentMappingsByKey.set(key, tRes.mapping);
+          latestMappingsByKey.set(key, tRes.mapping);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          const type = msg.includes("TRANSITION_EVIDENCE_CONFLICT") ? "TRANSITION_EVIDENCE_CONFLICT"
+            : msg.includes("MAPPING_TRANSITION_REQUIRED") ? "MAPPING_TRANSITION_REQUIRED"
+            : msg.includes("MAPPING_TRANSITION_INVALID") ? "MAPPING_TRANSITION_INVALID"
+            : msg.includes("MAPPING_INTERVAL_INVALID") ? "MAPPING_INTERVAL_INVALID"
+            : msg.includes("TRANSITION_NOT_REQUIRED") ? "TRANSITION_NOT_REQUIRED"
+            : "MAPPING_TRANSITION_FAILED";
+          conflicts.push({ type, severity: "ERROR", message: msg, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId });
+        }
+        continue;
+      }
+
+      if (currentMap && currentMap.canonicalId !== targetCanonicalId) {
+        conflicts.push({ type: "AMBIGUOUS_MAPPING", severity: "ERROR", message: `Provider native identifier already mapped to different canonical instrument`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId, details: { existingCanonicalId: currentMap.canonicalId } });
+        continue;
+      }
+
+      // A3-temporal/A5.2: if reconciliation will close this key (absent from active set)
+      // and the latest row is already closed for the same canonical, skip reactivation.
+      // Reconciliation has no current row to close; reactivating would create a current row
+      // that reconciliation then closes at the same boundary (MAPPING_INTERVAL_INVALID).
+      if (reconciliation && !reconciliation.activeNativeIdentifiers.has(nm.nativeIdentifier)) {
+        const latest = latestMappingsByKey.get(key);
+        if (!currentMap && latest && latest.canonicalId === targetCanonicalId && latest.validTo) {
+          continue;
+        }
+      }
+
+      try {
+        const uRes = await tx.upsertMapping(nm, {
+          ...mappingCtx,
+          ...(patch ? { sourceMetaPatch: patch } : {}),
+          preloadedCurrent: currentMappingsByKey.get(key) ?? null,
+          preloadedLatest: latestMappingsByKey.get(key) ?? null
+        });
+        mappingsUpserted++;
+        currentMappingsByKey.set(key, uRes.mapping);
+        latestMappingsByKey.set(key, uRes.mapping);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const type = msg.includes("MAPPING_TRANSITION_REQUIRED") ? "MAPPING_TRANSITION_REQUIRED"
+          : msg.includes("MAPPING_INTERVAL_INVALID") ? "MAPPING_INTERVAL_INVALID"
+          : "MAPPING_UPSERT_FAILED";
+        conflicts.push({ type, severity: "ERROR", message: msg, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId });
+      }
     }
 
     for (const a of batch.aliases) {
@@ -588,7 +692,7 @@ export class CatalogSyncService {
       countsJson: JSON.stringify(counts),
       conflictsJson: JSON.stringify(conflicts)
     });
-    return { conflicts, counts, finishedAt };
+    return { conflicts, counts, finishedAt, transitionedNativeIdentifiers: transitionedKeys };
   }
 
   private successResult(batch: CatalogSyncBatch, runRecord: CatalogSyncRunRecord, applied: AppliedBatch): CatalogSyncResult {

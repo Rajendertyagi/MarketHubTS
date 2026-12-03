@@ -507,7 +507,7 @@ export class OnDemandQuoteService {
     const identityFailures: OnDemandFailure[] = [];
     const checks = await Promise.all(
       instruments.map(async (instrument) => {
-        const mapping = await this.options.catalog.getMapping(request.provider, instrument.nativeIdentifier);
+        const mapping = await this.options.catalog.getCurrentMapping(request.provider, instrument.nativeIdentifier);
         return { instrument, mapping };
       })
     );

@@ -55,10 +55,10 @@ describe("M6-C activity repository", () => {
     writeFileSync(join(oldMigrations, "meta/_journal.json"), JSON.stringify({ ...journal, entries: journal.entries.slice(0, 5) }));
     const handle = openDatabase({ dbPath: join(dir, "upgrade.sqlite") });
     try {
-      runMigrations(handle.db, oldMigrations);
+      runMigrations(handle.db, { migrationsFolder: oldMigrations, sqlite: handle.sqlite });
       const before = handle.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='mcp_activity'").get();
       expect(before).toBeNull();
-      runMigrations(handle.db, defaultMigrationsFolder);
+      runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
       const after = handle.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='mcp_activity'").get();
       expect(after).toBeDefined();
     } finally {

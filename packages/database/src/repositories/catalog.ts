@@ -1,6 +1,7 @@
-import { and, asc, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { Database } from "bun:sqlite";
 import type {
+  AuthorizedMappingTransition,
   CanonicalInstrument,
   CatalogWriteGuard,
   InstrumentAlias,
@@ -17,8 +18,12 @@ import type {
   CatalogRepositoryTx,
   CatalogSyncRunRecord,
   DerivativeContractRecord,
+  MappingWriteContext,
   ProviderMappingReconciliationInput,
-  ProviderMappingReconciliationResult
+  ProviderMappingReconciliationResult,
+  TransitionMappingInput,
+  TransitionMappingResult,
+  UpsertMappingResult
 } from "@markethub/market-core";
 import type { MarketHubDb } from "../index";
 import {
@@ -27,13 +32,74 @@ import {
   derivativeContracts,
   instrumentAliases,
   instrumentIdentifierHistory,
-  providerInstrumentMappings
+  providerInstrumentMappings,
+  providerMappingTransitions
 } from "../schema";
 import {
   aliasToRow, identifierToRow, instrumentToDerivativeRow, instrumentToRow,
   mappingToRow, rowToAlias, rowToDerivativeContract, rowToIdentifier,
   rowToInstrument, rowToMapping, rowToSyncRun, syncRunToRow, toJson
 } from "./catalog-mappers";
+
+const SQLITE_IN_CHUNK = 900;
+
+function chunk<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size) as T[]);
+  return out;
+}
+
+function mappingKey(provider: string, nativeIdentifier: string): string {
+  return `${provider}\0${nativeIdentifier}`;
+}
+
+function effectiveBoundary(ctx: MappingWriteContext): string {
+  // A3-temporal.2 ordinary import precedence: batch.sourceObservedAt trusted by caller -> importTimestamp -> now
+  return ctx.importTimestamp || ctx.now;
+}
+
+function assertBoundary(validFrom: string, validTo: string | null | undefined): void {
+  if (validTo != null && validTo <= validFrom) {
+    throw new Error(`MAPPING_INTERVAL_INVALID: valid_to ${validTo} must be > valid_from ${validFrom}`);
+  }
+}
+
+function mergeSourceMeta(existing: Record<string, unknown> | undefined, incoming: Record<string, unknown> | undefined, patch: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  const merged: Record<string, unknown> = { ...(existing ?? {}), ...(incoming ?? {}), ...(patch ?? {}) };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+function mergeProvenance(existing: ProviderInstrumentMapping["provenance"], incoming: ProviderInstrumentMapping["provenance"], patch: MappingWriteContext["provenancePatch"]): ProviderInstrumentMapping["provenance"] {
+  const merged = { ...(existing ?? {}), ...(incoming ?? {}), ...(patch ?? {}) } as any;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+function transitionEvidenceEqual(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function isIsoUtcString(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value) && !Number.isNaN(Date.parse(value));
+}
+
+function validateTransitionEvidence(t: AuthorizedMappingTransition): void {
+  if (!t.transitionId || !t.provider || !t.nativeIdentifier) throw new Error("MAPPING_TRANSITION_INVALID: missing identity fields");
+  if (!t.expectedPreviousCanonicalId || !t.newCanonicalId) throw new Error("MAPPING_TRANSITION_INVALID: missing canonical ids");
+  if (!t.effectiveAt || !isIsoUtcString(t.effectiveAt)) throw new Error("MAPPING_TRANSITION_INVALID: missing/invalid effectiveAt");
+  if (!t.corporateActionEvidence?.source || !t.corporateActionEvidence?.reference || !t.corporateActionEvidence?.effectiveAt || !isIsoUtcString(t.corporateActionEvidence.effectiveAt)) {
+    throw new Error("MAPPING_TRANSITION_INVALID: corporateActionEvidence incomplete");
+  }
+  const p = t.providerMasterEvidence;
+  if (!p?.previous || !p?.current) throw new Error("MAPPING_TRANSITION_INVALID: providerMasterEvidence incomplete");
+  if (p.previous.nativeIdentifier !== t.nativeIdentifier || p.current.nativeIdentifier !== t.nativeIdentifier) {
+    throw new Error("MAPPING_TRANSITION_INVALID: providerMasterEvidence nativeIdentifier mismatch");
+  }
+  if (p.previous.canonicalId !== t.expectedPreviousCanonicalId) throw new Error("MAPPING_TRANSITION_INVALID: previous canonical mismatch");
+  if (p.current.canonicalId !== t.newCanonicalId) throw new Error("MAPPING_TRANSITION_INVALID: current canonical mismatch");
+  if (p.previous.sourceObservedAt && !isIsoUtcString(p.previous.sourceObservedAt)) throw new Error("MAPPING_TRANSITION_INVALID: previous sourceObservedAt invalid");
+  if (p.current.sourceObservedAt && !isIsoUtcString(p.current.sourceObservedAt)) throw new Error("MAPPING_TRANSITION_INVALID: current sourceObservedAt invalid");
+}
+
 class TxRepo implements CatalogRepositoryTx {
   /** G0-C: injected guard (child-mode repo has none → child-only apply unchanged). */
   constructor(private readonly db: MarketHubDb, private readonly guard?: CatalogWriteGuard) {}
@@ -79,29 +145,268 @@ class TxRepo implements CatalogRepositoryTx {
     this.db.update(derivativeContracts).set(contract as any).where(eq(derivativeContracts.canonicalId, contract.canonicalId)).run();
     return { created: false };
   }
+
   async getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    return this.getCurrentMapping(provider, nativeIdentifier);
+  }
+  async getCurrentMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    const row = this.db
+      .select()
+      .from(providerInstrumentMappings)
+      .where(and(eq(providerInstrumentMappings.provider, provider), eq(providerInstrumentMappings.nativeIdentifier, nativeIdentifier), isNull(providerInstrumentMappings.validTo)))
+      .get();
+    return row ? rowToMapping(row) : null;
+  }
+  async getCurrentActiveMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    const row = this.db
+      .select()
+      .from(providerInstrumentMappings)
+      .where(and(eq(providerInstrumentMappings.provider, provider), eq(providerInstrumentMappings.nativeIdentifier, nativeIdentifier), isNull(providerInstrumentMappings.validTo), eq(providerInstrumentMappings.status, "ACTIVE")))
+      .get();
+    return row ? rowToMapping(row) : null;
+  }
+  async getLatestMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
     const row = this.db
       .select()
       .from(providerInstrumentMappings)
       .where(and(eq(providerInstrumentMappings.provider, provider), eq(providerInstrumentMappings.nativeIdentifier, nativeIdentifier)))
+      .orderBy(desc(providerInstrumentMappings.validFrom), desc(providerInstrumentMappings.createdAt), desc(providerInstrumentMappings.id))
       .get();
     return row ? rowToMapping(row) : null;
   }
-  async upsertMapping(mapping: ProviderInstrumentMapping): Promise<{ created: boolean }> {
-    this.guard?.assertWritable("I"); // G0-C #6
-    const existing = await this.getMapping(mapping.provider, mapping.nativeIdentifier);
-    const row = mappingToRow(mapping);
-    if (!existing) {
-      this.db.insert(providerInstrumentMappings).values(row).run();
-      return { created: true };
+  async getCurrentMappingsBulk(provider: string, nativeIdentifiers: readonly string[]): Promise<Map<string, ProviderInstrumentMapping>> {
+    const out = new Map<string, ProviderInstrumentMapping>();
+    for (const ids of chunk(nativeIdentifiers, SQLITE_IN_CHUNK)) {
+      if (ids.length === 0) continue;
+      const rows = this.db
+        .select()
+        .from(providerInstrumentMappings)
+        .where(and(eq(providerInstrumentMappings.provider, provider), inArray(providerInstrumentMappings.nativeIdentifier, ids as string[]), isNull(providerInstrumentMappings.validTo)))
+        .all();
+      for (const row of rows) out.set(row.nativeIdentifier, rowToMapping(row));
     }
-    this.db
-      .update(providerInstrumentMappings)
-      .set(row)
-      .where(and(eq(providerInstrumentMappings.provider, mapping.provider), eq(providerInstrumentMappings.nativeIdentifier, mapping.nativeIdentifier)))
-      .run();
-    return { created: false };
+    return out;
   }
+  async getLatestMappingsBulk(provider: string, nativeIdentifiers: readonly string[]): Promise<Map<string, ProviderInstrumentMapping>> {
+    const out = new Map<string, ProviderInstrumentMapping>();
+    for (const ids of chunk(nativeIdentifiers, SQLITE_IN_CHUNK)) {
+      if (ids.length === 0) continue;
+      const rows = this.db
+        .select()
+        .from(providerInstrumentMappings)
+        .where(and(eq(providerInstrumentMappings.provider, provider), inArray(providerInstrumentMappings.nativeIdentifier, ids as string[])))
+        .orderBy(desc(providerInstrumentMappings.validFrom), desc(providerInstrumentMappings.createdAt), desc(providerInstrumentMappings.id))
+        .all();
+      for (const row of rows) {
+        if (!out.has(row.nativeIdentifier)) out.set(row.nativeIdentifier, rowToMapping(row));
+      }
+    }
+    return out;
+  }
+
+  async upsertMapping(mapping: ProviderInstrumentMapping, ctx: MappingWriteContext): Promise<UpsertMappingResult> {
+    this.guard?.assertWritable("I"); // G0-C #6
+    const current = ctx.preloadedCurrent !== undefined
+      ? ctx.preloadedCurrent
+      : await this.getCurrentMapping(mapping.provider, mapping.nativeIdentifier);
+    let boundary = effectiveBoundary(ctx);
+    if (current) {
+      if (current.canonicalId !== mapping.canonicalId) {
+        throw new Error(`MAPPING_TRANSITION_REQUIRED: ${mapping.provider}:${mapping.nativeIdentifier} ${current.canonicalId} -> ${mapping.canonicalId}`);
+      }
+      const merged: ProviderInstrumentMapping = {
+        ...current,
+        ...mapping,
+        canonicalId: current.canonicalId,
+        validFrom: current.validFrom ?? current.createdAt ?? ctx.now,
+        validTo: undefined,
+        createdAt: current.createdAt,
+        updatedAt: ctx.now,
+        sourceMeta: mergeSourceMeta(current.sourceMeta, mapping.sourceMeta, ctx.sourceMetaPatch),
+        provenance: mergeProvenance(current.provenance, mapping.provenance, ctx.provenancePatch)
+      };
+      assertBoundary(merged.validFrom!, merged.validTo);
+      this.db
+        .update(providerInstrumentMappings)
+        .set(mappingToRow(merged))
+        .where(and(eq(providerInstrumentMappings.provider, mapping.provider), eq(providerInstrumentMappings.nativeIdentifier, mapping.nativeIdentifier), isNull(providerInstrumentMappings.validTo)))
+        .run();
+      return { action: "refreshed", mapping: merged };
+    }
+
+    const latest = ctx.preloadedLatest !== undefined
+      ? ctx.preloadedLatest
+      : await this.getLatestMapping(mapping.provider, mapping.nativeIdentifier);
+    if (latest && latest.canonicalId !== mapping.canonicalId) {
+      throw new Error(`MAPPING_TRANSITION_REQUIRED: ${mapping.provider}:${mapping.nativeIdentifier} latest ${latest.canonicalId} -> ${mapping.canonicalId}`);
+    }
+
+    if (latest && latest.canonicalId === mapping.canonicalId) {
+      if (latest.validTo && boundary <= latest.validTo) {
+        // A3-temporal.2 precedence: try importTimestamp, then now.
+        const candidates = [ctx.importTimestamp, ctx.now].filter((v): v is string => typeof v === "string" && v.length > 0);
+        const next = candidates.find((c) => c > latest.validTo!);
+        if (!next) {
+          throw new Error(`MAPPING_INTERVAL_INVALID: reactivation boundary candidates [${candidates.join(", ")}] must be > latest valid_to ${latest.validTo} for ${mapping.provider}:${mapping.nativeIdentifier}`);
+        }
+        boundary = next;
+      }
+      const preservedRecon = (latest.sourceMeta && typeof latest.sourceMeta === "object" && (latest.sourceMeta as any).reconciliation)
+        ? { reconciliation: (latest.sourceMeta as any).reconciliation }
+        : undefined;
+      const reactivated: ProviderInstrumentMapping = {
+        ...mapping,
+        validFrom: boundary,
+        validTo: undefined,
+        createdAt: ctx.now,
+        updatedAt: ctx.now,
+        status: mapping.status ?? "ACTIVE",
+        sourceMeta: mergeSourceMeta(preservedRecon, mapping.sourceMeta, ctx.sourceMetaPatch),
+        provenance: mergeProvenance(undefined, mapping.provenance, { ...(ctx.provenancePatch ?? {}), notes: [mapping.provenance?.notes, ctx.provenancePatch?.notes, "reactivated"].filter(Boolean).join("; ") || undefined })
+      };
+      assertBoundary(reactivated.validFrom!, reactivated.validTo);
+      this.db.insert(providerInstrumentMappings).values(mappingToRow(reactivated)).run();
+      return { action: "reactivated", mapping: reactivated };
+    }
+
+    const inserted: ProviderInstrumentMapping = {
+      ...mapping,
+      validFrom: boundary,
+      validTo: undefined,
+      createdAt: ctx.now,
+      updatedAt: ctx.now,
+      sourceMeta: mergeSourceMeta(undefined, mapping.sourceMeta, ctx.sourceMetaPatch),
+      provenance: mergeProvenance(undefined, mapping.provenance, ctx.provenancePatch)
+    };
+    assertBoundary(inserted.validFrom!, inserted.validTo);
+    this.db.insert(providerInstrumentMappings).values(mappingToRow(inserted)).run();
+    return { action: "inserted", mapping: inserted };
+  }
+
+  async transitionMapping(input: TransitionMappingInput): Promise<TransitionMappingResult> {
+    this.guard?.assertWritable("I");
+    const t = input.transition;
+    validateTransitionEvidence(t);
+    if (t.provider !== input.incomingMapping.provider || t.nativeIdentifier !== input.incomingMapping.nativeIdentifier) {
+      throw new Error("MAPPING_TRANSITION_INVALID: transition/mapping identity mismatch");
+    }
+    if (input.incomingMapping.canonicalId !== t.newCanonicalId) {
+      throw new Error("MAPPING_TRANSITION_INVALID: incoming mapping canonical mismatch");
+    }
+    if (t.expectedPreviousCanonicalId === t.newCanonicalId) {
+      throw new Error("TRANSITION_NOT_REQUIRED: same canonical");
+    }
+
+    const existingTransition = this.db
+      .select()
+      .from(providerMappingTransitions)
+      .where(and(eq(providerMappingTransitions.provider, t.provider), eq(providerMappingTransitions.nativeIdentifier, t.nativeIdentifier), eq(providerMappingTransitions.transitionId, t.transitionId)))
+      .get();
+    const evidenceJson = JSON.stringify(t);
+    let transitionRecordExists = false;
+    if (existingTransition) {
+      if (!transitionEvidenceEqual(JSON.parse(existingTransition.evidenceJson), t)) {
+        throw new Error(`TRANSITION_EVIDENCE_CONFLICT: ${t.provider}:${t.nativeIdentifier}:${t.transitionId}`);
+      }
+      transitionRecordExists = true;
+      const current = input.preloadedCurrent !== undefined ? input.preloadedCurrent : await this.getCurrentMapping(t.provider, t.nativeIdentifier);
+      if (current && current.canonicalId === t.newCanonicalId) {
+        return { action: "already_applied", mapping: current, transitionId: t.transitionId };
+      }
+      // If latest is same canonical but closed, fall through to insert a new current (no reopen).
+    }
+
+    const current = input.preloadedCurrent !== undefined ? input.preloadedCurrent : await this.getCurrentMapping(t.provider, t.nativeIdentifier);
+    let closedPrevious: ProviderInstrumentMapping | undefined;
+    if (current) {
+      if (current.canonicalId === t.newCanonicalId) {
+        this.db.insert(providerMappingTransitions).values({
+          provider: t.provider,
+          nativeIdentifier: t.nativeIdentifier,
+          transitionId: t.transitionId,
+          oldCanonicalId: t.expectedPreviousCanonicalId,
+          newCanonicalId: t.newCanonicalId,
+          effectiveAt: t.effectiveAt,
+          evidenceJson,
+          createdAt: input.now
+        }).run();
+        return { action: "already_applied", mapping: current, transitionId: t.transitionId };
+      }
+      if (current.canonicalId !== t.expectedPreviousCanonicalId) {
+        throw new Error(`MAPPING_TRANSITION_REQUIRED: expected ${t.expectedPreviousCanonicalId} but current is ${current.canonicalId}`);
+      }
+      const currentValidFrom = current.validFrom ?? current.createdAt ?? input.now;
+      if (t.effectiveAt <= currentValidFrom) {
+        throw new Error(`MAPPING_INTERVAL_INVALID: transition effectiveAt ${t.effectiveAt} must be > current valid_from ${currentValidFrom}`);
+      }
+      const closed: ProviderInstrumentMapping = { ...current, validTo: t.effectiveAt, updatedAt: input.now };
+      this.db
+        .update(providerInstrumentMappings)
+        .set(mappingToRow(closed))
+        .where(and(eq(providerInstrumentMappings.provider, t.provider), eq(providerInstrumentMappings.nativeIdentifier, t.nativeIdentifier), isNull(providerInstrumentMappings.validTo)))
+        .run();
+      closedPrevious = closed;
+    } else {
+      const latest = input.preloadedLatest !== undefined ? input.preloadedLatest : await this.getLatestMapping(t.provider, t.nativeIdentifier);
+      if (latest) {
+        if (latest.canonicalId === t.newCanonicalId) {
+          if (!latest.validTo) {
+            if (!transitionRecordExists) {
+              this.db.insert(providerMappingTransitions).values({
+                provider: t.provider, nativeIdentifier: t.nativeIdentifier, transitionId: t.transitionId,
+                oldCanonicalId: t.expectedPreviousCanonicalId, newCanonicalId: t.newCanonicalId,
+                effectiveAt: t.effectiveAt, evidenceJson, createdAt: input.now
+              }).run();
+            }
+            return { action: "already_applied", mapping: latest, transitionId: t.transitionId };
+          }
+          // Same canonical but closed: insert new current (no reopen). Interval ordering required.
+          if (t.effectiveAt <= latest.validTo) {
+            throw new Error(`MAPPING_INTERVAL_INVALID: transition effectiveAt ${t.effectiveAt} must be > latest valid_to ${latest.validTo}`);
+          }
+          // fall through to insert new current below; transition record may already exist
+        } else {
+          if (latest.canonicalId !== t.expectedPreviousCanonicalId) {
+            throw new Error(`MAPPING_TRANSITION_REQUIRED: expected ${t.expectedPreviousCanonicalId} but latest is ${latest.canonicalId}`);
+          }
+          if (latest.validTo && t.effectiveAt <= latest.validTo) {
+            throw new Error(`MAPPING_INTERVAL_INVALID: transition effectiveAt ${t.effectiveAt} must be > latest valid_to ${latest.validTo}`);
+          }
+        }
+      } else {
+        throw new Error(`MAPPING_TRANSITION_REQUIRED: no current/latest mapping for ${t.provider}:${t.nativeIdentifier}`);
+      }
+    }
+
+    const next: ProviderInstrumentMapping = {
+      ...input.incomingMapping,
+      canonicalId: t.newCanonicalId,
+      validFrom: t.effectiveAt,
+      validTo: undefined,
+      createdAt: input.now,
+      updatedAt: input.now,
+      sourceMeta: mergeSourceMeta(undefined, input.incomingMapping.sourceMeta, input.sourceMetaPatch),
+      provenance: mergeProvenance(undefined, input.incomingMapping.provenance, {
+        notes: [input.incomingMapping.provenance?.notes, `transition:${t.transitionId}`].filter(Boolean).join("; ") || undefined
+      })
+    };
+    assertBoundary(next.validFrom!, next.validTo);
+    this.db.insert(providerInstrumentMappings).values(mappingToRow(next)).run();
+    if (!transitionRecordExists) {
+      this.db.insert(providerMappingTransitions).values({
+        provider: t.provider,
+        nativeIdentifier: t.nativeIdentifier,
+        transitionId: t.transitionId,
+        oldCanonicalId: t.expectedPreviousCanonicalId,
+        newCanonicalId: t.newCanonicalId,
+        effectiveAt: t.effectiveAt,
+        evidenceJson,
+        createdAt: input.now
+      }).run();
+    }
+    return closedPrevious ? { action: "transitioned", mapping: next, closedPrevious } : { action: "transitioned", mapping: next };
+  }
+
   async upsertAlias(alias: InstrumentAlias): Promise<{ created: boolean }> {
     this.guard?.assertWritable("I"); // G0-C #7
     const row = aliasToRow(alias);
@@ -206,10 +511,10 @@ class TxRepo implements CatalogRepositoryTx {
   }
 
   /**
-   * Transaction-scoped complete-snapshot reconciliation. Only currently ACTIVE
-   * mappings in an exact declared coverage tuple whose native ID is absent from
-   * the validated active set become REMOVED. Ambiguous/missing scope is left
-   * untouched; canonical rows are never deleted.
+   * Transaction-scoped complete-snapshot reconciliation. Only current rows
+   * (valid_to IS NULL) in an exact declared coverage tuple are examined.
+   * Closed historical rows are never mutated. Reappearing mappings must be
+   * handled by normal mapping write path, never by reopening closed history.
    */
   async reconcileProviderMappings(input: ProviderMappingReconciliationInput): Promise<ProviderMappingReconciliationResult> {
     this.guard?.assertWritable("I"); // G0-C #9
@@ -218,13 +523,11 @@ class TxRepo implements CatalogRepositoryTx {
     const rows = this.db
       .select()
       .from(providerInstrumentMappings)
-      .where(and(
-        eq(providerInstrumentMappings.provider, input.provider),
-        eq(providerInstrumentMappings.status, "ACTIVE")
-      ))
+      .where(and(eq(providerInstrumentMappings.provider, input.provider), isNull(providerInstrumentMappings.validTo)))
       .all();
 
     for (const row of rows) {
+      if (input.excludeNativeIdentifiers?.has(row.nativeIdentifier)) continue;
       if (!row.exchange || !row.segment) continue; // ambiguous scope: never infer
       const inst = this.db
         .select()
@@ -242,6 +545,14 @@ class TxRepo implements CatalogRepositoryTx {
       if (input.activeNativeIdentifiers.has(row.nativeIdentifier)) continue;
 
       const mapping = rowToMapping(row);
+      const mappingValidFrom = mapping.validFrom ?? mapping.createdAt ?? input.now;
+      // A3-temporal.3 precedence: sourceObservedAt/effective snapshot time, then reconciliation.now.
+      const candidates = [input.sourceObservedAt, input.now].filter((v): v is string => typeof v === "string" && v.length > 0);
+      const effectiveCloseAt = candidates.find((c) => c > mappingValidFrom);
+      if (!effectiveCloseAt) {
+        throw new Error(`MAPPING_INTERVAL_INVALID: reconciliation close candidates [${candidates.join(", ")}] must be > valid_from ${mappingValidFrom} for ${input.provider}:${row.nativeIdentifier}`);
+      }
+
       const provenance: Record<string, unknown> = { ...(mapping.provenance ?? {}) };
       if (input.sourceVersion !== undefined) provenance.sourceVersion = input.sourceVersion;
       if (input.sourceObservedAt !== undefined) provenance.sourceObservedAt = input.sourceObservedAt;
@@ -256,11 +567,12 @@ class TxRepo implements CatalogRepositoryTx {
       if (input.sourceObservedAt !== undefined) reconciliation.sourceObservedAt = input.sourceObservedAt;
       sourceMeta.reconciliation = reconciliation;
 
+      const nextStatus = row.status === "ACTIVE" ? "REMOVED" : row.status;
       this.db
         .update(providerInstrumentMappings)
         .set({
-          status: "REMOVED",
-          validTo: input.now,
+          status: nextStatus,
+          validTo: effectiveCloseAt,
           updatedAt: input.now,
           provenanceJson: toJson(provenance),
           sourceMetaJson: toJson(sourceMeta)
@@ -342,17 +654,82 @@ export class SqliteCatalogRepository implements CatalogRepository {
       return rowToInstrument(r, d ?? null);
     });
   }
+
   async getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    return this.getCurrentMapping(provider, nativeIdentifier);
+  }
+  async getCurrentMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    const row = this.db
+      .select()
+      .from(providerInstrumentMappings)
+      .where(and(eq(providerInstrumentMappings.provider, provider), eq(providerInstrumentMappings.nativeIdentifier, nativeIdentifier), isNull(providerInstrumentMappings.validTo)))
+      .get();
+    return row ? rowToMapping(row) : null;
+  }
+  async getCurrentActiveMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    const row = this.db
+      .select()
+      .from(providerInstrumentMappings)
+      .where(and(eq(providerInstrumentMappings.provider, provider), eq(providerInstrumentMappings.nativeIdentifier, nativeIdentifier), isNull(providerInstrumentMappings.validTo), eq(providerInstrumentMappings.status, "ACTIVE")))
+      .get();
+    return row ? rowToMapping(row) : null;
+  }
+  async getLatestMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
     const row = this.db
       .select()
       .from(providerInstrumentMappings)
       .where(and(eq(providerInstrumentMappings.provider, provider), eq(providerInstrumentMappings.nativeIdentifier, nativeIdentifier)))
+      .orderBy(desc(providerInstrumentMappings.validFrom), desc(providerInstrumentMappings.createdAt), desc(providerInstrumentMappings.id))
       .get();
     return row ? rowToMapping(row) : null;
   }
-  async listMappingsByCanonicalId(canonicalId: string): Promise<ProviderInstrumentMapping[]> {
-    return this.db.select().from(providerInstrumentMappings).where(eq(providerInstrumentMappings.canonicalId, canonicalId)).all().map(rowToMapping);
+  async getCurrentMappingsBulk(provider: string, nativeIdentifiers: readonly string[]): Promise<Map<string, ProviderInstrumentMapping>> {
+    const out = new Map<string, ProviderInstrumentMapping>();
+    for (const ids of chunk(nativeIdentifiers, SQLITE_IN_CHUNK)) {
+      if (ids.length === 0) continue;
+      const rows = this.db
+        .select()
+        .from(providerInstrumentMappings)
+        .where(and(eq(providerInstrumentMappings.provider, provider), inArray(providerInstrumentMappings.nativeIdentifier, ids as string[]), isNull(providerInstrumentMappings.validTo)))
+        .all();
+      for (const row of rows) out.set(row.nativeIdentifier, rowToMapping(row));
+    }
+    return out;
   }
+  async getLatestMappingsBulk(provider: string, nativeIdentifiers: readonly string[]): Promise<Map<string, ProviderInstrumentMapping>> {
+    const out = new Map<string, ProviderInstrumentMapping>();
+    for (const ids of chunk(nativeIdentifiers, SQLITE_IN_CHUNK)) {
+      if (ids.length === 0) continue;
+      const rows = this.db
+        .select()
+        .from(providerInstrumentMappings)
+        .where(and(eq(providerInstrumentMappings.provider, provider), inArray(providerInstrumentMappings.nativeIdentifier, ids as string[])))
+        .orderBy(desc(providerInstrumentMappings.validFrom), desc(providerInstrumentMappings.createdAt), desc(providerInstrumentMappings.id))
+        .all();
+      for (const row of rows) {
+        if (!out.has(row.nativeIdentifier)) out.set(row.nativeIdentifier, rowToMapping(row));
+      }
+    }
+    return out;
+  }
+  async listMappingsByCanonicalId(canonicalId: string): Promise<ProviderInstrumentMapping[]> {
+    return this.db
+      .select()
+      .from(providerInstrumentMappings)
+      .where(and(eq(providerInstrumentMappings.canonicalId, canonicalId), isNull(providerInstrumentMappings.validTo)))
+      .all()
+      .map(rowToMapping);
+  }
+  async listMappingHistoryByCanonicalId(canonicalId: string): Promise<ProviderInstrumentMapping[]> {
+    return this.db
+      .select()
+      .from(providerInstrumentMappings)
+      .where(eq(providerInstrumentMappings.canonicalId, canonicalId))
+      .orderBy(desc(providerInstrumentMappings.validFrom), desc(providerInstrumentMappings.createdAt), desc(providerInstrumentMappings.id))
+      .all()
+      .map(rowToMapping);
+  }
+
   async listAliasesByCanonicalId(canonicalId: string): Promise<InstrumentAlias[]> {
     return this.db.select().from(instrumentAliases).where(eq(instrumentAliases.canonicalId, canonicalId)).all().map(rowToAlias);
   }
@@ -423,6 +800,7 @@ export class SqliteCatalogRepository implements CatalogRepository {
       .where(and(
         inArray(derivativeContracts.derivativeClass, ["STOCK_OPTION", "INDEX_OPTION"]),
         eq(providerInstrumentMappings.status, "ACTIVE"),
+        isNull(providerInstrumentMappings.validTo),
         eq(derivativeContracts.underlyingCanonicalId, query.underlyingCanonicalId),
         sql`${derivativeContracts.expiryDate} >= ${query.today}`
       ))

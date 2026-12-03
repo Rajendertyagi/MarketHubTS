@@ -74,7 +74,7 @@ function deferred<T = void>() {
 function makeDb(dir: string, name = "test.sqlite") {
   const dbPath = join(dir, name);
   const handle = openDatabase({ dbPath });
-  runMigrations(handle.db, defaultMigrationsFolder);
+  runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
   return { dbPath, handle };
 }
 
@@ -544,6 +544,11 @@ describe("G0 integration fixes (commit 2c22402)", () => {
       const snapshotGate = deferred<import("../../packages/contracts/src/index").OptionChainSnapshotEnvelope>();
       const snapshotCatalog = {
         async getMapping(provider: string, nativeIdentifier: string) {
+          return provider === "UPSTOX" && nativeIdentifier === "NSE_EQ|TEST"
+            ? { provider: "UPSTOX", nativeIdentifier: "NSE_EQ|TEST", canonicalId: "NSE_EQ|TEST", status: "ACTIVE" }
+            : null;
+        },
+        async getCurrentMapping(provider: string, nativeIdentifier: string) {
           return provider === "UPSTOX" && nativeIdentifier === "NSE_EQ|TEST"
             ? { provider: "UPSTOX", nativeIdentifier: "NSE_EQ|TEST", canonicalId: "NSE_EQ|TEST", status: "ACTIVE" }
             : null;

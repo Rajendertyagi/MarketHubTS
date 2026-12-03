@@ -291,17 +291,18 @@ describe("WP4A complete-snapshot reconciliation", () => {
       const active = new Set(up.reconciliation.activeNativeIdentifiers);
       active.delete("NSE_FO|REL-CE-1"); // one in-scope option disappears from the snapshot
 
+      const CLOSE_AT = "2026-11-24T06:00:01.000Z";
       const result = await sync.applyCompleteProviderSnapshot(up.batch, {
-        ...up.reconciliation, activeNativeIdentifiers: active
+        ...up.reconciliation, activeNativeIdentifiers: active, now: CLOSE_AT, sourceObservedAt: CLOSE_AT
       });
       expect(result.status).toBe("COMPLETED");
-      expect(await repo.getMapping("UPSTOX", "NSE_FO|REL-CE-1")).toMatchObject({ status: "REMOVED", validTo: NOW });
-      expect((await repo.getMapping("UPSTOX", "NSE_FO|NIFTY-PE-1"))?.status).toBe("ACTIVE");
-      expect((await repo.getMapping("FYERS", "NSE:RELIANCE26DEC3000CE"))?.status).toBe("ACTIVE");
+      expect(await repo.getLatestMapping("UPSTOX", "NSE_FO|REL-CE-1")).toMatchObject({ status: "REMOVED", validTo: CLOSE_AT });
+      expect((await repo.getCurrentMapping("UPSTOX", "NSE_FO|NIFTY-PE-1"))?.status).toBe("ACTIVE");
+      expect((await repo.getCurrentMapping("FYERS", "NSE:RELIANCE26DEC3000CE"))?.status).toBe("ACTIVE");
 
-      const removed = (await repo.getMapping("UPSTOX", "NSE_FO|REL-CE-1"))!;
-      expect(removed.provenance).toMatchObject({ sourceVersion: "fixture-v1", sourceObservedAt: NOW, syncedAt: NOW });
-      expect((removed.sourceMeta as any).reconciliation).toMatchObject({ syncedAt: NOW, sourceVersion: "fixture-v1" });
+      const removed = (await repo.getLatestMapping("UPSTOX", "NSE_FO|REL-CE-1"))!;
+      expect(removed.provenance).toMatchObject({ sourceVersion: "fixture-v1", sourceObservedAt: CLOSE_AT, syncedAt: CLOSE_AT });
+      expect((removed.sourceMeta as any).reconciliation).toMatchObject({ syncedAt: CLOSE_AT, sourceVersion: "fixture-v1" });
 
       const run = await repo.getSyncRun(result.runId);
       expect(run?.scopeJson).toBe(serializeProviderCoverageScope(up.reconciliation.coverage));
@@ -334,10 +335,13 @@ describe("WP4A complete-snapshot reconciliation", () => {
       const active = new Set(up.reconciliation.activeNativeIdentifiers);
       active.delete("NSE_FO|REL-CE-1");
 
-      await sync.applyCompleteProviderSnapshot(batch, { ...up.reconciliation, activeNativeIdentifiers: active });
-      expect((await repo.getMapping("UPSTOX", "NSE_FO|EXPLICIT-INACTIVE"))?.status).toBe("INACTIVE");
-      expect((await repo.getMapping("UPSTOX", "NSE_CD|OUT-OF-SCOPE"))?.status).toBe("ACTIVE");
-      expect((await repo.getMapping("UPSTOX", "AMBIGUOUS-SCOPE"))?.status).toBe("ACTIVE");
+      const CLOSE_AT = "2026-11-24T06:00:01.000Z";
+      await sync.applyCompleteProviderSnapshot(batch, { ...up.reconciliation, activeNativeIdentifiers: active, now: CLOSE_AT, sourceObservedAt: CLOSE_AT });
+      const inactive = await repo.getLatestMapping("UPSTOX", "NSE_FO|EXPLICIT-INACTIVE");
+      expect(inactive?.status).toBe("INACTIVE");
+      expect(inactive?.validTo).toBe(CLOSE_AT);
+      expect((await repo.getCurrentMapping("UPSTOX", "NSE_CD|OUT-OF-SCOPE"))?.status).toBe("ACTIVE");
+      expect((await repo.getCurrentMapping("UPSTOX", "AMBIGUOUS-SCOPE"))?.status).toBe("ACTIVE");
       expect((await repo.getInstrumentByCanonicalId(target.canonicalId))).not.toBeNull();
     } finally {
       closeDatabaseHandle(handle);
@@ -359,16 +363,19 @@ describe("WP4A complete-snapshot reconciliation", () => {
         segment: "NSE_FO",
         instrumentCategories: ["STOCK_OPTION" as const, "INDEX_OPTION" as const]
       }];
+      const CLOSE_AT = "2026-11-24T06:00:01.000Z";
       const result = await sync.applyCompleteProviderSnapshot(up.batch, {
         ...up.reconciliation,
         coverage: nseOnlyCoverage,
-        activeNativeIdentifiers: new Set<string>() // would remove every in-declared-tuple mapping
+        activeNativeIdentifiers: new Set<string>(), // would remove every in-declared-tuple mapping
+        now: CLOSE_AT,
+        sourceObservedAt: CLOSE_AT
       });
       expect(result.status).toBe("COMPLETED");
 
       // In-declared-tuple NSE FO mappings become REMOVED.
-      expect((await repo.getMapping("UPSTOX", "NSE_FO|REL-CE-1"))?.status).toBe("REMOVED");
-      expect((await repo.getMapping("UPSTOX", "NSE_FO|NIFTY-PE-1"))?.status).toBe("REMOVED");
+      expect((await repo.getLatestMapping("UPSTOX", "NSE_FO|REL-CE-1"))?.status).toBe("REMOVED");
+      expect((await repo.getLatestMapping("UPSTOX", "NSE_FO|NIFTY-PE-1"))?.status).toBe("REMOVED");
 
       // BSE FO and all CM/underlying mappings are outside the declared tuples.
       // P0 scope: BSE stock option TCS CE and its unreferenced BSE EQ underlying are out of scope; use in-scope BSE SENSEX mappings.
@@ -467,8 +474,13 @@ describe("WP4A complete-snapshot reconciliation", () => {
       const fy = buildFyersImport(fyersWithLotSize(260), OPTS);
       const r1 = await sync.applyCompleteProviderSnapshot(up.batch, up.reconciliation);
       const r2 = await sync.applyCompleteProviderSnapshot(up.batch, up.reconciliation);
-      const r3 = await sync.applyCompleteProviderSnapshot(fy.batch, fy.reconciliation);
-      const r4 = await sync.applyCompleteProviderSnapshot(fy.batch, fy.reconciliation);
+      const fyClose = "2026-11-23T00:00:01.000Z";
+      const fyClose2 = "2026-11-23T00:00:02.000Z";
+      const fyClose3 = "2026-11-23T00:00:03.000Z";
+      const fyBatch3 = { ...fy.batch, sourceObservedAt: fy.batch.sourceObservedAt };
+      const fyBatch4 = { ...fy.batch, sourceObservedAt: fyClose2 };
+      const r3 = await sync.applyCompleteProviderSnapshot(fyBatch3, { ...fy.reconciliation, now: fyClose, sourceObservedAt: fyClose });
+      const r4 = await sync.applyCompleteProviderSnapshot(fyBatch4, { ...fy.reconciliation, now: fyClose3, sourceObservedAt: fyClose3 });
       expect([r1.status, r2.status, r3.status, r4.status]).toEqual(["COMPLETED", "COMPLETED", "COMPLETED", "COMPLETED"]);
       expect(r4.conflicts.filter((c) => c.type === DERIVATIVE_SHARED_FIELD_CONFLICT).length).toBe(0);
       const all = await repo.listInstruments();

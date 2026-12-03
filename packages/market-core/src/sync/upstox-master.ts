@@ -412,6 +412,7 @@ export class UpstoxImportAccumulator {
         nativeSymbol: canonicalSymbol,
         ...(exchangeSecurityId ? { nativeExchangeToken: exchangeSecurityId } : {}),
         status: "ACTIVE",
+        validFrom: observedAt ?? options.now,
         sourceMeta: { instrument_key: instrumentKey, exchange_token: exchangeSecurityId ?? null, provider_segment: segment }
       });
       activeNativeIdentifiers.add(instrumentKey);
@@ -501,6 +502,7 @@ export class UpstoxImportAccumulator {
         nativeSymbol: str(row.trading_symbol) ?? canonicalSymbol,
         ...(str(row.exchange_token) ? { nativeExchangeToken: str(row.exchange_token)! } : {}),
         status: "ACTIVE",
+        validFrom: observedAt ?? options.now,
         sourceMeta: {
           instrument_key: instrumentKey,
           underlying_key: underlyingKey ?? null,
@@ -626,6 +628,7 @@ export class UpstoxImportAccumulator {
         nativeSymbol: str(row.trading_symbol) ?? canonicalSymbol,
         ...(str(row.exchange_token) ? { nativeExchangeToken: str(row.exchange_token)! } : {}),
         status: "ACTIVE",
+        validFrom: observedAt ?? options.now,
         sourceMeta: {
           instrument_key: instrumentKey,
           underlying_key: underlyingKey ?? null,

@@ -66,6 +66,7 @@ export function normalizeInstrument(input: CanonicalInstrument, now: string): Ca
 export function normalizeMapping(input: ProviderInstrumentMapping, now: string): ProviderInstrumentMapping {
   return providerInstrumentMappingSchema.parse({
     ...input,
+    validFrom: input.validFrom ?? input.createdAt ?? now,
     createdAt: input.createdAt ?? now,
     updatedAt: now
   });

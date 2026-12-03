@@ -16,7 +16,7 @@ describe("mcp regression", () => {
     const dbPath = join(dir, "test.sqlite");
     const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath } });
     const db = openDatabase({ dbPath });
-    runMigrations(db.db, defaultMigrationsFolder);
+    runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
     const app = createApp({ config, db, logger: createLogger("error"), startedAt: Date.now() });
     try {
       const res = await app.request("/health");

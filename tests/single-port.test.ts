@@ -28,7 +28,7 @@ function makeDeps(env: "development" | "test", webDistDir?: string) {
   const dbPath = join(dir, "test.sqlite");
   const config = loadConfig({ env: { MARKETHUB_ENV: env, MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3997" } });
   const db = openDatabase({ dbPath });
-  runMigrations(db.db, defaultMigrationsFolder);
+  runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
   const deps = { config, db, logger: createLogger("error"), startedAt: Date.now(), ...(webDistDir ? { webDistDir } : {}) };
   const cleanup = () => {
     closeDatabaseHandle(db);

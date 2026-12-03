@@ -271,7 +271,7 @@ function instrument(canonicalId: string) {
 function mapping(provider: ProviderId, canonicalId: string, native: string): ProviderInstrumentMapping {
   return providerInstrumentMappingSchema.parse({
     provider, nativeIdentifier: native, canonicalId, status: "ACTIVE"
-  });
+  , validFrom: "2026-01-01T00:00:00.000Z" });
 }
 
 /**
@@ -284,7 +284,7 @@ function compositionHarness(modes: { upstox?: "live" | "locked"; fyers?: "live" 
   const fyersMode = modes.fyers ?? "live";
   const dir = mkdtemp(join(tmpdir(), "mh-g3-factory-"));
   const db = openDatabase({ dbPath: join(dir, "test.sqlite") });
-  runMigrations(db.db, defaultMigrationsFolder);
+  runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
   const subscriptions = new SqliteSubscriptionRepository(db.db, db.sqlite);
   const catalog = new SqliteCatalogRepository(db.db, db.sqlite);
   const service = new MarketDataService({
@@ -327,7 +327,7 @@ function compositionHarness(modes: { upstox?: "live" | "locked"; fyers?: "live" 
     await catalog.transaction(async (tx) => {
       for (const item of items) {
         await tx.upsertInstrument(item.instrument);
-        for (const mapping of item.mappings) await tx.upsertMapping(mapping);
+        for (const mapping of item.mappings) await tx.upsertMapping(mapping, { now: new Date().toISOString(), importTimestamp: new Date().toISOString() });
       }
     });
   };

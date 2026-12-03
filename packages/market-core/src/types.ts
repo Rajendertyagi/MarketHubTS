@@ -1,4 +1,5 @@
 import type {
+  AuthorizedMappingTransition,
   CanonicalInstrument,
   CatalogSyncBatch,
   CatalogSyncResult,
@@ -8,6 +9,7 @@ import type {
   InstrumentIdentifier,
   ProviderId,
   ProviderInstrumentMapping,
+  Provenance,
   SyncCompleteness,
   SyncConflict,
   SyncRunStatus
@@ -35,6 +37,38 @@ export interface DerivativeContractRecord {
   updatedAt: string;
 }
 
+export interface MappingWriteContext {
+  now: string;
+  importTimestamp: string;
+  sourceMetaPatch?: Record<string, unknown>;
+  provenancePatch?: Partial<Provenance>;
+  preloadedCurrent?: ProviderInstrumentMapping | null;
+  preloadedLatest?: ProviderInstrumentMapping | null;
+}
+
+export type UpsertMappingResult =
+  | { action: "inserted"; mapping: ProviderInstrumentMapping }
+  | { action: "refreshed"; mapping: ProviderInstrumentMapping }
+  | { action: "reactivated"; mapping: ProviderInstrumentMapping };
+
+export interface TransitionMappingInput {
+  transition: AuthorizedMappingTransition;
+  incomingMapping: ProviderInstrumentMapping;
+  now: string;
+  sourceMetaPatch?: Record<string, unknown>;
+  preloadedCurrent?: ProviderInstrumentMapping | null;
+  preloadedLatest?: ProviderInstrumentMapping | null;
+}
+
+export type TransitionMappingResult =
+  | { action: "transitioned"; mapping: ProviderInstrumentMapping; closedPrevious?: ProviderInstrumentMapping }
+  | { action: "already_applied"; mapping: ProviderInstrumentMapping; transitionId: string };
+
+export type PreparedMappingWrite =
+  | { kind: "upsert"; mapping: ProviderInstrumentMapping; ctx: MappingWriteContext }
+  | { kind: "transition"; input: TransitionMappingInput }
+  | { kind: "conflict"; conflict: SyncConflict };
+
 export interface CatalogRepository {
   transaction<T>(fn: (tx: CatalogRepositoryTx) => Promise<T> | T): Promise<T>;
   getInstrumentByCanonicalId(canonicalId: string): Promise<CanonicalInstrument | null>;
@@ -46,8 +80,16 @@ export interface CatalogRepository {
    * rows in canonical_id ASC order. The extra row is discarded by the caller.
    */
   searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string }): Promise<CanonicalInstrument[]>;
+  /** Compatibility alias for getCurrentMapping (current any status). */
   getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
+  getCurrentMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
+  getCurrentActiveMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
+  getLatestMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
+  /** Current-only mappings (valid_to IS NULL). Historical rows via listMappingHistoryByCanonicalId. */
   listMappingsByCanonicalId(canonicalId: string): Promise<ProviderInstrumentMapping[]>;
+  listMappingHistoryByCanonicalId(canonicalId: string): Promise<ProviderInstrumentMapping[]>;
+  getCurrentMappingsBulk(provider: string, nativeIdentifiers: readonly string[]): Promise<Map<string, ProviderInstrumentMapping>>;
+  getLatestMappingsBulk(provider: string, nativeIdentifiers: readonly string[]): Promise<Map<string, ProviderInstrumentMapping>>;
   listAliasesByCanonicalId(canonicalId: string): Promise<InstrumentAlias[]>;
   findAlias(alias: string, exchange?: string, segment?: string): Promise<InstrumentAlias[]>;
   listIdentifiersByCanonicalId(canonicalId: string): Promise<InstrumentIdentifier[]>;
@@ -102,6 +144,8 @@ export interface ProviderMappingReconciliationInput {
   sourceVersion?: string;
   sourceObservedAt?: string;
   now: string;
+  excludeNativeIdentifiers?: ReadonlySet<string>;
+  transitions?: readonly AuthorizedMappingTransition[];
 }
 
 export interface ProviderMappingReconciliationResult {
@@ -117,8 +161,15 @@ export interface CatalogRepositoryTx {
   getInstrumentByIdentityKey(identityKey: string): Promise<CanonicalInstrument | null>;
   upsertInstrument(instrument: CanonicalInstrument): Promise<{ created: boolean }>;
   upsertDerivativeContract(contract: DerivativeContractRecord): Promise<{ created: boolean }>;
+  /** Compatibility alias for getCurrentMapping (current any status). */
   getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
-  upsertMapping(mapping: ProviderInstrumentMapping): Promise<{ created: boolean }>;
+  getCurrentMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
+  getCurrentActiveMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
+  getLatestMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
+  getCurrentMappingsBulk(provider: string, nativeIdentifiers: readonly string[]): Promise<Map<string, ProviderInstrumentMapping>>;
+  getLatestMappingsBulk(provider: string, nativeIdentifiers: readonly string[]): Promise<Map<string, ProviderInstrumentMapping>>;
+  upsertMapping(mapping: ProviderInstrumentMapping, ctx: MappingWriteContext): Promise<UpsertMappingResult>;
+  transitionMapping(input: TransitionMappingInput): Promise<TransitionMappingResult>;
   upsertAlias(alias: InstrumentAlias): Promise<{ created: boolean }>;
   upsertIdentifier(identifier: InstrumentIdentifier): Promise<{ created: boolean }>;
   listIdentifiersByCanonicalId(canonicalId: string): Promise<InstrumentIdentifier[]>;

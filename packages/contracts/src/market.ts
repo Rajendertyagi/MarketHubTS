@@ -189,12 +189,42 @@ export const providerInstrumentMappingSchema = z.object({
   status: providerMappingStatusSchema.default("ACTIVE"),
   sourceMeta: z.record(z.string(), z.unknown()).optional(),
   provenance: provenanceSchema.optional(),
-  validFrom: z.string().datetime().optional(),
+  validFrom: z.string().datetime(),
   validTo: z.string().datetime().optional(),
   createdAt: z.string().datetime().optional(),
   updatedAt: z.string().datetime().optional()
 });
 export type ProviderInstrumentMapping = z.infer<typeof providerInstrumentMappingSchema>;
+
+export const authorizedMappingTransitionSchema = z.object({
+  transitionId: z.string().min(1),
+  provider: providerSchema,
+  nativeIdentifier: z.string().min(1),
+  expectedPreviousCanonicalId: z.string().min(1),
+  newCanonicalId: z.string().min(1),
+  effectiveAt: z.string().datetime(),
+  corporateActionEvidence: z.object({
+    source: z.string().min(1),
+    reference: z.string().min(1),
+    effectiveAt: z.string().datetime(),
+    notes: z.string().optional()
+  }),
+  providerMasterEvidence: z.object({
+    previous: z.object({
+      sourceVersion: z.string().optional(),
+      sourceObservedAt: z.string().datetime().optional(),
+      nativeIdentifier: z.string().min(1),
+      canonicalId: z.string().min(1)
+    }),
+    current: z.object({
+      sourceVersion: z.string().optional(),
+      sourceObservedAt: z.string().datetime().optional(),
+      nativeIdentifier: z.string().min(1),
+      canonicalId: z.string().min(1)
+    })
+  })
+});
+export type AuthorizedMappingTransition = z.infer<typeof authorizedMappingTransitionSchema>;
 
 // --- Aliases ---
 export const aliasTypeSchema = z.string().min(1).max(64);

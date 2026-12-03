@@ -78,6 +78,12 @@ class FakeCatalog {
     }
     return null;
   }
+  async getCurrentMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    return this.getMapping(provider, nativeIdentifier);
+  }
+  async getLatestMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null> {
+    return this.getMapping(provider, nativeIdentifier);
+  }
   asRepository(): CatalogRepository {
     return this as unknown as CatalogRepository;
   }

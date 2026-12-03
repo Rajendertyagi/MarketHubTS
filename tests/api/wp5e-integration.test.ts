@@ -61,6 +61,9 @@ function fakeCatalog(
     async getMapping(provider: string, nativeIdentifier: string) {
       return mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
     },
+    async getCurrentMapping(provider: string, nativeIdentifier: string) {
+      return mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
+    },
     async listMappingsByCanonicalId(canonicalId: string) {
       return mappings.filter((m) => m.canonicalId === canonicalId);
     },
@@ -100,7 +103,7 @@ function harness() {
   const dbPath = join(dir, "test.sqlite");
   const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3999" } });
   const db = openDatabase({ dbPath });
-  runMigrations(db.db, defaultMigrationsFolder);
+  runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
   const appSettings = new AppSettings(db.db, db.sqlite);
   const candles = new CandleRepository(db.db, db.sqlite);
   const snapshots = new SnapshotRepository(db.db, db.sqlite);

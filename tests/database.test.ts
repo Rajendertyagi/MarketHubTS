@@ -19,7 +19,7 @@ describe("database", () => {
     const { dir, path } = tempDbPath("fresh.sqlite");
     try {
       const handle = openDatabase({ dbPath: path });
-      runMigrations(handle.db, defaultMigrationsFolder);
+      runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
       expect(existsSync(path)).toBe(true);
       expect(checkDatabase(handle.sqlite)).toBe("ok");
       const tables = handle.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='app_meta'").all();
@@ -34,12 +34,12 @@ describe("database", () => {
     const { dir, path } = tempDbPath("repeat.sqlite");
     try {
       const h1 = openDatabase({ dbPath: path });
-      runMigrations(h1.db, defaultMigrationsFolder);
+      runMigrations(h1.db, { migrationsFolder: defaultMigrationsFolder, sqlite: h1.sqlite });
       h1.sqlite.exec("INSERT INTO app_meta(key,value,updated_at) VALUES ('k','v',1)");
       closeDatabaseHandle(h1);
 
       const h2 = openDatabase({ dbPath: path });
-      runMigrations(h2.db, defaultMigrationsFolder);
+      runMigrations(h2.db, { migrationsFolder: defaultMigrationsFolder, sqlite: h2.sqlite });
       const row = h2.sqlite.query("SELECT value FROM app_meta WHERE key='k'").get() as { value: string } | null;
       expect(row?.value).toBe("v");
       expect(checkDatabase(h2.sqlite)).toBe("ok");
@@ -53,7 +53,7 @@ describe("database", () => {
     const { dir, path } = tempDbPath("fail.sqlite");
     try {
       const handle = openDatabase({ dbPath: path });
-      expect(() => runMigrations(handle.db, join(dir, "nope"))).toThrow();
+      expect(() => runMigrations(handle.db, { migrationsFolder: join(dir, "nope"), sqlite: handle.sqlite })).toThrow();
       closeDatabaseHandle(handle);
     } finally {
       removeTempDir(dir);
@@ -130,7 +130,7 @@ describe("M5 storage", () => {
     const { dir, path } = tempDbPath("m5-fresh.sqlite");
     try {
       const handle = openDatabase({ dbPath: path });
-      runMigrations(handle.db, defaultMigrationsFolder);
+      runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
       const names = handle.sqlite.query("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>;
       for (const table of ["historical_candles", "candle_range_notes", "historical_sync_configs", "option_chain_capture_configs", "option_chain_snapshots"]) {
         expect(names.some((r) => r.name === table)).toBe(true);
@@ -155,13 +155,13 @@ describe("M5 storage", () => {
       writeFileSync(join(oldMigrations, "meta", "_journal.json"), JSON.stringify(journal));
 
       const h1 = openDatabase({ dbPath: path });
-      runMigrations(h1.db, oldMigrations);
+      runMigrations(h1.db, { migrationsFolder: oldMigrations, sqlite: h1.sqlite });
       h1.sqlite.exec("INSERT INTO app_meta(key,value,updated_at) VALUES ('streaming_subscriptions_generation','7',1)");
       h1.sqlite.exec("INSERT INTO streaming_subscriptions(canonical_id,enabled,created_at,updated_at) VALUES ('c1',1,'x','x')");
       closeDatabaseHandle(h1);
 
       const h2 = openDatabase({ dbPath: path });
-      runMigrations(h2.db, defaultMigrationsFolder);
+      runMigrations(h2.db, { migrationsFolder: defaultMigrationsFolder, sqlite: h2.sqlite });
       const gen = h2.sqlite.query("SELECT value FROM app_meta WHERE key='streaming_subscriptions_generation'").get() as { value: string } | null;
       expect(gen?.value).toBe("7");
       const sub = h2.sqlite.query("SELECT canonical_id FROM streaming_subscriptions WHERE canonical_id='c1'").get();

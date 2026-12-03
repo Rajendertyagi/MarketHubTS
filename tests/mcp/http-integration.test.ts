@@ -48,7 +48,7 @@ function makeHarness(options: HarnessOptions = {}) {
   const dbPath = join(dir, "test.sqlite");
   const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_LAN: "false" } });
   const db = openDatabase({ dbPath });
-  runMigrations(db.db, defaultMigrationsFolder);
+  runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
 
   const service = new MarketDataService({
     now: () => new Date("2026-01-01T00:00:00.000Z"),

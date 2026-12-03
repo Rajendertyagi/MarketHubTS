@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { migrate } from "drizzle-orm/bun-sqlite/migrator";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as schema from "./schema";
@@ -50,7 +50,7 @@ export function openDatabase(options: OpenDatabaseOptions | string = {}): Databa
 
   const db = drizzle({ client: sqlite, schema });
   if (opts.migrate) {
-    runMigrations(db, opts.migrationsFolder ?? defaultMigrationsFolder);
+    runMigrations(db, { migrationsFolder: opts.migrationsFolder ?? defaultMigrationsFolder, sqlite });
   }
 
   return {
@@ -66,9 +66,119 @@ export function openDatabase(options: OpenDatabaseOptions | string = {}): Databa
   };
 }
 
-export function runMigrations(db: MarketHubDb, migrationsFolder = defaultMigrationsFolder): void {
+export interface RunMigrationsOptions {
+  migrationsFolder?: string;
+  sqlite?: Database;
+  preflight?: boolean;
+}
+
+type MigrationJournalEntry = { idx: number; when: number; tag: string; breakpoints?: boolean };
+type MigrationJournal = { version: string; dialect: string; entries: MigrationJournalEntry[] };
+
+function readMigrationJournal(migrationsFolder: string): MigrationJournal {
+  const journalPath = resolve(migrationsFolder, "meta/_journal.json");
+  if (!existsSync(journalPath)) throw new Error(`Can't find meta/_journal.json file in ${migrationsFolder}`);
+  return JSON.parse(readFileSync(journalPath, "utf8")) as MigrationJournal;
+}
+
+function isMigrationPending(sqlite: Database, entry: MigrationJournalEntry): boolean {
+  const hasTable = sqlite
+    .query("SELECT name FROM sqlite_master WHERE type='table' AND name='__drizzle_migrations'")
+    .get() as { name: string } | null;
+  if (!hasTable) return true;
+  const last = sqlite
+    .query("SELECT id, hash, created_at FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1")
+    .get() as { id: number | null; hash: string; created_at: number | string } | null;
+  if (!last) return true;
+  return Number(last.created_at) < entry.when;
+}
+
+function isIsoUtc(value: string | null | undefined): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  const t = Date.parse(value);
+  if (Number.isNaN(t)) return false;
+  // Accept ISO-8601 datetime strings used by contracts; Date.parse is permissive but adequate for preflight guard.
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value);
+}
+
+function preflight0008(sqlite: Database): void {
+  const hasMappings = sqlite
+    .query("SELECT name FROM sqlite_master WHERE type='table' AND name='provider_instrument_mappings'")
+    .get() as { name: string } | null;
+  if (!hasMappings) return;
+
+  const problems: Array<{ check: string; detail: Record<string, unknown> }> = [];
+  const dupCurrent = sqlite.query(`
+    SELECT provider, native_identifier, COUNT(*) as c
+    FROM provider_instrument_mappings
+    WHERE valid_to IS NULL
+    GROUP BY provider, native_identifier
+    HAVING COUNT(*) > 1
+    LIMIT 50
+  `).all() as Array<{ provider: string; native_identifier: string; c: number }>;
+  for (const row of dupCurrent) {
+    problems.push({ check: "duplicate_current", detail: { provider: row.provider, nativeIdentifier: row.native_identifier, count: row.c } });
+  }
+
+  const rows = sqlite.query(`
+    SELECT id, provider, native_identifier, canonical_id, status, valid_from, valid_to, created_at, updated_at
+    FROM provider_instrument_mappings
+  `).all() as Array<{ id: number; provider: string; native_identifier: string; canonical_id: string; status: string; valid_from: string | null; valid_to: string | null; created_at: string | null; updated_at: string | null }>;
+
+  const allowedStatus = new Set(["ACTIVE", "INACTIVE", "REMOVED", "UNKNOWN"]);
+  const canonicalIds = new Set((sqlite.query("SELECT canonical_id FROM canonical_instruments").all() as Array<{ canonical_id: string }>).map((r) => r.canonical_id));
+
+  for (const row of rows) {
+    const ref = { id: row.id, provider: row.provider, nativeIdentifier: row.native_identifier };
+    if (!allowedStatus.has(row.status)) problems.push({ check: "invalid_status", detail: { ...ref, status: row.status } });
+    if (!row.canonical_id || !canonicalIds.has(row.canonical_id)) problems.push({ check: "missing_canonical", detail: { ...ref, canonicalId: row.canonical_id } });
+    if (row.created_at == null || !isIsoUtc(row.created_at)) problems.push({ check: "invalid_created_at", detail: { ...ref, createdAt: row.created_at } });
+    if (row.updated_at == null || !isIsoUtc(row.updated_at)) problems.push({ check: "invalid_updated_at", detail: { ...ref, updatedAt: row.updated_at } });
+    if (row.valid_from != null && !isIsoUtc(row.valid_from)) problems.push({ check: "invalid_valid_from", detail: { ...ref, validFrom: row.valid_from } });
+    if (row.valid_to != null && !isIsoUtc(row.valid_to)) problems.push({ check: "invalid_valid_to", detail: { ...ref, validTo: row.valid_to } });
+    const effectiveStart = row.valid_from ?? row.created_at;
+    if (effectiveStart == null || !isIsoUtc(effectiveStart)) problems.push({ check: "invalid_effective_start", detail: { ...ref, validFrom: row.valid_from, createdAt: row.created_at } });
+    if (row.valid_to != null && isIsoUtc(row.valid_to) && effectiveStart != null && isIsoUtc(effectiveStart) && row.valid_to <= effectiveStart) {
+      problems.push({ check: "invalid_interval", detail: { ...ref, validFrom: row.valid_from, validTo: row.valid_to, effectiveStart } });
+    }
+  }
+
+  if (problems.length > 0) {
+    const err = new Error(`MIGRATION_0008_VALIDATION_FAILED: ${problems.length} issue(s)`);
+    (err as any).code = "MIGRATION_0008_VALIDATION_FAILED";
+    (err as any).problems = problems;
+    throw err;
+  }
+}
+
+export function runMigrations(db: MarketHubDb, migrationsFolder?: string): void;
+export function runMigrations(db: MarketHubDb, opts: RunMigrationsOptions): void;
+export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | RunMigrationsOptions = defaultMigrationsFolder): void {
+  const opts: RunMigrationsOptions = typeof migrationsFolderOrOpts === "string" ? { migrationsFolder: migrationsFolderOrOpts } : migrationsFolderOrOpts;
+  const migrationsFolder = opts.migrationsFolder ?? defaultMigrationsFolder;
+  const preflight = opts.preflight !== false;
   if (!existsSync(migrationsFolder)) {
     throw new Error(`Migrations folder not found: ${migrationsFolder}`);
+  }
+  const journal = readMigrationJournal(migrationsFolder);
+  const entry0008 = journal.entries.find((e) => e.tag.startsWith("0008_"));
+  if (entry0008) {
+    const sqlite = opts.sqlite;
+    if (!sqlite) {
+      throw Object.assign(
+        new Error("MIGRATION_0008_PREFLIGHT_CONNECTION_REQUIRED: sqlite handle required to determine 0008 pending state"),
+        { code: "MIGRATION_0008_PREFLIGHT_CONNECTION_REQUIRED" }
+      );
+    }
+    if (isMigrationPending(sqlite, entry0008)) {
+      if (!preflight) {
+        throw Object.assign(
+          new Error("MIGRATION_0008_PREFLIGHT_REQUIRED: 0008 preflight cannot be skipped while pending"),
+          { code: "MIGRATION_0008_PREFLIGHT_REQUIRED" }
+        );
+      }
+      preflight0008(sqlite);
+    }
   }
   migrate(db, { migrationsFolder });
 }

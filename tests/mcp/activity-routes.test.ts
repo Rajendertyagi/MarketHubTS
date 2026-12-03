@@ -17,7 +17,7 @@ function harness() {
   const dbPath = join(dir, "test.sqlite");
   const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3999" } });
   const db = openDatabase({ dbPath });
-  runMigrations(db.db, defaultMigrationsFolder);
+  runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
   const activities = new McpActivityRepository(db.db, db.sqlite);
   const app = createApp({ config, db, logger: createLogger("error"), startedAt: Date.now(), activityRepo: activities });
   const localEnv = { requestIP: () => ({ address: "127.0.0.1" }) };
@@ -310,7 +310,7 @@ describe("M6-C activity API routes", () => {
     const dbPath = join(dir, "test.sqlite");
     const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3999" } });
     const db = openDatabase({ dbPath });
-    runMigrations(db.db, defaultMigrationsFolder);
+    runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
     const app = createApp({ config, db, logger: createLogger("error"), startedAt: Date.now() });
     const localEnv = { requestIP: () => ({ address: "127.0.0.1" }) };
     try {
@@ -343,7 +343,7 @@ describe("M6-C activity API routes", () => {
     const dir = mkdtempSync(join(tmpdir(), "mh-activity-retention-"));
     const dbPath = join(dir, "test.sqlite");
     const db = openDatabase({ dbPath });
-    runMigrations(db.db, defaultMigrationsFolder);
+    runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
     const activities = new McpActivityRepository(db.db, db.sqlite);
     const settings = new AppSettings(db.db);
     const candles = { cleanupCandles: () => 0 } as never;
@@ -377,7 +377,7 @@ describe("M6-C activity API routes", () => {
     const dbPath = join(dir, "test.sqlite");
     const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3999" } });
     const db = openDatabase({ dbPath });
-    runMigrations(db.db, defaultMigrationsFolder);
+    runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
     const fakeHandler = {
       fetch: async () => new Response("ok"), close: async () => {},
       notify: {}, bus: {}

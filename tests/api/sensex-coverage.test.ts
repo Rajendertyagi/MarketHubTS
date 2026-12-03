@@ -209,7 +209,7 @@ class FakeCatalog {
   ) {}
   async listInstruments(): Promise<CanonicalInstrument[]> { return [...this.instruments]; }
   async listMappingsByCanonicalId(canonicalId: string): Promise<ProviderInstrumentMapping[]> {
-    return this.mappings.filter((m) => m.canonicalId === canonicalId);
+    return this.mappings.filter((m) => m.canonicalId === canonicalId && !m.validTo);
   }
   asRepository(): CatalogRepository { return this as unknown as CatalogRepository; }
 }
@@ -376,6 +376,19 @@ describe("WP5H SENSEX coverage — missing and ambiguous mappings", () => {
     expect(up.nativeIdentifier).toBeNull();
     expect(up.candidates).toEqual(["BSE_INDEX|SENSEX", "BSE_INDEX|SENSEX-DUPLICATE"]);
     expect(report.gaps.some((g) => g.includes("AMBIGUOUS"))).toBe(true);
+  });
+
+  test("A8: closed mapping (validTo set) not selected - reported as MISSING", async () => {
+    const fixture = sensexFixture();
+    const future = fixture.instruments.find((i) => i.sourceMeta?.instrument_key === "BSE_FO|SENSEX-FUT-DEC")!;
+    // mark the UPSTOX mapping as closed
+    const m = fixture.mappings.find((m) => m.canonicalId === future.canonicalId && m.provider === "UPSTOX")!;
+    (m as any).validTo = "2026-01-02T00:00:00.000Z";
+    const report = await verify(fixture);
+    const evidence = report.futures.find((e) => e.canonicalId === future.canonicalId)!;
+    const up = evidence.mappings.find((m) => m.provider === "UPSTOX")!;
+    expect(up.state).toBe("MISSING");
+    expect(report.gaps.some((g) => g.includes("MISSING"))).toBe(true);
   });
 
   test("a mismatched native identifier and absent source metadata are not claimed as exact", async () => {

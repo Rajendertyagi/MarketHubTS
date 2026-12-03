@@ -134,7 +134,7 @@ interface HarnessOptions {
 function harness(opts: HarnessOptions = {}) {
   const dir = mkdtemp(join(tmpdir(), "markethub-stagef-"));
   const handle = openDatabase({ dbPath: join(dir, "sup.sqlite") });
-  runMigrations(handle.db, defaultMigrationsFolder);
+  runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
   const catalog = new SqliteCatalogRepository(handle.db, handle.sqlite);
   const subscriptions = new SqliteSubscriptionRepository(handle.db, handle.sqlite);
   const service = new MarketDataService({
@@ -169,7 +169,7 @@ function harness(opts: HarnessOptions = {}) {
       }));
       await tx.upsertMapping(providerInstrumentMappingSchema.parse({
         provider: "UPSTOX", nativeIdentifier, canonicalId, status: "ACTIVE"
-      }));
+      , validFrom: "2026-01-01T00:00:00.000Z" }), { now: new Date().toISOString(), importTimestamp: new Date().toISOString() });
     });
   };
   const waitForInstance = async (n: number): Promise<DeferredDriver> => {

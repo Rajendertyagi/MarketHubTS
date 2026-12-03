@@ -96,7 +96,7 @@ function deferred<T = void>() {
 function makeDb(dir: string, name = "test.sqlite") {
   const dbPath = join(dir, name);
   const handle = openDatabase({ dbPath });
-  runMigrations(handle.db, defaultMigrationsFolder);
+  runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
   return { dbPath, handle };
 }
 

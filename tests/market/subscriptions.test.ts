@@ -17,7 +17,7 @@ describe("streaming_subscriptions migration", () => {
     const { dir, path } = tempDb("fresh.sqlite");
     try {
       const handle = openDatabase({ dbPath: path });
-      runMigrations(handle.db, defaultMigrationsFolder);
+      runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
       const tables = handle.sqlite.query(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='streaming_subscriptions'"
       ).all();
@@ -51,12 +51,12 @@ describe("streaming_subscriptions migration", () => {
       );
 
       const h1 = openDatabase({ dbPath: path });
-      runMigrations(h1.db, legacyMigrations);
+      runMigrations(h1.db, { migrationsFolder: legacyMigrations, sqlite: h1.sqlite });
       h1.sqlite.exec("INSERT INTO app_meta(key,value,updated_at) VALUES ('legacy_key','legacy_value',1)");
       closeDatabaseHandle(h1);
 
       const h2 = openDatabase({ dbPath: path });
-      runMigrations(h2.db, defaultMigrationsFolder);
+      runMigrations(h2.db, { migrationsFolder: defaultMigrationsFolder, sqlite: h2.sqlite });
       const legacy = h2.sqlite.query("SELECT value FROM app_meta WHERE key='legacy_key'").get() as { value: string } | null;
       expect(legacy?.value).toBe("legacy_value");
       const tables = h2.sqlite.query(
@@ -75,7 +75,7 @@ describe("SqliteSubscriptionRepository", () => {
     const { dir, path } = tempDb("repo.sqlite");
     try {
       const handle = openDatabase({ dbPath: path });
-      runMigrations(handle.db, defaultMigrationsFolder);
+      runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
       const repo = new SqliteSubscriptionRepository(handle.db, handle.sqlite);
 
       const g1 = await repo.replace([
@@ -111,7 +111,7 @@ describe("SqliteSubscriptionRepository", () => {
     const { dir, path } = tempDb("dup.sqlite");
     try {
       const handle = openDatabase({ dbPath: path });
-      runMigrations(handle.db, defaultMigrationsFolder);
+      runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
       const repo = new SqliteSubscriptionRepository(handle.db, handle.sqlite);
       await repo.replace([{ canonicalId: "a", enabled: true }]);
 
@@ -136,7 +136,7 @@ describe("SqliteSubscriptionRepository", () => {
     const { dir, path } = tempDb("concurrent.sqlite");
     try {
       const handle = openDatabase({ dbPath: path });
-      runMigrations(handle.db, defaultMigrationsFolder);
+      runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
       const repo = new SqliteSubscriptionRepository(handle.db, handle.sqlite);
       const results = await Promise.all([
         repo.replace([{ canonicalId: "a", enabled: true }]),

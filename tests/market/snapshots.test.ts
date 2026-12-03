@@ -55,9 +55,14 @@ function fakeCatalog(
   mappings: Array<{ provider: string; nativeIdentifier: string; canonicalId: string; status: string }>,
   instruments: Array<Record<string, unknown>> = [eligibleIndexInstrument()]
 ) {
+  const findCurrent = (provider: string, nativeIdentifier: string) =>
+    mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
   return {
-    async getMapping(provider: string, nativeIdentifier: string) {
-      return mappings.find((m) => m.provider === provider && m.nativeIdentifier === nativeIdentifier) ?? null;
+    async getMapping(provider: string, nativeIdentifier: string) { return findCurrent(provider, nativeIdentifier); },
+    async getCurrentMapping(provider: string, nativeIdentifier: string) { return findCurrent(provider, nativeIdentifier); },
+    async getCurrentActiveMapping(provider: string, nativeIdentifier: string) {
+      const m = findCurrent(provider, nativeIdentifier);
+      return m && m.status === "ACTIVE" ? m : null;
     },
     async listMappingsByCanonicalId(canonicalId: string) {
       return mappings.filter((m) => m.canonicalId === canonicalId);

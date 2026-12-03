@@ -141,6 +141,11 @@ function fakeCatalog() {
         ? { provider: "FYERS", nativeIdentifier: NATIVE, canonicalId: CANON, status: "ACTIVE" }
         : null;
     },
+    async getCurrentMapping(provider: string, nativeIdentifier: string) {
+      return provider === "FYERS" && nativeIdentifier === NATIVE
+        ? { provider: "FYERS", nativeIdentifier: NATIVE, canonicalId: CANON, status: "ACTIVE" }
+        : null;
+    },
     async listMappingsByCanonicalId(canonicalId: string) {
       return canonicalId === CANON
         ? [{ provider: "FYERS", nativeIdentifier: NATIVE, canonicalId: CANON, status: "ACTIVE" }]

@@ -54,7 +54,7 @@ const POST_WP5I_UPSTOX = {
   mappings: 7,
   activeNativeIdentifiers: 7,
   skippedOutOfScope: 4,
-  hash: "04b59dff062d9fda610186a0f374e372ac7cd3aed266d8857ddb39803053b80d"
+  hash: "d77bcd2f4cf139dab6dfe562eb3cf70d7153c7822d4b7b512afe6454a634b538"
 };
 
 function clone<T>(value: T): T {
@@ -485,12 +485,13 @@ describe("WP2-A Upstox bounded ingestion", () => {
 
       // Complete streaming source with one option removed -> that mapping retires.
       const rows = clone(upstoxRows).filter((r: any) => r.instrument_key !== "NSE_FO|REL-CE-1");
+      const LATER = new Date("2026-11-24T10:00:01.000Z");
       const refresh = new CatalogMasterRefresh({
-        catalog: proceedingCatalog(repo, "UPSTOX"), sync, now: () => CLOCK,
+        catalog: proceedingCatalog(repo, "UPSTOX"), sync, now: () => LATER,
         fetch: async () => Response.json(rows)
       });
       await (refresh as any).refreshProvider("UPSTOX");
-      expect((await repo.getMapping("UPSTOX", "NSE_FO|REL-CE-1"))?.status).toBe("REMOVED");
+      expect((await repo.getLatestMapping("UPSTOX", "NSE_FO|REL-CE-1"))?.status).toBe("REMOVED");
       expect((await repo.getMapping("UPSTOX", "NSE_FO|NIFTY-PE-1"))?.status).toBe("ACTIVE");
 
       const before = (await repo.listInstruments()).map((i) => i.canonicalId).sort();

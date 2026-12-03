@@ -198,7 +198,7 @@ export class OptionChainSnapshotService {
     if (!catalog) return { request };
 
     if (request.nativeIdentifier) {
-      const mapping = await catalog.getMapping(providerId, request.nativeIdentifier);
+      const mapping = await catalog.getCurrentMapping(providerId, request.nativeIdentifier);
       if (!mapping) {
         return { error: "OPTION_CHAIN_MAPPING_NOT_FOUND" };
       }

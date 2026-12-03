@@ -374,10 +374,11 @@ describe("WP5I futures catalogue import", () => {
       // A validated complete snapshot where one futures native ID disappeared.
       const active = new Set(up.reconciliation.activeNativeIdentifiers);
       active.delete("NSE_FO|REL-FUT-DEC");
-      const result = await sync.applyCompleteProviderSnapshot(up.batch, { ...up.reconciliation, activeNativeIdentifiers: active });
+      const LATER = "2026-11-24T06:00:01.000Z";
+      const result = await sync.applyCompleteProviderSnapshot(up.batch, { ...up.reconciliation, activeNativeIdentifiers: active, now: LATER, sourceObservedAt: LATER });
       expect(result.status).toBe("COMPLETED");
 
-      expect((await repo.getMapping("UPSTOX", "NSE_FO|REL-FUT-DEC"))?.status).toBe("REMOVED");
+      expect((await repo.getLatestMapping("UPSTOX", "NSE_FO|REL-FUT-DEC"))?.status).toBe("REMOVED");
       // Other futures, all options and all cash/index mappings survive.
       for (const id of [
         "NSE_FO|NIFTY-FUT-DEC", "NSE_FO|INFY-FUT-DEC", "BSE_FO|SENSEX-FUT-DEC", "BSE_FO|SENSEX-FUT-JAN",
@@ -789,7 +790,8 @@ describe("WP5I futures catalogue import", () => {
       // BSE_FO/STOCK_FUTURE). It must not retire the legacy out-of-scope mapping.
       const current = buildUpstoxImport(upstoxFuturesRows(), OPTS);
       expect(current.reconciliation.coverage.some((t) => t.segment === "BSE_FO" && t.instrumentCategories.includes("STOCK_FUTURE" as any))).toBe(false);
-      const result = await sync.applyCompleteProviderSnapshot(current.batch, current.reconciliation);
+      const LATER = "2026-11-24T06:00:01.000Z";
+      const result = await sync.applyCompleteProviderSnapshot(current.batch, { ...current.reconciliation, now: LATER, sourceObservedAt: LATER });
       expect(result.status).toBe("COMPLETED");
       expect((await repo.getMapping("UPSTOX", "BSE_FO|TCS-FUT-LEGACY"))?.status).toBe("ACTIVE");
 

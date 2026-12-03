@@ -183,7 +183,7 @@ async function harnessWithCatalog(
 ) {
   const dir = mkdtemp(join(tmpdir(), "markethub-sup2-"));
   const handle = openDatabase({ dbPath: join(dir, "sup.sqlite") });
-  runMigrations(handle.db, defaultMigrationsFolder);
+  runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
   const realCatalog = new SqliteCatalogRepository(handle.db, handle.sqlite);
   const subscriptions = new SqliteSubscriptionRepository(handle.db, handle.sqlite);
   const service = new MarketDataService({
@@ -206,8 +206,8 @@ async function harnessWithCatalog(
         marketType: "INDEX", instrumentCategory: "INDEX", canonicalSymbol: canonicalId, displayName: canonicalId
       }));
       await tx.upsertMapping(providerInstrumentMappingSchema.parse({
-        provider: "UPSTOX", nativeIdentifier, canonicalId, status: "ACTIVE"
-      }));
+        provider: "UPSTOX", nativeIdentifier, canonicalId, status: "ACTIVE", exchange: "NSE", segment: "INDEX"
+      , validFrom: "2026-01-01T00:00:00.000Z" }), { now: new Date().toISOString(), importTimestamp: new Date().toISOString() });
     });
   };
   const cleanup = async () => {
@@ -248,7 +248,7 @@ async function harness(
 ) {
   const dir = mkdtemp(join(tmpdir(), "markethub-sup-"));
   const handle = openDatabase({ dbPath: join(dir, "sup.sqlite") });
-  runMigrations(handle.db, defaultMigrationsFolder);
+  runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
   const catalog = new SqliteCatalogRepository(handle.db, handle.sqlite);
   const subscriptions = new SqliteSubscriptionRepository(handle.db, handle.sqlite);
   const service = new MarketDataService({
@@ -273,8 +273,8 @@ async function harness(
         marketType: "INDEX", instrumentCategory: "INDEX", canonicalSymbol: canonicalId, displayName: canonicalId
       }));
       await tx.upsertMapping(providerInstrumentMappingSchema.parse({
-        provider, nativeIdentifier, canonicalId, status: mappingStatus
-      }));
+        provider, nativeIdentifier, canonicalId, status: mappingStatus, exchange: "NSE", segment: "INDEX"
+      , validFrom: "2026-01-01T00:00:00.000Z" }), { now: new Date().toISOString(), importTimestamp: new Date().toISOString() });
     });
   };
 
@@ -307,6 +307,30 @@ describe("StreamSupervisor", () => {
     // Desired selections are tracked even when their mapping is unavailable.
     expect(h.service.getItem(A)).toBeDefined();
     expect(h.service.getItem(B)).toBeDefined();
+    await h.cleanup();
+  });
+
+  test("A8: closed mapping (validTo set) not selected by supervisor", async () => {
+    const h = await harness();
+    await h.seed(A, "key-A");
+    // close A's mapping
+    const closeAt = new Date(Date.now() + 60_000).toISOString();
+    await h.catalog.transaction(async (tx) => {
+      await tx.reconcileProviderMappings({
+        provider: "UPSTOX",
+        coverage: [{ exchange: "NSE", segment: "INDEX", instrumentCategories: ["INDEX"] }],
+        activeNativeIdentifiers: new Set(),
+        now: closeAt,
+        sourceObservedAt: closeAt
+      });
+    });
+    await h.subscriptions.replace([{ canonicalId: A, enabled: true }]);
+    await h.supervisor.start();
+    const driver = h.driver as FakeDriver | undefined;
+    expect(driver?.starts.length ?? 0).toBe(0);
+    const view = h.supervisor.getView();
+    expect(view.runtime.resolutions.find((r) => r.canonicalId === A)!.available).toBe(false);
+    expect(view.runtime.resolutions.find((r) => r.canonicalId === A)!.reason).toBe("NO_ACTIVE_UPSTOX_MAPPING");
     await h.cleanup();
   });
 
@@ -518,7 +542,7 @@ describe("review fixes — supervisor lifecycle and generation", () => {
   test("a stale generation cannot mutate tracking or driver state after a concurrent commit", async () => {
     const dir = mkdtemp(join(tmpdir(), "markethub-race-"));
     const handle = openDatabase({ dbPath: join(dir, "race.sqlite") });
-    runMigrations(handle.db, defaultMigrationsFolder);
+    runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
     const realCatalog = new SqliteCatalogRepository(handle.db, handle.sqlite);
     const subscriptions = new SqliteSubscriptionRepository(handle.db, handle.sqlite);
     const service = new MarketDataService({
@@ -536,7 +560,7 @@ describe("review fixes — supervisor lifecycle and generation", () => {
         }));
         await tx.upsertMapping(providerInstrumentMappingSchema.parse({
           provider: "UPSTOX", nativeIdentifier: key, canonicalId: id, status: "ACTIVE"
-        }));
+        , validFrom: "2026-01-01T00:00:00.000Z" }), { now: new Date().toISOString(), importTimestamp: new Date().toISOString() });
       }
     });
 
@@ -571,7 +595,7 @@ describe("review fixes — supervisor lifecycle and generation", () => {
   test("post-commit reconciliation failure is captured in runtime status, not thrown", async () => {
     const dir = mkdtemp(join(tmpdir(), "markethub-reconfail-"));
     const handle = openDatabase({ dbPath: join(dir, "fail.sqlite") });
-    runMigrations(handle.db, defaultMigrationsFolder);
+    runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
     const realCatalog = new SqliteCatalogRepository(handle.db, handle.sqlite);
     const subscriptions = new SqliteSubscriptionRepository(handle.db, handle.sqlite);
     const service = new MarketDataService({

@@ -72,7 +72,7 @@ process.on("message", (raw) => {
 function makeDb(dir: string, name: string, migrate: boolean) {
   const dbPath = join(dir, name);
   const handle = openDatabase({ dbPath });
-  if (migrate) runMigrations(handle.db, defaultMigrationsFolder);
+  if (migrate) runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
   return { dbPath, handle };
 }
 

@@ -186,7 +186,7 @@ describe("G0-B — child refresh pipeline", () => {
     const dir = mkdtempSync(join(tmpdir(), "g0b-upstox-"));
     const dbPath = join(dir, "test.sqlite");
     const parent = openDatabase({ dbPath });
-    runMigrations(parent.db, defaultMigrationsFolder);
+    runMigrations(parent.db, { migrationsFolder: defaultMigrationsFolder, sqlite: parent.sqlite });
     const manager = makeManager(dbPath, makeChildEntry(dir, "upstox-valid"));
     const runId = "g0b-upstox-run-0001";
     try {
@@ -225,7 +225,7 @@ describe("G0-B — child refresh pipeline", () => {
     const dir = mkdtempSync(join(tmpdir(), "g0b-fyers-"));
     const dbPath = join(dir, "test.sqlite");
     const parent = openDatabase({ dbPath });
-    runMigrations(parent.db, defaultMigrationsFolder);
+    runMigrations(parent.db, { migrationsFolder: defaultMigrationsFolder, sqlite: parent.sqlite });
     const manager = makeManager(dbPath, makeChildEntry(dir, "fyers-valid"));
     const runId = "g0b-fyers-run-0002";
     try {
@@ -265,7 +265,7 @@ describe("G0-B — child refresh pipeline", () => {
     const dir = mkdtempSync(join(tmpdir(), "g0b-txn-count-"));
     const dbPath = join(dir, "test.sqlite");
     const parent = openDatabase({ dbPath });
-    runMigrations(parent.db, defaultMigrationsFolder);
+    runMigrations(parent.db, { migrationsFolder: defaultMigrationsFolder, sqlite: parent.sqlite });
     const { entry, countPath } = makeCountingChildEntry(dir);
     const manager = makeManager(dbPath, entry);
     try {
@@ -289,7 +289,7 @@ describe("G0-B — child refresh pipeline", () => {
       const dir = mkdtempSync(join(tmpdir(), `g0b-${scenario}-`));
       const dbPath = join(dir, "test.sqlite");
       const parent = openDatabase({ dbPath });
-      runMigrations(parent.db, defaultMigrationsFolder);
+      runMigrations(parent.db, { migrationsFolder: defaultMigrationsFolder, sqlite: parent.sqlite });
       const manager = makeManager(dbPath, makeChildEntry(dir, scenario));
       try {
         const result = await manager.requestRefresh({
@@ -318,7 +318,7 @@ describe("G0-B — child refresh pipeline", () => {
     const dir = mkdtempSync(join(tmpdir(), "g0b-isolated-"));
     const dbPath = join(dir, "test.sqlite");
     const parent = openDatabase({ dbPath });
-    runMigrations(parent.db, defaultMigrationsFolder);
+    runMigrations(parent.db, { migrationsFolder: defaultMigrationsFolder, sqlite: parent.sqlite });
     const events: ManagerEvent[] = [];
     const manager = makeManager(dbPath, makeChildEntry(dir, "isolated"), (event) => events.push(event));
     try {
@@ -398,7 +398,7 @@ describe("G0-B — child refresh pipeline", () => {
     const dir = mkdtempSync(join(tmpdir(), "g0b-large-"));
     const dbPath = join(dir, "test.sqlite");
     const parent = openDatabase({ dbPath });
-    runMigrations(parent.db, defaultMigrationsFolder);
+    runMigrations(parent.db, { migrationsFolder: defaultMigrationsFolder, sqlite: parent.sqlite });
     const eventLog: Array<{ at: number; event: ManagerEvent }> = [];
     const manager = makeManager(dbPath, makeChildEntry(dir, "large"), (event) => {
       eventLog.push({ at: performance.now(), event });
@@ -438,7 +438,7 @@ describe("G0-B — child refresh pipeline", () => {
     const dir = mkdtempSync(join(tmpdir(), "g0b-grant-cancel-"));
     const dbPath = join(dir, "test.sqlite");
     const parent = openDatabase({ dbPath });
-    runMigrations(parent.db, defaultMigrationsFolder);
+    runMigrations(parent.db, { migrationsFolder: defaultMigrationsFolder, sqlite: parent.sqlite });
     const grantTimeoutMs = 5_000;
     const { entry, markerPath } = makeGrantBlockedChildEntry(dir, grantTimeoutMs);
     const manager = makeManager(dbPath, entry);

@@ -20,7 +20,7 @@ function makeApp() {
   const dbPath = join(dir, "test.sqlite");
   const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_LAN: "false" } });
   const db = openDatabase({ dbPath });
-  runMigrations(db.db, defaultMigrationsFolder);
+  runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
   const auth = {
     UPSTOX: { id: "UPSTOX", enabled: true, authState: "AUTHENTICATED", streamingState: "NOT_STARTED", validatedAt: null, expiresAt: null, expiryKnown: false, capabilities: [], limits: [], restrictions: [], error: null, lastErrorAt: null },
     FYERS: { id: "FYERS", enabled: true, authState: "NOT_CONFIGURED", streamingState: "NOT_STARTED", validatedAt: null, expiresAt: null, expiryKnown: false, capabilities: [], limits: [], restrictions: [], error: null, lastErrorAt: null }
@@ -326,7 +326,7 @@ describe("M6-B2 HTTP adapter (direct factory)", () => {
     const dbPath = join(dir, "test.sqlite");
     const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_LAN: "false" } });
     const db = openDatabase({ dbPath });
-    runMigrations(db.db, defaultMigrationsFolder);
+    runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
     try {
       const { AppSettings, CandleRepository, SnapshotRepository } = await import("../../packages/database/src/index");
       const { HistoricalCandleService, OptionChainSnapshotService } = await import("../../packages/market-core/src/index");

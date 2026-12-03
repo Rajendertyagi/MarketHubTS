@@ -374,6 +374,7 @@ export class FyersImportAccumulator {
         nativeSymbol: symTicker,
         ...(exchangeSecurityId ? { nativeExchangeToken: exchangeSecurityId } : {}),
         status: isActive(row) ? "ACTIVE" : "INACTIVE",
+        validFrom: observedAtFrom(row) ?? options.now,
         sourceMeta: { fyToken, exToken: exchangeSecurityId ?? null, symTicker, provider_segment: segment, tradeStatus: num(row.tradeStatus) ?? null }
       });
       if (isActive(row)) activeNativeIdentifiers.add(symTicker);
@@ -463,6 +464,7 @@ export class FyersImportAccumulator {
         nativeSymbol: symTicker,
         ...(exchangeSecurityId ? { nativeExchangeToken: exchangeSecurityId } : {}),
         status: isActive(row) ? "ACTIVE" : "INACTIVE",
+        validFrom: observedAtFrom(row) ?? options.now,
         sourceMeta: {
           fyToken: str(row.fyToken) ?? null,
           exToken: exchangeSecurityId ?? null,
@@ -592,6 +594,7 @@ export class FyersImportAccumulator {
         nativeSymbol: symTicker,
         ...(exchangeSecurityId ? { nativeExchangeToken: exchangeSecurityId } : {}),
         status: isActive(row) ? "ACTIVE" : "INACTIVE",
+        validFrom: observedAtFrom(row) ?? options.now,
         sourceMeta: {
           fyToken: str(row.fyToken) ?? null,
           exToken: exchangeSecurityId ?? null,

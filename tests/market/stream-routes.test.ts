@@ -29,7 +29,7 @@ function makeDeps(opts: {
   const dbPath = join(dir, "test.sqlite");
   const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3999" } });
   const db = openDatabase({ dbPath });
-  runMigrations(db.db, defaultMigrationsFolder);
+  runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
   const logger = createLogger("error");
   const service = new MarketDataService({
     now: () => new Date(BASE),
@@ -178,7 +178,7 @@ describe("market REST routes", () => {
         }));
         await tx.upsertMapping(providerInstrumentMappingSchema.parse({
           provider: "UPSTOX", nativeIdentifier: NATIVE, canonicalId: A, status: "ACTIVE"
-        }));
+        , validFrom: "2026-01-01T00:00:00.000Z" }), { now: new Date().toISOString(), importTimestamp: new Date().toISOString() });
       });
       const put = await h.app.request("/api/market/subscriptions", {
         method: "PUT", headers: { "Content-Type": "application/json" },
