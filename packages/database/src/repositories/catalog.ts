@@ -320,17 +320,10 @@ class TxRepo implements CatalogRepositoryTx {
     let closedPrevious: ProviderInstrumentMapping | undefined;
     if (current) {
       if (current.canonicalId === t.newCanonicalId) {
-        this.db.insert(providerMappingTransitions).values({
-          provider: t.provider,
-          nativeIdentifier: t.nativeIdentifier,
-          transitionId: t.transitionId,
-          oldCanonicalId: t.expectedPreviousCanonicalId,
-          newCanonicalId: t.newCanonicalId,
-          effectiveAt: t.effectiveAt,
-          evidenceJson,
-          createdAt: input.now
-        }).run();
-        return { action: "already_applied", mapping: current, transitionId: t.transitionId };
+        // P2: already_applied requires matching stored transitionId + evidence.
+        // If current is already at target but no matching transition record exists,
+        // fail closed - do not fabricate a replay record.
+        throw new Error(`TRANSITION_EVIDENCE_CONFLICT: ${t.provider}:${t.nativeIdentifier}:${t.transitionId} current already at target without matching recorded transition`);
       }
       if (current.canonicalId !== t.expectedPreviousCanonicalId) {
         throw new Error(`MAPPING_TRANSITION_REQUIRED: expected ${t.expectedPreviousCanonicalId} but current is ${current.canonicalId}`);
@@ -352,11 +345,7 @@ class TxRepo implements CatalogRepositoryTx {
         if (latest.canonicalId === t.newCanonicalId) {
           if (!latest.validTo) {
             if (!transitionRecordExists) {
-              this.db.insert(providerMappingTransitions).values({
-                provider: t.provider, nativeIdentifier: t.nativeIdentifier, transitionId: t.transitionId,
-                oldCanonicalId: t.expectedPreviousCanonicalId, newCanonicalId: t.newCanonicalId,
-                effectiveAt: t.effectiveAt, evidenceJson, createdAt: input.now
-              }).run();
+              throw new Error(`TRANSITION_EVIDENCE_CONFLICT: ${t.provider}:${t.nativeIdentifier}:${t.transitionId} latest already at target without matching recorded transition`);
             }
             return { action: "already_applied", mapping: latest, transitionId: t.transitionId };
           }

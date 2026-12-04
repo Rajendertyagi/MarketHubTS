@@ -377,6 +377,88 @@ describe("0008 populated DB verification", () => {
     expect((cur?.sourceMeta as any)?.fresh).toBe(true);
   });
 
+  test("P1: derivative transition does not leak old-canonical derivativeAttributes into new mapping", async () => {
+    const { repo, sync } = setup();
+    const underlying: CanonicalInstrument = {
+      canonicalId: "EQ:UND", identityKey: "NSE|CASH|EQUITY|INE000A01000", identityVersion: 1,
+      exchange: "NSE", segment: "CASH", marketType: "CASH", instrumentCategory: "EQUITY",
+      canonicalSymbol: "UND", displayName: "UND", isin: "INE000A01000",
+      tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE", createdAt: now, updatedAt: now
+    } as CanonicalInstrument;
+    const d1: CanonicalInstrument = {
+      canonicalId: "D:OLD", identityKey: "NSE|FO|STOCK_OPTION|UND|2026-01-30|100|CE", identityVersion: 1,
+      exchange: "NSE", segment: "FO", marketType: "DERIVATIVE", instrumentCategory: "STOCK_OPTION",
+      canonicalSymbol: "UND-OLD", displayName: "UND OLD", underlyingCanonicalId: "EQ:UND",
+      tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE", createdAt: now, updatedAt: now,
+      derivative: { underlyingCanonicalId: "EQ:UND", expiryDate: "2026-01-30", strike: "100", optionType: "CE", lotSize: 10 }
+    } as CanonicalInstrument;
+    const d2: CanonicalInstrument = {
+      canonicalId: "D:NEW", identityKey: "NSE|FO|STOCK_OPTION|UND|2026-02-27|100|CE", identityVersion: 1,
+      exchange: "NSE", segment: "FO", marketType: "DERIVATIVE", instrumentCategory: "STOCK_OPTION",
+      canonicalSymbol: "UND-NEW", displayName: "UND NEW", underlyingCanonicalId: "EQ:UND",
+      tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE", createdAt: now, updatedAt: now,
+      derivative: { underlyingCanonicalId: "EQ:UND", expiryDate: "2026-02-27", strike: "100", optionType: "CE", lotSize: 20 }
+    } as CanonicalInstrument;
+
+    await repo.transaction(async (tx) => {
+      await tx.upsertInstrument(underlying);
+      await tx.upsertInstrument(d1);
+      await tx.upsertMapping({
+        provider: "UPSTOX", nativeIdentifier: "N1", canonicalId: "D:OLD", exchange: "NSE", segment: "FO", status: "ACTIVE",
+        sourceMeta: { derivativeAttributes: { lotSize: 10, leaked: "OLD_CANONICAL" } }
+      }, { now, importTimestamp: now });
+    });
+
+    const batch = {
+      source: "UPSTOX_BOD_MASTER", provider: "UPSTOX" as const, completeness: "COMPLETE" as const,
+      scope: { source: "UPSTOX_BOD_MASTER", exchange: "NSE", segment: "FO" },
+      instruments: [underlying, d2],
+      mappings: [{ provider: "UPSTOX" as const, nativeIdentifier: "N1", canonicalId: "D:NEW", exchange: "NSE" as const, segment: "FO", status: "ACTIVE" as const }],
+      aliases: [], identifiers: []
+    };
+    const res = await sync.applyCompleteProviderSnapshot(batch as any, {
+      provider: "UPSTOX",
+      coverage: [{ exchange: "NSE", segment: "FO", instrumentCategories: ["STOCK_OPTION"] }],
+      activeNativeIdentifiers: new Set(["N1"]),
+      now: later, sourceObservedAt: later,
+      transitions: [{
+        transitionId: "t-deriv-1", provider: "UPSTOX", nativeIdentifier: "N1",
+        expectedPreviousCanonicalId: "D:OLD", newCanonicalId: "D:NEW", effectiveAt: later,
+        corporateActionEvidence: { source: "test", reference: "r1", effectiveAt: later },
+        providerMasterEvidence: { previous: { nativeIdentifier: "N1", canonicalId: "D:OLD" }, current: { nativeIdentifier: "N1", canonicalId: "D:NEW" } }
+      }]
+    });
+    expect(res.status).toBe("COMPLETED");
+    const cur = await repo.getCurrentMapping("UPSTOX", "N1");
+    expect(cur?.canonicalId).toBe("D:NEW");
+    const attrs = (cur?.sourceMeta as any)?.derivativeAttributes;
+    expect(attrs?.leaked).toBeUndefined();
+  });
+
+  test("P2: transition not already_applied without matching stored transition record/evidence", async () => {
+    const { repo } = setup();
+    await repo.transaction(async (tx) => {
+      await tx.upsertInstrument(equity("AAA", "INE111A01011"));
+      await tx.upsertInstrument(equity("BBB", "INE222A01022"));
+      // Current mapping already at target canonical, but no transition record exists.
+      await tx.upsertMapping({ provider: "UPSTOX", nativeIdentifier: "K1", canonicalId: "EQ:BBB", exchange: "NSE", segment: "CASH", status: "ACTIVE" }, { now, importTimestamp: now });
+    });
+    const transition = {
+      transitionId: "t-unrecorded", provider: "UPSTOX" as const, nativeIdentifier: "K1",
+      expectedPreviousCanonicalId: "EQ:AAA", newCanonicalId: "EQ:BBB", effectiveAt: later,
+      corporateActionEvidence: { source: "test", reference: "r1", effectiveAt: later },
+      providerMasterEvidence: { previous: { nativeIdentifier: "K1", canonicalId: "EQ:AAA" }, current: { nativeIdentifier: "K1", canonicalId: "EQ:BBB" } }
+    };
+    const incoming = { provider: "UPSTOX" as const, nativeIdentifier: "K1", canonicalId: "EQ:BBB", exchange: "NSE" as const, segment: "CASH", status: "ACTIVE" as const };
+    await expect(repo.transaction(async (tx) => {
+      await tx.transitionMapping({ transition, incomingMapping: incoming, now: later });
+    })).rejects.toThrow("TRANSITION_EVIDENCE_CONFLICT");
+    // Same call again must still fail closed (no fabricated transition record / no false already_applied).
+    await expect(repo.transaction(async (tx) => {
+      await tx.transitionMapping({ transition, incomingMapping: incoming, now: later });
+    })).rejects.toThrow("TRANSITION_EVIDENCE_CONFLICT");
+  });
+
   test("upsertMapping refresh preserves valid_from and created_at", async () => {
     const { repo } = setup();
     await repo.transaction(async (tx) => {

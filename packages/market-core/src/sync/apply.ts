@@ -448,10 +448,14 @@ export class CatalogSyncService {
         const nativeIds = nativeIdsByCanonicalId.get(merged.canonicalId) ?? [];
         for (const nativeIdentifier of nativeIds) {
           const existingMap = currentMappingsByKey.get(`${batch.provider}\u0000${nativeIdentifier}`);
+          // P1: only reuse derivativeAttributes from a mapping that belongs to the same
+          // canonical identity. During canonical transitions the current mapping belongs
+          // to the old canonical and its derivative metadata must not leak to the new one.
+          const sameCanonicalMap = existingMap?.canonicalId === merged.canonicalId ? existingMap : undefined;
           const analysis = analyzeSharedDerivativeFields({
             existing: existing?.derivative,
             incoming: incomingDerivative,
-            lastRecorded: existingMap?.sourceMeta?.[DERIVATIVE_ATTRIBUTES_META_KEY] as Record<string, unknown> | undefined,
+            lastRecorded: sameCanonicalMap?.sourceMeta?.[DERIVATIVE_ATTRIBUTES_META_KEY] as Record<string, unknown> | undefined,
             provider: batch.provider,
             nativeIdentifier,
             canonicalId: merged.canonicalId,
@@ -560,20 +564,22 @@ export class CatalogSyncService {
     }
     const seenMappingKeys = new Set<string>();
 
+    // A1.3: prepare mapping operations, then execute. No transition through upsertMapping.
+    const preparedMappingOps: PreparedMappingWrite[] = [];
     for (const m of batch.mappings) {
       const nm = normalizeMapping(m, startedAt);
       const patch = sourceMetaPatches.get(`${nm.provider}\u0000${nm.nativeIdentifier}`);
       if (patch) nm.sourceMeta = { ...(nm.sourceMeta ?? {}), ...patch };
       const targetCanonicalId = await resolveCanonicalId(nm.canonicalId);
       if (!targetCanonicalId) {
-        conflicts.push({ type: "MAPPING_UNKNOWN_CANONICAL", severity: "ERROR", message: `Mapping refers to unknown canonical instrument`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: nm.canonicalId });
+        preparedMappingOps.push({ kind: "conflict", conflict: { type: "MAPPING_UNKNOWN_CANONICAL", severity: "ERROR", message: `Mapping refers to unknown canonical instrument`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: nm.canonicalId } });
         continue;
       }
       nm.canonicalId = targetCanonicalId;
 
       const key = `${nm.provider}\u0000${nm.nativeIdentifier}`;
       if (seenMappingKeys.has(key)) {
-        conflicts.push({ type: "DUPLICATE_BATCH_MAPPING_KEY", severity: "ERROR", message: `Duplicate mapping key in batch: ${nm.provider}:${nm.nativeIdentifier}`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId });
+        preparedMappingOps.push({ kind: "conflict", conflict: { type: "DUPLICATE_BATCH_MAPPING_KEY", severity: "ERROR", message: `Duplicate mapping key in batch: ${nm.provider}:${nm.nativeIdentifier}`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId } });
         continue;
       }
       seenMappingKeys.add(key);
@@ -582,15 +588,45 @@ export class CatalogSyncService {
 
       if (transition) {
         if (transition.newCanonicalId !== targetCanonicalId) {
-          conflicts.push({ type: "MAPPING_TRANSITION_INVALID", severity: "ERROR", message: "Transition target canonical mismatch", provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId, details: { expected: transition.newCanonicalId } });
+          preparedMappingOps.push({ kind: "conflict", conflict: { type: "MAPPING_TRANSITION_INVALID", severity: "ERROR", message: "Transition target canonical mismatch", provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId, details: { expected: transition.newCanonicalId } } });
           continue;
         }
-        try {
-          const tRes = await tx.transitionMapping({
+        preparedMappingOps.push({
+          kind: "transition",
+          input: {
             transition,
             incomingMapping: nm,
             now: startedAt,
-            ...(patch ? { sourceMetaPatch: patch } : {}),
+            ...(patch ? { sourceMetaPatch: patch } : {})
+          }
+        });
+        continue;
+      }
+
+      if (currentMap && currentMap.canonicalId !== targetCanonicalId) {
+        preparedMappingOps.push({ kind: "conflict", conflict: { type: "AMBIGUOUS_MAPPING", severity: "ERROR", message: `Provider native identifier already mapped to different canonical instrument`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId, details: { existingCanonicalId: currentMap.canonicalId } } });
+        continue;
+      }
+
+      preparedMappingOps.push({
+        kind: "upsert",
+        mapping: nm,
+        ctx: { ...mappingCtx, ...(patch ? { sourceMetaPatch: patch } : {}) }
+      });
+    }
+
+    for (const op of preparedMappingOps) {
+      if (op.kind === "conflict") {
+        conflicts.push(op.conflict);
+        continue;
+      }
+      if (op.kind === "transition") {
+        const t = op.input.transition;
+        const nm = op.input.incomingMapping;
+        const key = `${t.provider}\u0000${t.nativeIdentifier}`;
+        try {
+          const tRes = await tx.transitionMapping({
+            ...op.input,
             preloadedCurrent: currentMappingsByKey.get(key) ?? null,
             preloadedLatest: latestMappingsByKey.get(key) ?? null
           });
@@ -606,31 +642,28 @@ export class CatalogSyncService {
             : msg.includes("MAPPING_INTERVAL_INVALID") ? "MAPPING_INTERVAL_INVALID"
             : msg.includes("TRANSITION_NOT_REQUIRED") ? "TRANSITION_NOT_REQUIRED"
             : "MAPPING_TRANSITION_FAILED";
-          conflicts.push({ type, severity: "ERROR", message: msg, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId });
+          conflicts.push({ type, severity: "ERROR", message: msg, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: nm.canonicalId });
         }
         continue;
       }
 
-      if (currentMap && currentMap.canonicalId !== targetCanonicalId) {
-        conflicts.push({ type: "AMBIGUOUS_MAPPING", severity: "ERROR", message: `Provider native identifier already mapped to different canonical instrument`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId, details: { existingCanonicalId: currentMap.canonicalId } });
-        continue;
-      }
-
+      // kind === "upsert"
+      const nm = op.mapping;
+      const key = `${nm.provider}\u0000${nm.nativeIdentifier}`;
+      const currentMap = currentMappingsByKey.get(key);
       // A3-temporal/A5.2: if reconciliation will close this key (absent from active set)
       // and the latest row is already closed for the same canonical, skip reactivation.
       // Reconciliation has no current row to close; reactivating would create a current row
       // that reconciliation then closes at the same boundary (MAPPING_INTERVAL_INVALID).
       if (reconciliation && !reconciliation.activeNativeIdentifiers.has(nm.nativeIdentifier)) {
         const latest = latestMappingsByKey.get(key);
-        if (!currentMap && latest && latest.canonicalId === targetCanonicalId && latest.validTo) {
+        if (!currentMap && latest && latest.canonicalId === nm.canonicalId && latest.validTo) {
           continue;
         }
       }
-
       try {
         const uRes = await tx.upsertMapping(nm, {
-          ...mappingCtx,
-          ...(patch ? { sourceMetaPatch: patch } : {}),
+          ...op.ctx,
           preloadedCurrent: currentMappingsByKey.get(key) ?? null,
           preloadedLatest: latestMappingsByKey.get(key) ?? null
         });
@@ -642,7 +675,7 @@ export class CatalogSyncService {
         const type = msg.includes("MAPPING_TRANSITION_REQUIRED") ? "MAPPING_TRANSITION_REQUIRED"
           : msg.includes("MAPPING_INTERVAL_INVALID") ? "MAPPING_INTERVAL_INVALID"
           : "MAPPING_UPSERT_FAILED";
-        conflicts.push({ type, severity: "ERROR", message: msg, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId });
+        conflicts.push({ type, severity: "ERROR", message: msg, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: nm.canonicalId });
       }
     }
 
