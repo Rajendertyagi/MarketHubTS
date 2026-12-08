@@ -5,7 +5,7 @@ import type {
   InstrumentCategory,
   ProviderInstrumentMapping
 } from "@markethub/contracts";
-import { computeIdentityKey } from "../identity";
+import { computeIdentityKey, normIndexCode } from "../identity";
 import type { ProviderCoverageTuple, ProviderReconciliationDescriptor } from "../types";
 import { canonicalIdFromIdentity, emptyImportReport, type ProviderImportReport } from "./import-report";
 import { parseIndiaExpiry } from "./timestamps";
@@ -343,27 +343,24 @@ export class UpstoxImportAccumulator {
       instruments.push(inst);
     };
 
-    // Pass 1: cash/index underlyings. Only underlyings referenced by a supported
-    // option OR futures row are imported; the rest of the EQ/INDEX universe is
-    // skipped (WP5I: a futures-only underlying is still imported).
+    // Pass 1: cash/index underlyings. EQUITY rows are imported only when
+    // referenced by a supported option OR futures row (WP5I: a futures-only
+    // underlying is still imported). INDEX rows form the full NSE cash-index
+    // catalogue (WP2): every valid NSE_INDEX row is imported; BSE_INDEX stays
+    // bounded to SENSEX (product scope).
     for (const c of this.cashCandidates) {
-      if (!this.referencedUnderlyingKeys.has(c.instrumentKey)) {
-        report.skippedOutOfScope++; // unrelated EQ/INDEX universe is read but not imported
+      const { row, segment, exchange, instrumentKey } = c;
+      const canonicalSymbol = c.canonicalSymbol;
+      const category = CASH_SEGMENTS[segment]!;
+      const isCatalogIndex = category === "INDEX" &&
+        (exchange === "NSE" || normIndexCode(canonicalSymbol ?? "") === "SENSEX");
+      if (!this.referencedUnderlyingKeys.has(c.instrumentKey) && !isCatalogIndex) {
+        report.skippedOutOfScope++; // unrelated EQ universe is read but not imported
         continue;
       }
-      const { row, segment, exchange, instrumentKey } = c;
-      // Validated here, after the scope filter, exactly as in the pre-WP2
-      // array importer: only a referenced underlying with no usable symbol is
-      // an invalid row.
-      const canonicalSymbol = c.canonicalSymbol;
       if (!canonicalSymbol) { report.invalidRows++; continue; }
-      const category = CASH_SEGMENTS[segment]!;
-      // Product-scope safety net: an INDEX underlying is only useful for
-      // in-scope derivatives if it is an approved index on the correct exchange.
-      // A BSE EQUITY underlying cannot be referenced by any in-scope derivative
-      // (BSE stock derivatives are out of scope). Skip them so out-of-scope
-      // derivatives cannot force-import underlyings.
-      if (category === "INDEX" && !isDerivativeUnderlyingInProductScope("INDEX_OPTION", exchange, canonicalSymbol)) {
+      // BSE index catalogue stays bounded to SENSEX (product scope).
+      if (category === "INDEX" && exchange === "BSE" && normIndexCode(canonicalSymbol) !== "SENSEX") {
         report.skippedOutOfScope++;
         continue;
       }
@@ -380,7 +377,8 @@ export class UpstoxImportAccumulator {
         canonicalSymbol,
         isin,
         exchangeSecurityId,
-        stableIdentifier: instrumentKey
+        // INDEX identity is symbol-based (WP2); tokens are mappings only.
+        stableIdentifier: category === "INDEX" ? canonicalSymbol : instrumentKey
       });
       const inst: CanonicalInstrument = {
         canonicalId: canonicalIdFromIdentity(identityKey),

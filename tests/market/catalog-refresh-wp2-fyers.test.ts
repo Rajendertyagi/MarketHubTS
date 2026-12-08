@@ -55,13 +55,14 @@ const GOLDEN_FYERS = {
   inScopeUnderlyings: 3
 };
 
-/** Recomputed from the WP5I importer; includes the in-scope NSE XX future. */
+/** Recomputed from the WP5I importer; includes the in-scope NSE XX future.
+ * Hash recomputed for WP2 (symbol-based index identity); counts unchanged. */
 const POST_WP5I_FYERS = {
   instruments: 8,
   mappings: 8,
   activeNativeIdentifiers: 7,
   skippedOutOfScope: 3,
-  hash: "60acfdb31d4a00b956a2ab707c28ecf2bdf4f58da08d2938e757fe00ea605315"
+  hash: "b0af7cd7b8a459ab8dc5d5db8bf34fb5916244565eed9493c759b7662a4e5765"
 };
 
 function clone<T>(value: T): T {
@@ -187,7 +188,7 @@ function largeFyersFiles(pairs: number) {
   // Single BSE SENSEX underlying for in-scope BSE index options (BSE stock
   // derivatives are out of product scope; SENSEX is the only in-scope BSE index).
   BSE_CM["BSE:SENSEX-INDEX"] = {
-    fyToken: "102000000000", exToken: 9998, exSymbol: "SENSEX", exSeries: "XX",
+    fyToken: "102000000000", exToken: 9998, exSymbol: "SENSEX", exSeries: "XX", exInstType: 10,
     symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", isin: "",
     tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX"
   };

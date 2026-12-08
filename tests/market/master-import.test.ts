@@ -175,18 +175,21 @@ describe("WP4A provider master parsers", () => {
     ];
     const { batch, reconciliation, report } = buildUpstoxImport(rows, OPTS);
 
-    expect(report.inScopeUnderlyings).toBe(3); // NSE EQ/INDEX + BSE SENSEX (BSE EQ TCS not referenced by in-scope derivative)
+    // WP2: unreferenced NSE INDEX rows are now imported (full cash-index
+    // catalogue); unreferenced EQ rows are still skipped.
+    expect(report.inScopeUnderlyings).toBe(4); // NSE EQ/INDEX + BSE SENSEX + unrelated NSE index (BSE EQ TCS not referenced by in-scope derivative)
     expect(report.inScopeOptions).toBe(3); // BSE stock option out of product scope
-    expect(report.skippedOutOfScope).toBe(6); // original 2 + 2 unrelated + BSE stock option + unreferenced BSE EQ
+    expect(report.skippedOutOfScope).toBe(5); // original 2 + unrelated EQ + BSE stock option + unreferenced BSE EQ
     expect(report.unresolvedUnderlyings).toEqual([]);
 
     const nativeIds = batch.mappings.map((m) => m.nativeIdentifier);
     expect(nativeIds).not.toContain("NSE_EQ|UNRELATED");
-    expect(nativeIds).not.toContain("NSE_INDEX|Unrelated Index");
+    expect(nativeIds).toContain("NSE_INDEX|Unrelated Index");
     expect(batch.instruments.some((i) => i.canonicalSymbol === "UNRELATED")).toBe(false);
-    expect(batch.instruments.some((i) => i.canonicalSymbol === "UNRELATEDIDX")).toBe(false);
+    expect(batch.instruments.some((i) => i.canonicalSymbol === "UNRELATEDIDX")).toBe(true);
     expect(reconciliation.activeNativeIdentifiers.has("NSE_EQ|UNRELATED")).toBe(false);
-    expect(reconciliation.activeNativeIdentifiers.has("NSE_INDEX|Unrelated Index")).toBe(false);
+    // WP2: the unreferenced NSE catalogue index is active in reconciliation.
+    expect(reconciliation.activeNativeIdentifiers.has("NSE_INDEX|Unrelated Index")).toBe(true);
     // The genuinely referenced in-scope underlyings are still imported and mapped.
     for (const key of ["NSE_EQ|INE002A01018", "NSE_INDEX|Nifty 50", "BSE_INDEX|SENSEX"]) {
       expect(nativeIds).toContain(key);

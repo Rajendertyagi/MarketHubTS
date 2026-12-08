@@ -5,7 +5,7 @@ import type {
   InstrumentCategory,
   ProviderInstrumentMapping
 } from "@markethub/contracts";
-import { computeIdentityKey } from "../identity";
+import { computeIdentityKey, normIndexCode } from "../identity";
 import type { ProviderCoverageTuple, ProviderReconciliationDescriptor } from "../types";
 import { canonicalIdFromIdentity, emptyImportReport, type ProviderImportReport } from "./import-report";
 import { parseIndiaExpiry } from "./timestamps";
@@ -251,14 +251,21 @@ export class FyersImportAccumulator {
     const fyToken = str(row.fyToken);
     const referencedByOptionOrNseFuture = !!fyToken && this.referencedUnderlyings.has(fyToken);
     const referencedByBseFutureOnly = !!fyToken && !referencedByOptionOrNseFuture && this.bseFutureCandidateUnderlyings.has(fyToken);
-    if (!fyToken || (!referencedByOptionOrNseFuture && !referencedByBseFutureOnly)) {
+    // WP2: the full NSE cash-index catalogue is retained even when unreferenced
+    // (official detection: exInstType === 10 means INDEX in the CM segment).
+    // BSE index retention stays bounded to SENSEX (product scope).
+    const rowExchange = exchangeOf(row);
+    const isCatalogIndex = num(row.exInstType) === 10 &&
+      (rowExchange === "NSE" ||
+        (rowExchange === "BSE" && normIndexCode(str(row.exSymbol) ?? "") === "SENSEX"));
+    if (!fyToken || (!referencedByOptionOrNseFuture && !referencedByBseFutureOnly && !isCatalogIndex)) {
       this.report.skippedOutOfScope++; // unrelated CM universe is read but not imported
       return;
     }
     if (referencedByBseFutureOnly) {
       const exchange = exchangeOf(row);
       const symTicker = str(row.symTicker);
-      const isIndex = !!symTicker && (symTicker.includes("-INDEX") || (str(row.exSymbol)?.includes("INDEX") ?? false));
+      const isIndex = num(row.exInstType) === 10;
       if (exchange !== "BSE" || !isIndex) {
         if (exchange === "BSE" && !isIndex) this.bseFutureOnlyEquityUnderlyings.add(fyToken);
         this.report.skippedOutOfScope++; // BSE stock-future-only underlying is out of scope
@@ -316,14 +323,15 @@ export class FyersImportAccumulator {
       const exchange = exchangeOf(row);
       const symTicker = str(row.symTicker);
       if (!exchange || !symTicker) { report.invalidRows++; continue; }
-      const isIndex = symTicker.includes("-INDEX") || (str(row.exSymbol)?.includes("INDEX") ?? false);
+      // Official detection (WP2): exInstType 10 means INDEX in the CM segment.
+      const isIndex = num(row.exInstType) === 10;
       const category: InstrumentCategory = isIndex ? "INDEX" : "EQUITY";
       const canonicalSymbol = str(row.exSymbol) ?? symTicker.split(":")[1] ?? symTicker;
-      // Product-scope safety net: an INDEX underlying is only useful for
-      // in-scope derivatives if it is an approved index on the correct exchange.
+      // BSE index catalogue stays bounded to SENSEX (product scope); every
+      // valid NSE index row is imported (full cash-index catalogue, WP2).
       // A BSE EQUITY underlying cannot be referenced by any in-scope derivative
       // (BSE stock derivatives are out of scope).
-      if (category === "INDEX" && !isDerivativeUnderlyingInProductScope("INDEX_OPTION", exchange, canonicalSymbol)) {
+      if (category === "INDEX" && exchange === "BSE" && normIndexCode(canonicalSymbol) !== "SENSEX") {
         this.outOfScopeIndexUnderlyings.add(fyToken);
         report.skippedOutOfScope++;
         continue;
@@ -341,7 +349,8 @@ export class FyersImportAccumulator {
         canonicalSymbol,
         isin,
         exchangeSecurityId,
-        stableIdentifier: fyToken
+        // INDEX identity is symbol-based (WP2); tokens are mappings only.
+        stableIdentifier: category === "INDEX" ? canonicalSymbol : fyToken
       });
       const inst: CanonicalInstrument = {
         canonicalId: canonicalIdFromIdentity(identityKey),

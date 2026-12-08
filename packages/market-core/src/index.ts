@@ -8,7 +8,8 @@ export {
   normalizeAliasKey,
   normalizeAliasValue,
   normalizeScope,
-  normalizeStrike
+  normalizeStrike,
+  normIndexCode
 } from "./identity";
 export {
   CatalogSyncService, SyncConflictError, serializeProviderCoverageScope, parseIndiaExpiry,

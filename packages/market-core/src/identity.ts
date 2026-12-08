@@ -78,13 +78,18 @@ function equityIdentityBasis(input: IdentityInput): string {
   return `SYMBOL:${normSymbol(input.canonicalSymbol)}`;
 }
 
+/** Shared index-code normalization: uppercase alphanumeric only (WP1/WP2). */
+export function normIndexCode(value: string): string {
+  return value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
 function indexIdentityBasis(input: IdentityInput): string {
-  const sec = input.exchangeSecurityId?.trim();
-  if (sec) return `CODE:${normCode(sec)}`;
+  // Provider/exchange tokens are NOT canonical identity (they may be reused
+  // after expiry and disagree across providers). The shared basis is the
+  // normalized exchange index symbol; importers pass it as stableIdentifier.
   const stable = input.stableIdentifier?.trim();
-  if (stable) return `CODE:${normCode(stable)}`;
-  // Deterministic exchange-specific canonical index identity fallback (code-like normalized symbol)
-  return `CODE:${normCode(input.canonicalSymbol)}`;
+  if (stable) return `CODE:${normIndexCode(stable)}`;
+  return `CODE:${normIndexCode(input.canonicalSymbol)}`;
 }
 
 export function computeIdentityKey(input: IdentityInput): string {

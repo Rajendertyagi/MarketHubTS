@@ -619,14 +619,19 @@ export class SqliteCatalogRepository implements CatalogRepository {
       return rowToInstrument(r, d ?? null);
     });
   }
-  async searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string }): Promise<CanonicalInstrument[]> {
+  async searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string }): Promise<CanonicalInstrument[]> {
     const text = query.text.trim();
-    if (!text) return [];
-    // Escape LIKE metacharacters so a literal '%' or '_' cannot broaden the search.
-    const escaped = text.replace(/[\\%_]/g, "\\$&");
-    const pattern = `%${escaped}%`;
-    const match = sql`(lower(${canonicalInstruments.canonicalSymbol}) like lower(${pattern}) escape '\\' or lower(${canonicalInstruments.displayName}) like lower(${pattern}) escape '\\' or lower(${canonicalInstruments.identityKey}) like lower(${pattern}) escape '\\')`;
-    const conds: SQL[] = [match];
+    if (!text && !query.category) return [];
+    const conds: SQL[] = [];
+    if (text) {
+      // Escape LIKE metacharacters so a literal '%' or '_' cannot broaden the search.
+      const escaped = text.replace(/[\\%_]/g, "\\$&");
+      const pattern = `%${escaped}%`;
+      conds.push(sql`(lower(${canonicalInstruments.canonicalSymbol}) like lower(${pattern}) escape '\\' or lower(${canonicalInstruments.displayName}) like lower(${pattern}) escape '\\' or lower(${canonicalInstruments.identityKey}) like lower(${pattern}) escape '\\')`);
+    }
+    if (query.category) {
+      conds.push(eq(canonicalInstruments.instrumentCategory, query.category));
+    }
     if (query.afterCanonicalId !== undefined) {
       conds.push(sql`${canonicalInstruments.canonicalId} > ${query.afterCanonicalId}`);
     }

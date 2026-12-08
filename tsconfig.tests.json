@@ -6,6 +6,7 @@
   },
   "include": [
     "tests/api/catalog-refresh-fence-repository.test.ts",
-    "tests/market/catalog-refresh-child-pipeline.test.ts"
+    "tests/market/catalog-refresh-child-pipeline.test.ts",
+    "tests/market/catalog-completeness.test.ts"
   ]
 }

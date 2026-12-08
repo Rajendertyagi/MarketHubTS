@@ -541,7 +541,9 @@ describe("WP5H SENSEX coverage — honest gaps and bounded claim", () => {
 });
 
 describe("WP5H SENSEX coverage — two-provider canonical IDs (Blocker 1 regression)", () => {
-  test("real importers produce distinct SENSEX index IDs; derivatives for both providers stay in scope", async () => {
+  // WP2: index identity is symbol-based, so both providers now resolve to ONE
+  // shared SENSEX canonical ID (previously distinct token-based IDs).
+  test("real importers produce one shared SENSEX index ID; derivatives for both providers stay in scope", async () => {
     const OPTS = { now: "2026-11-24T10:00:00.000Z", sourceVersion: "wp5h-regression" };
 
     const upstoxRows = [
@@ -597,6 +599,7 @@ describe("WP5H SENSEX coverage — two-provider canonical IDs (Blocker 1 regress
           exToken: 20002,
           exSymbol: "SENSEX",
           exSeries: "XX",
+          exInstType: 10,
           symTicker: "BSE:SENSEX-INDEX",
           exchangeName: "BSE",
           optType: "XX",
@@ -655,12 +658,17 @@ describe("WP5H SENSEX coverage — two-provider canonical IDs (Blocker 1 regress
     );
 
     const indexIds = report.indexes.map((i) => i.canonicalId);
+    // WP2: one entry per provider, but a single shared symbol-based identity.
     expect(indexIds.length).toBe(2);
-    expect(new Set(indexIds).size).toBe(2);
+    expect(new Set(indexIds).size).toBe(1);
 
-    // Both providers' derivatives must be in scope, not excluded.
+    // Both providers' derivatives must be in scope, not excluded. The report
+    // lists one entry per provider, but identical contracts now share one
+    // canonical derivative ID (symbol-based underlying identity).
     expect(report.futures.length).toBe(2);
+    expect(new Set(report.futures.map((f) => f.canonicalId)).size).toBe(1);
     expect(report.options.length).toBe(2);
+    expect(new Set(report.options.map((o) => o.canonicalId)).size).toBe(1);
     expect(report.excluded).toEqual([]);
     expect(report.gaps).not.toContain("NO_SENSEX_FUTIDX_IN_CATALOGUE");
     expect(report.gaps).not.toContain("NO_SENSEX_OPTIDX_IN_CATALOGUE");
@@ -674,7 +682,8 @@ describe("WP5H SENSEX coverage — two-provider canonical IDs (Blocker 1 regress
     );
     expect(upstoxFut).toBeDefined();
     expect(fyersFut).toBeDefined();
-    expect(upstoxFut?.canonicalId).not.toBe(fyersFut?.canonicalId);
+    // WP2: same contract from both providers is one canonical derivative.
+    expect(upstoxFut?.canonicalId).toBe(fyersFut?.canonicalId);
 
     const upstoxOpt = report.options.find((e) =>
       e.mappings.some((m) => m.provider === "UPSTOX" && m.state === "EXACT")

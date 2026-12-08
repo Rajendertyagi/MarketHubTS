@@ -79,7 +79,7 @@ export interface CatalogRepository {
    * callers can detect a following page via lookahead; returns up to that many
    * rows in canonical_id ASC order. The extra row is discarded by the caller.
    */
-  searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string }): Promise<CanonicalInstrument[]>;
+  searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string }): Promise<CanonicalInstrument[]>;
   /** Compatibility alias for getCurrentMapping (current any status). */
   getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
   getCurrentMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;

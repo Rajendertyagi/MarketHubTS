@@ -192,7 +192,7 @@ function fyersFuturesFiles(): Record<string, unknown> {
         symTicker: "NSE:RELIANCE-EQ", exchangeName: "NSE", optType: "XX", isin: "INE002A01018",
         tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Reliance Industries Ltd"
       },
-      "NSE:NIFTY50-INDEX": {
+      "NSE:NIFTY50-INDEX": { exInstType: 10,
         fyToken: "101000000026009", exToken: 26009, exSymbol: "NIFTY", exSeries: "XX",
         symTicker: "NSE:NIFTY50-INDEX", exchangeName: "NSE", optType: "XX", isin: "",
         tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY 50"
@@ -204,7 +204,7 @@ function fyersFuturesFiles(): Record<string, unknown> {
       }
     },
     BSE_CM: {
-      "BSE:SENSEX-INDEX": {
+      "BSE:SENSEX-INDEX": { exInstType: 10,
         fyToken: "101000000020002", exToken: 20002, exSymbol: "SENSEX", exSeries: "XX",
         symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", isin: "",
         tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX"
@@ -587,19 +587,19 @@ describe("WP5I futures catalogue import", () => {
         "BSE:TCS31DECFUT": { fyToken: "114", exToken: 14, exSymbol: "TCS", symTicker: "BSE:TCS31DECFUT", exchangeName: "BSE", optType: "XX", underSym: "TCS", underFyTok: "214", expiryDate: "1798692000", strikePrice: -1, minLotSize: 100, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 FUT" }
       },
       NSE_CM: {
-        "NSE:NIFTY50-INDEX": { fyToken: "201", exToken: 201, exSymbol: "NIFTY", symTicker: "NSE:NIFTY50-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY 50" },
-        "NSE:NIFTYBANK-INDEX": { fyToken: "202", exToken: 202, exSymbol: "NIFTY BANK", symTicker: "NSE:NIFTYBANK-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY BANK" },
-        "NSE:FINNIFTY-INDEX": { fyToken: "203", exToken: 203, exSymbol: "FINNIFTY", symTicker: "NSE:FINNIFTY-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "FINNIFTY" },
-        "NSE:MIDCPNIFTY-INDEX": { fyToken: "204", exToken: 204, exSymbol: "MIDCPNIFTY", symTicker: "NSE:MIDCPNIFTY-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "MIDCPNIFTY" },
-        "NSE:NIFTYNXT50-INDEX": { fyToken: "205", exToken: 205, exSymbol: "NIFTY NEXT 50", symTicker: "NSE:NIFTYNXT50-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY NEXT 50" },
-        "NSE:NIFTYFPI150-INDEX": { fyToken: "206", exToken: 206, exSymbol: "NIFTY INDIA FPI 150", symTicker: "NSE:NIFTYFPI150-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY INDIA FPI 150" },
+        "NSE:NIFTY50-INDEX": { exInstType: 10, fyToken: "201", exToken: 201, exSymbol: "NIFTY", symTicker: "NSE:NIFTY50-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY 50" },
+        "NSE:NIFTYBANK-INDEX": { exInstType: 10, fyToken: "202", exToken: 202, exSymbol: "NIFTY BANK", symTicker: "NSE:NIFTYBANK-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY BANK" },
+        "NSE:FINNIFTY-INDEX": { exInstType: 10, fyToken: "203", exToken: 203, exSymbol: "FINNIFTY", symTicker: "NSE:FINNIFTY-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "FINNIFTY" },
+        "NSE:MIDCPNIFTY-INDEX": { exInstType: 10, fyToken: "204", exToken: 204, exSymbol: "MIDCPNIFTY", symTicker: "NSE:MIDCPNIFTY-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "MIDCPNIFTY" },
+        "NSE:NIFTYNXT50-INDEX": { exInstType: 10, fyToken: "205", exToken: 205, exSymbol: "NIFTY NEXT 50", symTicker: "NSE:NIFTYNXT50-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY NEXT 50" },
+        "NSE:NIFTYFPI150-INDEX": { exInstType: 10, fyToken: "206", exToken: 206, exSymbol: "NIFTY INDIA FPI 150", symTicker: "NSE:NIFTYFPI150-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY INDIA FPI 150" },
         "NSE:RELIANCE-EQ": { fyToken: "207", exToken: 207, exSymbol: "RELIANCE", exSeries: "EQ", symTicker: "NSE:RELIANCE-EQ", exchangeName: "NSE", optType: "XX", isin: "INE002A01018", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Reliance" },
-        "NSE:INDIAVIX-INDEX": { fyToken: "208", exToken: 208, exSymbol: "INDIA VIX", symTicker: "NSE:INDIAVIX-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "INDIA VIX" }
+        "NSE:INDIAVIX-INDEX": { exInstType: 10, fyToken: "208", exToken: 208, exSymbol: "INDIA VIX", symTicker: "NSE:INDIAVIX-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "INDIA VIX" }
       },
       BSE_CM: {
-        "BSE:SENSEX-INDEX": { fyToken: "211", exToken: 211, exSymbol: "SENSEX", symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX" },
-        "BSE:BANKEX-INDEX": { fyToken: "212", exToken: 212, exSymbol: "BANKEX", symTicker: "BSE:BANKEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "BANKEX" },
-        "BSE:SENSEX50-INDEX": { fyToken: "213", exToken: 213, exSymbol: "SENSEX50", symTicker: "BSE:SENSEX50-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX50" },
+        "BSE:SENSEX-INDEX": { exInstType: 10, fyToken: "211", exToken: 211, exSymbol: "SENSEX", symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX" },
+        "BSE:BANKEX-INDEX": { exInstType: 10, fyToken: "212", exToken: 212, exSymbol: "BANKEX", symTicker: "BSE:BANKEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "BANKEX" },
+        "BSE:SENSEX50-INDEX": { exInstType: 10, fyToken: "213", exToken: 213, exSymbol: "SENSEX50", symTicker: "BSE:SENSEX50-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX50" },
         "BSE:TCS-EQ": { fyToken: "214", exToken: 214, exSymbol: "TCS", exSeries: "EQ", symTicker: "BSE:TCS-EQ", exchangeName: "BSE", optType: "XX", isin: "INE467B01029", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "TCS" }
       }
     };
@@ -644,10 +644,10 @@ describe("WP5I futures catalogue import", () => {
         "BSE:SENSEX31DEC80000PE": { fyToken: "302", exToken: 302, exSymbol: "SENSEX", symTicker: "BSE:SENSEX31DEC80000PE", exchangeName: "BSE", optType: "PE", underSym: "SENSEX", underFyTok: "211", expiryDate: "1798692000", strikePrice: 80000, minLotSize: 20, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "31 Dec 26 80000 PE" }
       },
       NSE_CM: {
-        "NSE:NIFTYFPI-INDEX": { fyToken: "206", exToken: 206, exSymbol: "NIFTYFPI", symTicker: "NSE:NIFTYFPI-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY INDIA FPI 150" }
+        "NSE:NIFTYFPI-INDEX": { exInstType: 10, fyToken: "206", exToken: 206, exSymbol: "NIFTYFPI", symTicker: "NSE:NIFTYFPI-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY INDIA FPI 150" }
       },
       BSE_CM: {
-        "BSE:SENSEX-INDEX": { fyToken: "211", exToken: 211, exSymbol: "SENSEX", symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX" }
+        "BSE:SENSEX-INDEX": { exInstType: 10, fyToken: "211", exToken: 211, exSymbol: "SENSEX", symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX" }
       }
     };
     const fy = buildFyersImport(fyFiles as any, FYERS_OPTS);
@@ -682,10 +682,10 @@ describe("WP5I futures catalogue import", () => {
         "BSE:SENSEX31DEC80000PE": { fyToken: "402", exToken: 402, exSymbol: "SENSEX", symTicker: "BSE:SENSEX31DEC80000PE", exchangeName: "BSE", optType: "PE", underSym: "SENSEX", underFyTok: "211", expiryDate: "1798692000", strikePrice: 80000, minLotSize: 20, tickSize: 0.05, tradeStatus: 1, lastUpdate: "2026-11-27", symDetails: "31 Dec 26 80000 PE" }
       },
       NSE_CM: {
-        "NSE:NIFTYNXT50-INDEX": { fyToken: "101000000026013", exToken: 26013, exSymbol: "NIFTYNXT50", symTicker: "NSE:NIFTYNXT50-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-27", symDetails: "INDEX" }
+        "NSE:NIFTYNXT50-INDEX": { exInstType: 10, fyToken: "101000000026013", exToken: 26013, exSymbol: "NIFTYNXT50", symTicker: "NSE:NIFTYNXT50-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-27", symDetails: "INDEX" }
       },
       BSE_CM: {
-        "BSE:SENSEX-INDEX": { fyToken: "211", exToken: 211, exSymbol: "SENSEX", symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-27", symDetails: "SENSEX" }
+        "BSE:SENSEX-INDEX": { exInstType: 10, fyToken: "211", exToken: 211, exSymbol: "SENSEX", symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-27", symDetails: "SENSEX" }
       }
     };
     const fy = buildFyersImport(fyFiles as any, FYERS_OPTS);
@@ -885,7 +885,7 @@ describe("WP5I futures catalogue import", () => {
           symTicker: "BSE:TCS-EQ", exchangeName: "BSE", optType: "XX", isin: "INE467B01029",
           tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Tata Consultancy Services Ltd"
         },
-        "BSE:SENSEX-INDEX": {
+        "BSE:SENSEX-INDEX": { exInstType: 10,
           fyToken: "101000000020002", exToken: 20002, exSymbol: "SENSEX", exSeries: "XX",
           symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", isin: "",
           tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX"
@@ -973,8 +973,10 @@ describe("WP5I futures catalogue import", () => {
       expect(batch.instruments.some((i) => i.sourceMeta?.instrument_key === id)).toBe(false);
     }
 
-    // No force-imported underlyings for excluded-only references
-    for (const id of ["BSE_INDEX|BANKEX", "BSE_INDEX|SENSEX50", "NSE_INDEX|India VIX", "BSE_EQ|INE467B01029"]) {
+    // No force-imported underlyings for excluded-only references.
+    // (NSE_INDEX|India VIX is now imported as a catalogue index under WP2;
+    // its derivatives above remain excluded.)
+    for (const id of ["BSE_INDEX|BANKEX", "BSE_INDEX|SENSEX50", "BSE_EQ|INE467B01029"]) {
       expect(batch.mappings.some((m) => m.nativeIdentifier === id)).toBe(false);
       expect(batch.instruments.some((i) => i.stableIdentifier === id)).toBe(false);
     }
@@ -1011,14 +1013,14 @@ describe("WP5I futures catalogue import", () => {
       },
       NSE_CM: {
         "NSE:RELIANCE-EQ": { fyToken: "201", exToken: 201, exSymbol: "RELIANCE", exSeries: "EQ", symTicker: "NSE:RELIANCE-EQ", exchangeName: "NSE", optType: "XX", isin: "INE002A01018", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Reliance Industries Ltd" },
-        "NSE:NIFTY50-INDEX": { fyToken: "202", exToken: 202, exSymbol: "NIFTY", symTicker: "NSE:NIFTY50-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY 50" },
-        "NSE:INDIAVIX-INDEX": { fyToken: "203", exToken: 203, exSymbol: "INDIA VIX", symTicker: "NSE:INDIAVIX-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "INDIA VIX" }
+        "NSE:NIFTY50-INDEX": { exInstType: 10, fyToken: "202", exToken: 202, exSymbol: "NIFTY", symTicker: "NSE:NIFTY50-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY 50" },
+        "NSE:INDIAVIX-INDEX": { exInstType: 10, fyToken: "203", exToken: 203, exSymbol: "INDIA VIX", symTicker: "NSE:INDIAVIX-INDEX", exchangeName: "NSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "INDIA VIX" }
       },
       BSE_CM: {
-        "BSE:SENSEX-INDEX": { fyToken: "211", exToken: 211, exSymbol: "SENSEX", symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX" },
+        "BSE:SENSEX-INDEX": { exInstType: 10, fyToken: "211", exToken: 211, exSymbol: "SENSEX", symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX" },
         "BSE:TCS-EQ": { fyToken: "212", exToken: 212, exSymbol: "TCS", exSeries: "EQ", symTicker: "BSE:TCS-EQ", exchangeName: "BSE", optType: "XX", isin: "INE467B01029", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Tata Consultancy Services Ltd" },
-        "BSE:BANKEX-INDEX": { fyToken: "213", exToken: 213, exSymbol: "BANKEX", symTicker: "BSE:BANKEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "BANKEX" },
-        "BSE:SENSEX50-INDEX": { fyToken: "214", exToken: 214, exSymbol: "SENSEX50", symTicker: "BSE:SENSEX50-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX50" }
+        "BSE:BANKEX-INDEX": { exInstType: 10, fyToken: "213", exToken: 213, exSymbol: "BANKEX", symTicker: "BSE:BANKEX-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "BANKEX" },
+        "BSE:SENSEX50-INDEX": { exInstType: 10, fyToken: "214", exToken: 214, exSymbol: "SENSEX50", symTicker: "BSE:SENSEX50-INDEX", exchangeName: "BSE", optType: "XX", tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX50" }
       }
     };
 
@@ -1042,8 +1044,10 @@ describe("WP5I futures catalogue import", () => {
       expect(reconciliation.activeNativeIdentifiers.has(id)).toBe(false);
     }
 
-    // No force-imported underlyings for excluded-only references
-    for (const id of ["BSE:BANKEX-INDEX", "BSE:SENSEX50-INDEX", "NSE:INDIAVIX-INDEX", "BSE:TCS-EQ"]) {
+    // No force-imported underlyings for excluded-only references.
+    // (NSE:INDIAVIX-INDEX is now imported as a catalogue index under WP2;
+    // its derivatives above remain excluded.)
+    for (const id of ["BSE:BANKEX-INDEX", "BSE:SENSEX50-INDEX", "BSE:TCS-EQ"]) {
       expect(batch.mappings.some((m) => m.nativeIdentifier === id)).toBe(false);
     }
 

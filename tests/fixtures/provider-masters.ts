@@ -73,17 +73,17 @@ export const upstoxRows = [
 export const fyersFiles = {
   NSE_CM: {
     "NSE:RELIANCE-EQ": {
-      fyToken: "101000000015982", exToken: 15982, exSymbol: "RELIANCE", exSeries: "EQ",
+      fyToken: "101000000015982", exToken: 15982, exSymbol: "RELIANCE", exSeries: "EQ", exInstType: 5,
       symTicker: "NSE:RELIANCE-EQ", exchangeName: "NSE", optType: "XX", isin: "INE002A01018",
       tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Reliance Industries Ltd"
     },
     "NSE:NIFTY50-INDEX": {
-      fyToken: "101000000026009", exToken: 26009, exSymbol: "NIFTY", exSeries: "XX",
+      fyToken: "101000000026009", exToken: 26009, exSymbol: "NIFTY", exSeries: "XX", exInstType: 10,
       symTicker: "NSE:NIFTY50-INDEX", exchangeName: "NSE", optType: "XX", isin: "",
       tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "NIFTY 50"
     },
     "NSE:UNUSED-EQ": {
-      fyToken: "101000000099999", exToken: 99999, exSymbol: "UNUSED", exSeries: "EQ",
+      fyToken: "101000000099999", exToken: 99999, exSymbol: "UNUSED", exSeries: "EQ", exInstType: 5,
       symTicker: "NSE:UNUSED-EQ", exchangeName: "NSE", optType: "XX", isin: "INE999A01019",
       tradeStatus: 1, lastUpdate: "2026-11-23"
     }
@@ -120,12 +120,12 @@ export const fyersFiles = {
   },
   BSE_CM: {
     "BSE:TCS-EQ": {
-      fyToken: "101000000020001", exToken: 20001, exSymbol: "TCS", exSeries: "EQ",
+      fyToken: "101000000020001", exToken: 20001, exSymbol: "TCS", exSeries: "EQ", exInstType: 5,
       symTicker: "BSE:TCS-EQ", exchangeName: "BSE", optType: "XX", isin: "INE467B01029",
       tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "Tata Consultancy Services Ltd"
     },
     "BSE:SENSEX-INDEX": {
-      fyToken: "101000000020002", exToken: 20002, exSymbol: "SENSEX", exSeries: "XX",
+      fyToken: "101000000020002", exToken: 20002, exSymbol: "SENSEX", exSeries: "XX", exInstType: 10,
       symTicker: "BSE:SENSEX-INDEX", exchangeName: "BSE", optType: "XX", isin: "",
       tradeStatus: 1, lastUpdate: "2026-11-23", symDetails: "SENSEX"
     }

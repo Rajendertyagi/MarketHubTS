@@ -54,7 +54,8 @@ const POST_WP5I_UPSTOX = {
   mappings: 7,
   activeNativeIdentifiers: 7,
   skippedOutOfScope: 4,
-  hash: "d77bcd2f4cf139dab6dfe562eb3cf70d7153c7822d4b7b512afe6454a634b538"
+  // Hash recomputed for WP2 (symbol-based index identity); counts unchanged.
+  hash: "98bcd3a5e74f90135002c156d1a71f91c850d10f787ab1010384466d34114fc0"
 };
 
 function clone<T>(value: T): T {

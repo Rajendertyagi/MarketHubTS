@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { apiErrorSchema, canonicalInstrumentSchema } from "@markethub/contracts";
+import { apiErrorSchema, canonicalInstrumentSchema, instrumentCategorySchema } from "@markethub/contracts";
 import type { CatalogRepository } from "@markethub/market-core";
 
 export interface CatalogRouteDependencies {
@@ -24,8 +24,13 @@ function parseLimit(raw: string | undefined): number | null {
 export function registerCatalogRoutes(app: Hono, deps: CatalogRouteDependencies): void {
   app.get("/api/catalog/search", async (c) => {
     const text = (c.req.query("text") ?? "").trim();
-    if (!text) {
-      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "text must be a non-empty query" }), 400);
+    const category = c.req.query("category")?.trim();
+    const CATEGORIES: readonly string[] = instrumentCategorySchema.options;
+    if (category !== undefined && !CATEGORIES.includes(category)) {
+      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: `category must be one of ${CATEGORIES.join(", ")}` }), 400);
+    }
+    if (!text && !category) {
+      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "text must be a non-empty query (or provide category)" }), 400);
     }
     const limit = parseLimit(c.req.query("limit"));
     if (limit === null) {
@@ -41,7 +46,8 @@ export function registerCatalogRoutes(app: Hono, deps: CatalogRouteDependencies)
     const rows = await deps.catalog.searchInstruments({
       text,
       limit,
-      ...(cursor !== undefined ? { afterCanonicalId: cursor } : {})
+      ...(cursor !== undefined ? { afterCanonicalId: cursor } : {}),
+      ...(category ? { category } : {})
     });
     const page = rows.slice(0, limit);
     const nextCursor = rows.length > limit && page.length > 0

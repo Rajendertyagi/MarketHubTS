@@ -1,6 +1,6 @@
 # Catalog Completeness Plan
 
-> **Status:** Proposed design/implementation plan. This document authorizes nothing: no code, tests, database, migration, provider activation or dependency change follows from it until the owner approves a bounded work package.
+> **Status:** WP1 done (2026-12-08); WP2/WP3 implemented and migration `0009` deployed to the local DB (2026-12-08); WP4 taxonomy join deferred (category stays `UNKNOWN` until a reliable NSE-list join exists). Implementation was owner-authorized; this document alone authorizes nothing further.
 > **Last updated:** 2026-12-08
 > **Related:** [MARKET_DATA_AND_CATALOG.md](MARKET_DATA_AND_CATALOG.md) §1.1.1/§1.3/§5/§6, [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md), [PROVIDER_INTEGRATION.md](PROVIDER_INTEGRATION.md), [METADATA_AND_CAPABILITY_DISCOVERY.md](METADATA_AND_CAPABILITY_DISCOVERY.md) (AD-025), [REFERENCES.md](REFERENCES.md) §2–§6, [PROJECT_STATUS.md](PROJECT_STATUS.md)
 
@@ -36,11 +36,25 @@ The supported universe requires a **discoverable NSE cash-index catalogue** that
 - Sources: https://fyers.in/api-docs/v3/api/market-information/symbol-master/symbol-master-json/ and .../symbol-master-file/ (both last updated 14 Oct 2026).
 - JSON files per segment at `https://public.fyers.in/sym_details/{SEGMENT}_sym_master.json` (NSE_FO, NSE_CM, BSE_FO, BSE_CM, NSE_CD, NSE_COM, MCX_COM); CSV equivalents exist but **lack** `tradeStatus`, `qtyFreeze`, `upperPrice`, `lowerPrice`, `isCasEligible` and `stream` — JSON is the only complete source and is what the importer already uses.
 - JSON is keyed by ticker; fields include `fyToken` (unique), `isin`, `exSymbol`, `symDetails`, `symTicker`, `exchange`/`segment` (ints), `exToken`, `exSeries` (CM only), `optType` (`CE`/`PE`/`XX`), `underSym`, `underFyTok`, `exInstType`, `minLotSize`, `tickSize`, `tradingSession`, `lastUpdate` (`YYYY-MM-DD`), `expiryDate` (timestamp, derivatives only), `strikePrice`, `qtyFreeze` (empty string when not applicable), `tradeStatus` (1 active / 0 inactive), `currencyCode`, `upperPrice`/`lowerPrice`, `faceValue`, `qtyMultiplier`, `previousClose`, `previousOi`, `asmGsmVal`, `exchangeName`, `symbolDesc`, `is_mtf_tradable`, `mtf_margin`, `stream`, `isCasEligible` (true or absent). `originalExpDate` is documented "kindly ignore".
-- **No index category/family field exists in the FYERS schema either.** Index rows live in the CM files (`NSE_CM`/`BSE_CM`) and are identified by instrument type, not by a category field.
+- **No index category/family field exists in the FYERS schema either.** Index rows live in the CM files (`NSE_CM`/`BSE_CM`) and are identified by instrument type, not by a category field. Officially, `exInstType = 10` means `INDEX` in the CM segment (FYERS instrument-type table). The current importer instead detects indices by string matching (`symTicker.includes("-INDEX") || exSymbol.includes("INDEX")`, `fyers-master.ts` pass 1) — WP1 found zero divergence today, but WP2 must switch to the official `exInstType === 10` field with regression tests.
 - Implication for WP2/WP4: category organization cannot come from either provider master. It requires an official NSE taxonomy source (WP1 must confirm whether one is machine-readable); otherwise category stays `UNKNOWN` (WP4).
+
+### NSE official index categories
+- NSE publishes separate official index lists by category — Broad Market, Sectoral, Thematic and Strategy (e.g. `nseindia.in/static/products-services/indices-broad-market`, `indices-sectoral`, `indices-thematic`). These are candidate **attributed category sources** for WP4 (join by index identity, never name-guessing without ambiguity reporting).
+- NSE Indices reportedly manages around 440 indices (as of 31 Oct 2026, per reviewer research). That is the exchange-managed universe, **not** provider catalogue coverage: WP1 measured only 139 Upstox / 130 FYERS index rows (§2B). Never present provider coverage as the full NSE universe.
 
 ### Exchange side (not re-verified 2026-12-08)
 - NSE pages timed out on automated fetch in this session; the SEBI expiry circular page returned only its header. Exchange facts in §2/§3 therefore still rest on the repo's 2026-11-16/23 records in [REFERENCES.md](REFERENCES.md) §4–§7 and must be re-verified before implementation if they matter to a work package.
+
+## 2B. WP1 inventory results (read-only, 2026-12-08)
+
+Live public files fetched and counted (no credentials, no code changes):
+
+- **Upstox `NSE.json.gz`:** 89,154 rows total; `NSE_INDEX` = **139 rows**, all `instrument_type = INDEX`, 139 unique `instrument_key`, **0** `exchange_token` collisions today. Sample names include source typos (e.g. `NIFTY100 Qualty30` / trading symbol `NIFTY100 QUALTY30`), so display names are not reliable identity inputs.
+- **FYERS `NSE_CM_sym_master.json`:** 10,265 rows; `exInstType = 10` = **130 rows**. String-match detection (`-INDEX`/`INDEX`) also yields exactly 130 with **zero divergence** today (0 string-only, 0 type-only) — the official field and the heuristic agree now, but only the official field is robust.
+- **Cross-provider overlap:** 127 of 130 FYERS indices match an Upstox index by normalized symbol (`trading_symbol` vs `exSymbol`, uppercase alphanumeric). 3 FYERS-only (`HANGSENG BEES-NAV`, `NIFTY QUALITY 30` vs Upstox typo `NIFTY100 QUALTY30`, `NIFTYMID50` vs Upstox `NIFTY MIDCAP 50`); 12 Upstox-only (newer indices not yet in FYERS file, e.g. `NIFTY CEMENT`, `NIFTY500 HEALTH`).
+- **Token agreement is poor:** among the 127 symbol-matched pairs, exchange tokens agree in only **68** and disagree in **59**. Token-based canonical identity (`CODE:<exchange_token|exToken>`, current `identity.ts` index basis precedence) would therefore create duplicate canonical indices across providers. **Identity strategy (WP2):** index identity basis must be the normalized exchange index symbol (`CODE:<normalized symbol>`), with provider tokens demoted to mappings/metadata; cross-provider divergences (typos, `NIFTYMID50` vs `NIFTY MIDCAP 50`) go through explicit aliases, and ambiguous matches are reported, never guessed. Changing the basis for already-imported indices changes their identity keys, so WP2 must include an alias/migration strategy for existing canonical IDs (no silent duplication).
+- **Coverage honesty:** 139/130 provider rows vs ~440 NSE-managed indices — provider-available coverage only, never a full-exchange claim.
 
 ## 3. Scope
 
@@ -58,27 +72,29 @@ The supported universe requires a **discoverable NSE cash-index catalogue** that
 
 ## 4. Work packages
 
-### WP1 — Source and coverage inventory (read-only)
+### WP1 — Source and coverage inventory (read-only; done 2026-12-08, results in §2B)
 - Fetch/parse the exact files verified in §2A — Upstox `NSE.json.gz` (and `complete.json.gz` for cross-check) and FYERS `NSE_CM_sym_master.json` — and count NSE index rows, duplicates by `instrument_key`/`fyToken`, identity collisions, and how many are already imported as referenced underlyings.
 - Confirm whether an official NSE machine-readable index master/taxonomy exists; if not, record "provider-available only, category UNKNOWN" as the honest limit (neither provider master carries a category field — §2A).
 - Record exact figures in this plan before WP2. No code changes.
 
 ### WP2 — Import the full NSE index catalogue
 - In `upstox-master.ts` / `fyers-master.ts`, stop applying the referenced-only filter to **INDEX** rows for NSE; every valid provider-published NSE index row becomes a catalog candidate. EQ rows stay referenced-only (no all-equity broad import).
+- FYERS index detection must use the official field **`exInstType === 10`** (CM segment), replacing string matching, with regression tests (including the zero-divergence fixture from WP1).
+- Index identity must not use provider/exchange tokens as the canonical basis (WP1: tokens disagree across providers in 59/127 matched pairs and may be reused after expiry). Use the normalized exchange index symbol as the `CODE:` basis, demote tokens to mappings/metadata, handle cross-provider divergences (typos, `NIFTYMID50` vs `NIFTY MIDCAP 50`) via explicit aliases, report ambiguous matches instead of guessing, and include an alias/migration strategy for indices already imported under token-based identity keys.
 - Preserve identity rules (`MARKET_DATA_AND_CATALOG` §3.2 index identity), dedupe across providers via mappings, and keep product-scope/eligibility metadata separate.
 - Keep BSE_INDEX bounded to the existing product scope (SENSEX).
 - Add explicit report counters (e.g. `indicesImported`, `indicesSkippedByReason`) and bounded row caps consistent with existing importer limits.
 - Re-check reconciliation: an unreferenced but valid index must not be retired by a later snapshot, and a removed index must follow the existing mapping-history rules (Workstream A) rather than silent deletion.
 
 ### WP3 — Bounded read/discovery API
-- Add a bounded, paginated read surface (e.g. `GET /api/catalog/indices` with `limit`/`cursor`, or extend catalog search with an instrument-category filter) over the canonical catalog.
+- Reuse the existing bounded `GET /api/catalog/search` with an index-category filter (and pagination) rather than creating a second endpoint, unless WP1/WP3 proves search cannot express the needed query.
 - Expose it to the WebUI through the existing discovery pattern (AD-025); no frontend-maintained index list.
 - Optional MCP adapter only if a product use case requires it.
 
-### WP4 — Category organization (conditional)
-- Verified 2026-12-08 (§2A): **neither provider master carries an index category/family field.** Category can therefore only come from an official NSE taxonomy source confirmed in WP1.
-- If such a source exists, persist its values as attributed metadata (`source_meta_json` preferred; a migration only if a first-class column is proven necessary) and expose them as a filter.
-- Otherwise report `UNKNOWN` category and **never infer categories from index names**.
+### WP4 — Category organization (conditional; deferred — taxonomy join not implemented, category remains `UNKNOWN`)
+- Verified 2026-12-08 (§2A): **neither provider master carries an index category/family field.** Category can therefore only come from an official NSE taxonomy source.
+- NSE publishes separate official Broad Market, Sectoral, Thematic and Strategy index lists (§2A). WP4 investigates joining provider index rows to those lists as the attributed category source, with ambiguity reported (never guessed); persist values as attributed metadata (`source_meta_json` preferred; a migration only if a first-class column is proven necessary) and expose them via the WP3 search filter.
+- If the join cannot be made reliably, report `UNKNOWN` category and **never infer categories from index names**.
 
 ### WP5 — Acceptance tests and audit
 - Import tests: all provider-published NSE index rows imported; referenced-underlying regression; BSE scope unchanged; duplicate/identity handling; report counters; bounded payload.
