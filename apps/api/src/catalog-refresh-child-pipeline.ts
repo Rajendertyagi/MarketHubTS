@@ -480,6 +480,20 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
           : barrierOutcome === "FENCED" ? "FENCED" : "ROLLED_BACK";
       }
 
+      // Positive no-attempt evidence: the parent fails closed as UNOBSERVED
+      // after any grant unless settlement evidence arrives (B7).
+      const sendNotAttemptedEvidence = (): void => {
+        if (terminalSent) return;
+        try {
+          send({
+            type: "txn-settled",
+            runId: message.runId,
+            txnSettledOutcome: "NOT_ATTEMPTED",
+            ...(grantedGeneration !== null ? { generation: grantedGeneration } : {})
+          });
+        } catch { /* parent will fail closed as UNOBSERVED */ }
+      };
+
       if (fenced) {
         // The in-transaction fence aborted with zero catalog writes. Report a
         // distinct FENCED terminal status so the parent never records a
@@ -510,25 +524,20 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
             message: "transaction settlement could not be confirmed"
           });
         }
-      } else if (outcome.cancelled) {
+      } else if (outcome.cancelled && !outcome.applyAttempted) {
         // Only true pre-apply cancellation uses the cancelled IPC terminal.
         // Post-apply abort carries settlement fields and must be reported as a
         // result so the parent does not synthesize pre-apply defaults (B2.3/B3).
         // Positively evidence the no-attempt settlement first: the parent
         // otherwise fails closed as UNOBSERVED after any grant (B7).
-        if (!terminalSent) {
-          try {
-            send({
-              type: "txn-settled",
-              runId: message.runId,
-              txnSettledOutcome: "NOT_ATTEMPTED",
-              ...(grantedGeneration !== null ? { generation: grantedGeneration } : {})
-            });
-          } catch { /* parent will fail closed */ }
-        }
+        sendNotAttemptedEvidence();
         send({ type: "cancelled", runId: message.runId, reason: "cancelled" });
       } else if (!outcome.applyAttempted && outcome.pipelineSettledOutcome === "FAILED_PRE_APPLY") {
         // B2.3: pre-apply failures use canonical error terminal (not result).
+        // Evidence the no-attempt settlement first (same B7 rationale as the
+        // cancelled branch): a failure after the grant but before the
+        // transaction began must not be classified UNOBSERVED.
+        sendNotAttemptedEvidence();
         send({
           type: "error",
           runId: message.runId,

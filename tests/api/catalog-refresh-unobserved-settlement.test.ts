@@ -333,6 +333,31 @@ describe("S4/B7 unobserved txn settlement classification", () => {
     }
   }, 15_000);
 
+  test("grant sent + txn-settled NOT_ATTEMPTED + PIPELINE_FAILED error -> NOT_ATTEMPTED (observed)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "s4-pretax-evidenced-"));
+    const { dbPath, handle } = makeDb(dir);
+    try {
+      const { result } = await runFakeChild(dbPath, (message, api) => {
+        if (message.type === "refresh") {
+          ready(api, dbPath);
+          api.ipc({ type: "txn-starting", runId: RUN_ID });
+        }
+        if (message.type === "txn-granted") {
+          // Failure after grant but before the transaction began: the child
+          // positively evidences NOT_ATTEMPTED, then the error terminal.
+          api.ipc({ type: "txn-settled", runId: RUN_ID, txnSettledOutcome: "NOT_ATTEMPTED" });
+          api.ipc({ type: "error", runId: RUN_ID, code: "PIPELINE_FAILED", message: "pre-tx boom" });
+          api.exit(1);
+        }
+      });
+      expect(result.txnSettlement).toBe("NOT_ATTEMPTED");
+      expect(result.txnSettlementUnobserved).toBe(false);
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 15_000);
+
   test("grant refused + error terminal -> NOT unobserved", async () => {
     const dir = mkdtempSync(join(tmpdir(), "s4-refused-"));
     const { dbPath, handle } = makeDb(dir);

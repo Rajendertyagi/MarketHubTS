@@ -349,6 +349,58 @@ installChildPipeline({ fetchFn, send });
   }, 20_000);
 });
 
+describe("S4/B7 pre-transaction failure after grant", () => {
+  test("child evidences NOT_ATTEMPTED before PIPELINE_FAILED when failure occurs after grant but before txn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "s4-pretax-"));
+    const { dbPath, handle } = makeDb(dir);
+    const entryPath = join(dir, "child-pretax-fail.ts");
+    const fixtures = JSON.stringify({ upstox: upstoxRows });
+    const source = `
+import { installChildPipeline } from ${JSON.stringify(ADAPTER_URL)};
+const FIXTURES = ${fixtures};
+const fetchFn = async () => {
+  const cs = new CompressionStream("gzip");
+  const w = cs.writable.getWriter();
+  void w.write(new TextEncoder().encode(JSON.stringify(FIXTURES.upstox)));
+  void w.close();
+  const gz = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+  return new Response(gz, { headers: { "content-type": "application/json" } });
+};
+installChildPipeline({
+  fetchFn,
+  beforeTxn: () => { throw new Error("pre-tx boom"); }
+});
+`;
+    writeFileSync(entryPath, source, "utf8");
+    const child = spawnManual(entryPath, dbPath);
+    try {
+      const runId = "s4-pretax-run";
+      child.proc.send({
+        type: "refresh", runId, provider: "UPSTOX", dbPath: child.dbPath,
+        nowIso: NOW, intentKey: "s4-test", generation: 1
+      });
+      await waitForMessage(child, "ready");
+      await waitForMessage(child, "txn-starting");
+      child.proc.send({ type: "txn-granted", runId, generation: 1 });
+      // Positive no-attempt evidence must arrive before the error terminal,
+      // so the manager does not fail closed as UNOBSERVED after the grant.
+      const settled = await waitForMessage(child, "txn-settled");
+      expect(settled.txnSettledOutcome).toBe("NOT_ATTEMPTED");
+      const terminal = await waitForMessage(child, "error");
+      expect(terminal.code).toBe("PIPELINE_FAILED");
+      const settledIndex = child.messages.findIndex((m) => m && m.type === "txn-settled");
+      const errorIndex = child.messages.findIndex((m) => m && m.type === "error");
+      expect(settledIndex).toBeLessThan(errorIndex);
+      child.proc.send({ type: "ack-complete", runId });
+      expect(await child.exited).toBe(0);
+    } finally {
+      try { child.proc.kill(); } catch {}
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 20_000);
+});
+
 describe("S3/B5.3 manager ack sequence", () => {
   test("manager acks first valid terminal exactly once (never shutdown as substitute)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "s3-manager-ack-"));
