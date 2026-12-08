@@ -406,6 +406,7 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
     }
     controller = new AbortController();
     let repo: FencedCatalogRepository | null = null;
+    let txnSettledSent = false;
     try {
       handle = openDatabase({ dbPath: message.dbPath, migrate: false });
       const journal = handle.sqlite.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null;
@@ -426,12 +427,19 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
         baseRepo,
         handle.sqlite,
         () => grantedGeneration,
-        (outcome) => send({
-          type: "txn-settled",
-          runId: message.runId,
-          txnSettledOutcome: outcome,
-          ...(grantedGeneration !== null ? { generation: grantedGeneration } : {})
-        }),
+        (outcome) => {
+          // Track delivery: a swallowed/throwing send means the parent never
+          // learns the settlement, so the terminal must report UNOBSERVED.
+          try {
+            send({
+              type: "txn-settled",
+              runId: message.runId,
+              txnSettledOutcome: outcome,
+              ...(grantedGeneration !== null ? { generation: grantedGeneration } : {})
+            });
+            txnSettledSent = true;
+          } catch { /* keep txnSettledSent false */ }
+        },
         () => { fenced = true; }
       );
       // Child-mode diagnostic bypass (plan §4.2 decision (a)): no autocommit
@@ -452,6 +460,26 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
         }
       });
 
+      // B2.3/B7: reconcile the terminal with the transaction barrier. The
+      // pipeline returned, so any attempt settled; retire() covers the
+      // no-attempt case and the barrier never rejects.
+      let barrierOutcome: TxnSettledOutcome | null = null;
+      if (repo) {
+        repo.retire();
+        barrierOutcome = await repo.waitForTxnSettled();
+      }
+      const settlementLost = outcome.applyAttempted && (
+        !txnSettledSent || barrierOutcome === "UNOBSERVED" || barrierOutcome === "NOT_ATTEMPTED"
+      );
+      if (!settlementLost && outcome.applyAttempted && barrierOutcome !== null) {
+        // DB transaction outcome is authoritative (B2.3/B3).
+        outcome.txnSettledOutcome = barrierOutcome;
+        outcome.committed = barrierOutcome === "COMMITTED";
+        outcome.pipelineSettledOutcome = barrierOutcome === "COMMITTED"
+          ? "COMMITTED"
+          : barrierOutcome === "FENCED" ? "FENCED" : "ROLLED_BACK";
+      }
+
       if (fenced) {
         // The in-transaction fence aborted with zero catalog writes. Report a
         // distinct FENCED terminal status so the parent never records a
@@ -468,10 +496,36 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
           txnSettledOutcome: "FENCED",
           pipelineSettledOutcome: "FENCED"
         });
+      } else if (settlementLost) {
+        // B7: the apply transaction was entered but its settlement never
+        // reached the parent (lost IPC send / barrier evidence missing).
+        // Fail closed: pinned error terminal; the parent marks UNKNOWN and
+        // retains the durable token.
+        if (!terminalSent) {
+          terminalSent = true;
+          send({
+            type: "error",
+            runId: message.runId,
+            code: "UNOBSERVED_TXN_SETTLEMENT",
+            message: "transaction settlement could not be confirmed"
+          });
+        }
       } else if (outcome.cancelled) {
         // Only true pre-apply cancellation uses the cancelled IPC terminal.
         // Post-apply abort carries settlement fields and must be reported as a
         // result so the parent does not synthesize pre-apply defaults (B2.3/B3).
+        // Positively evidence the no-attempt settlement first: the parent
+        // otherwise fails closed as UNOBSERVED after any grant (B7).
+        if (!terminalSent) {
+          try {
+            send({
+              type: "txn-settled",
+              runId: message.runId,
+              txnSettledOutcome: "NOT_ATTEMPTED",
+              ...(grantedGeneration !== null ? { generation: grantedGeneration } : {})
+            });
+          } catch { /* parent will fail closed */ }
+        }
         send({ type: "cancelled", runId: message.runId, reason: "cancelled" });
       } else if (!outcome.applyAttempted && outcome.pipelineSettledOutcome === "FAILED_PRE_APPLY") {
         // B2.3: pre-apply failures use canonical error terminal (not result).
@@ -497,7 +551,9 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
           pipelineSettledOutcome: outcome.pipelineSettledOutcome
         });
       }
-      await finishRun(message.runId, 0, repo);
+      // A lost settlement is a protocol failure: exit nonzero even if the
+      // apply itself succeeded, so the parent never records success.
+      await finishRun(message.runId, settlementLost ? 1 : 0, repo);
     } catch (error) {
       if (!terminalSent && currentRunId !== null) {
         terminalSent = true;

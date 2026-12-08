@@ -15,6 +15,7 @@
 import { resolve } from "node:path";
 import { repoRoot, resolveDatabasePath } from "@markethub/database";
 import type { ProviderId } from "@markethub/contracts";
+import type { TxnSettledOutcome } from "@markethub/market-core";
 import {
   MAX_IPC_MESSAGE_BYTES,
   ipcMessageByteLength,
@@ -34,6 +35,12 @@ const EXIT_ESCALATION_TIMEOUT_MS = 1_000;
 const EXIT_WAITER_REJECTION_DELAY_MS = 75;
 /** Bounded stderr tail retained for failure diagnostics (no large payloads). */
 const STDERR_CAPTURE_BYTES = 2_048;
+/**
+ * Bounded flush before classifying an ambiguous transaction settlement as
+ * UNOBSERVED: a queued \`txn-settled\` IPC message may be delivered just after
+ * the exit event. On expiry the classification fails closed (UNOBSERVED).
+ */
+const TXN_SETTLEMENT_FLUSH_MS = 100;
 
 type ChildProcess = ReturnType<typeof Bun.spawn>;
 
@@ -62,6 +69,13 @@ export interface ChildRunResult {
   protocolErrors: string[];
   /** G0-B: terminal child message (`result`/`cancelled`/`error`) in pipeline mode. */
   terminal?: ChildMessage;
+  /**
+   * B7: transaction settlement classified from IPC evidence. UNOBSERVED means
+   * a grant was sent but settlement was never evidenced - ownership must stay
+   * UNKNOWN and the durable token must be retained.
+   */
+  txnSettlement: TxnSettledOutcome;
+  txnSettlementUnobserved: boolean;
 }
 
 export type ManagerEvent =
@@ -102,11 +116,15 @@ export interface ManagerOwnershipHooks {
      * Additive: existing consumers that ignore this field are unaffected.
      */
     exitObserved: boolean;
+    /** B7: true when transaction settlement was not observed (fail closed). */
+    txnSettlementUnobserved: boolean;
   }) => void;
   onUnexpectedExit?: (info: {
     runId: string;
     exit: ChildExitInfo;
     exitObserved: boolean;
+    /** B7: true when transaction settlement was not observed (fail closed). */
+    txnSettlementUnobserved: boolean;
   }) => void;
 }
 
@@ -220,6 +238,8 @@ interface ActiveRun {
   exitInfo: ChildExitInfo | null;
   maxMessageBytes: number;
   protocolErrors: string[];
+  /** B7: a txn-granted message was actually sent (a transaction may have entered). */
+  txnGrantSent: boolean;
 }
 
 interface QueueItem {
@@ -319,6 +339,8 @@ export class CatalogRefreshChildManager {
       exit: { code: null, signal: null, killed: false },
       maxMessageBytes: 0,
       protocolErrors: [],
+      txnSettlement: "NOT_ATTEMPTED",
+      txnSettlementUnobserved: false,
       terminal: { type: "cancelled", runId: request.runId, reason: reason.slice(0, 300) }
     };
   }
@@ -344,7 +366,9 @@ export class CatalogRefreshChildManager {
       error,
       exit: { code: null, signal: null, killed: false },
       maxMessageBytes: 0,
-      protocolErrors: []
+      protocolErrors: [],
+      txnSettlement: "NOT_ATTEMPTED",
+      txnSettlementUnobserved: false
     };
   }
 
@@ -446,6 +470,7 @@ export class CatalogRefreshChildManager {
           runId: run.request.runId,
           generation: decision.generation ?? run.request.generation
         });
+        run.txnGrantSent = true;
       } else {
         run.proc.send({
           type: "txn-refused",
@@ -454,6 +479,44 @@ export class CatalogRefreshChildManager {
         });
       }
     } catch {}
+  }
+
+  /**
+   * B7: classify the run's transaction settlement from IPC evidence.
+   *
+   * Precedence: explicit UNOBSERVED settlement > last txn-settled message >
+   * result terminal fields > pinned UNOBSERVED error terminal > cancelled
+   * (pre-apply only) > grant-sent-but-unevidenced (UNOBSERVED, fail closed) >
+   * NOT_ATTEMPTED. A bounded flush runs only when a grant was sent and no
+   * settlement evidence exists yet; queued IPC may arrive after the exit
+   * event. On expiry the ambiguous case stays UNOBSERVED.
+   */
+  private async classifyTxnSettlement(
+    run: ActiveRun, terminal: ChildMessage | undefined
+  ): Promise<TxnSettledOutcome> {
+    const scan = (): TxnSettledOutcome => {
+      const settlements = run.messages
+        .filter((m): m is Extract<ChildMessage, { type: "txn-settled" }> => m.type === "txn-settled")
+        .map((m) => m.txnSettledOutcome as TxnSettledOutcome);
+      if (settlements.includes("UNOBSERVED")) return "UNOBSERVED";
+      const last = settlements[settlements.length - 1];
+      if (last !== undefined) return last;
+      if (terminal?.type === "result") return terminal.txnSettledOutcome as TxnSettledOutcome;
+      if (terminal?.type === "error" && terminal.code === "UNOBSERVED_TXN_SETTLEMENT") return "UNOBSERVED";
+      // A `cancelled` terminal is NOT proof that a granted transaction never
+      // entered: after a grant, absent settlement evidence, fail closed.
+      // (The child positively evidences pre-apply cancellation with a
+      // txn-settled NOT_ATTEMPTED message, handled above.)
+      return run.txnGrantSent ? "UNOBSERVED" : "NOT_ATTEMPTED";
+    };
+    const hasEvidence = run.messages.some((m) => m.type === "txn-settled") ||
+      terminal?.type === "result" || terminal?.type === "cancelled" ||
+      (terminal?.type === "error" && terminal.code === "UNOBSERVED_TXN_SETTLEMENT");
+    if (!hasEvidence && run.txnGrantSent) {
+      await Bun.sleep(TXN_SETTLEMENT_FLUSH_MS);
+      return scan();
+    }
+    return scan();
   }
 
   private waitForMessage(
@@ -498,7 +561,8 @@ export class CatalogRefreshChildManager {
       waiters: [],
       exitInfo: null,
       maxMessageBytes: 0,
-      protocolErrors: []
+      protocolErrors: [],
+      txnGrantSent: false
     };
 
     const proc = Bun.spawn([process.execPath, this.childEntryPath, this.resolvedDbPath], {
@@ -646,6 +710,9 @@ export class CatalogRefreshChildManager {
       // while the child is still alive, so the old signal-only test would skip
       // recovery and let settlement release the permit. Include it explicitly.
       const unexpectedExit = !exitObserved || exit.signal !== null || (exit.code !== null && exit.code !== 0);
+      // B7: classify transaction settlement from IPC evidence (fail closed).
+      const txnSettlement = await this.classifyTxnSettlement(run, terminal);
+      const txnSettlementUnobserved = txnSettlement === "UNOBSERVED";
       // B5.3: one idempotent settleRun path (ownership, slot release, settled
       // notification exactly once, before the next spawn).
       let runSettled = false;
@@ -656,10 +723,13 @@ export class CatalogRefreshChildManager {
         // Observe an unexpected exit FIRST, while the durable token still
         // exists, so recovery can verify run state before settlement clears it.
         if (unexpectedExit) {
-          this.ownershipHooks?.onUnexpectedExit?.({ runId: request.runId, exit, exitObserved });
+          this.ownershipHooks?.onUnexpectedExit?.({
+            runId: request.runId, exit, exitObserved, txnSettlementUnobserved
+          });
         }
         this.ownershipHooks?.onSettled?.({
-          runId: request.runId, provider: request.provider, ok, terminal, exit, exitObserved
+          runId: request.runId, provider: request.provider, ok, terminal, exit, exitObserved,
+          txnSettlementUnobserved
         });
       } catch {}
       // Only now — after exit is observed or an unrecoverable state is
@@ -681,6 +751,8 @@ export class CatalogRefreshChildManager {
         exit,
         maxMessageBytes: run.maxMessageBytes,
         protocolErrors: [...run.protocolErrors],
+        txnSettlement,
+        txnSettlementUnobserved,
         ...(terminal ? { terminal } : {})
       };
     }

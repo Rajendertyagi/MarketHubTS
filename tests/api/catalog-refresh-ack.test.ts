@@ -19,7 +19,7 @@ import {
 } from "../../packages/database/src/index";
 import { CatalogRefreshChildManager } from "../../apps/api/src/catalog-refresh-child-manager";
 import {
-  parseParentMessage
+  parseChildMessage, parseParentMessage
 } from "../../apps/api/src/catalog-refresh-ipc";
 import { writeOwnerToken, type OwnerToken } from "../../apps/api/src/catalog-write-ownership";
 import { closeDatabaseHandle, removeTempDirAsync } from "../helpers/fs-cleanup";
@@ -124,6 +124,28 @@ describe("S3/B5.1 ack-complete schema", () => {
     expect(parseParentMessage({ type: "ack-complete" }).ok).toBe(false);
     expect(parseParentMessage({ type: "ack-complete", runId: "" }).ok).toBe(false);
   });
+
+  test("pinned result/txn-settled fields are required and the legacy outcome key is rejected", () => {
+    expect(parseChildMessage({
+      type: "txn-settled", runId: "r", txnSettledOutcome: "COMMITTED"
+    }).ok).toBe(true);
+    expect(parseChildMessage({
+      type: "txn-settled", runId: "r", outcome: "COMMITTED"
+    }).ok).toBe(false);
+
+    const baseResult = {
+      type: "result", runId: "r", status: "COMPLETED", counts: {},
+      applyAttempted: true, committed: true,
+      txnSettledOutcome: "COMMITTED", pipelineSettledOutcome: "COMMITTED"
+    };
+    expect(parseChildMessage(baseResult).ok).toBe(true);
+    for (const field of ["applyAttempted", "committed", "txnSettledOutcome", "pipelineSettledOutcome"] as const) {
+      const { [field]: _omitted, ...rest } = baseResult;
+      expect(parseChildMessage(rest).ok).toBe(false);
+    }
+    expect(parseChildMessage({ ...baseResult, txnSettledOutcome: "BOGUS" }).ok).toBe(false);
+    expect(parseChildMessage({ ...baseResult, pipelineSettledOutcome: "BOGUS" }).ok).toBe(false);
+  });
 });
 
 describe("S3/B4 child ack state machine (manual spawn)", () => {
@@ -156,6 +178,23 @@ describe("S3/B4 child ack state machine (manual spawn)", () => {
       // Valid ack -> ACKED_EXITING -> exit 0. A duplicate ack is ignored.
       child.proc.send({ type: "ack-complete", runId });
       try { child.proc.send({ type: "ack-complete", runId }); } catch {}
+      expect(await child.exited).toBe(0);
+    } finally {
+      try { child.proc.kill(); } catch {}
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 20_000);
+
+  test("delayed ack within ACK_TIMEOUT exits 0", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "s3-ack-delayed-"));
+    const { dbPath, handle } = makeDb(dir);
+    const child = spawnManual(makePipelineEntry(dir), dbPath);
+    try {
+      const runId = "s3-ack-delayed-run";
+      await driveToTerminal(child, runId);
+      await expectNotExited(child, 300);
+      child.proc.send({ type: "ack-complete", runId });
       expect(await child.exited).toBe(0);
     } finally {
       try { child.proc.kill(); } catch {}
@@ -248,6 +287,54 @@ describe("S3/B4 single-terminal invariant", () => {
       child.proc.send({ type: "ack-complete", runId });
       expect(await child.exited).toBe(0);
       expect(child.messages.filter((m) => m && (m.type === "result" || m.type === "error" || m.type === "cancelled")).length).toBe(1);
+    } finally {
+      try { child.proc.kill(); } catch {}
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 20_000);
+});
+
+describe("S4/B7 child-side settlement reconciliation", () => {
+  test("lost txn-settled send yields pinned UNOBSERVED_TXN_SETTLEMENT error terminal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "s4-child-lost-"));
+    const { dbPath, handle } = makeDb(dir);
+    const entryPath = join(dir, "child-lost-settlement.ts");
+    const fixtures = JSON.stringify({ upstox: upstoxRows });
+    const source = `
+import { installChildPipeline } from ${JSON.stringify(ADAPTER_URL)};
+const FIXTURES = ${fixtures};
+const fetchFn = async () => {
+  const cs = new CompressionStream("gzip");
+  const w = cs.writable.getWriter();
+  void w.write(new TextEncoder().encode(JSON.stringify(FIXTURES.upstox)));
+  void w.close();
+  const gz = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+  return new Response(gz, { headers: { "content-type": "application/json" } });
+};
+const send = (m) => {
+  if (m && m.type === "txn-settled") throw new Error("ipc send lost");
+  process.send(m);
+};
+installChildPipeline({ fetchFn, send });
+`;
+    writeFileSync(entryPath, source, "utf8");
+    const child = spawnManual(entryPath, dbPath);
+    try {
+      const runId = "s4-child-lost-run";
+      child.proc.send({
+        type: "refresh", runId, provider: "UPSTOX", dbPath: child.dbPath,
+        nowIso: NOW, intentKey: "s4-test", generation: 1
+      });
+      await waitForMessage(child, "ready");
+      await waitForMessage(child, "txn-starting");
+      child.proc.send({ type: "txn-granted", runId, generation: 1 });
+      const terminal = await waitForMessage(child, "error");
+      expect(terminal.code).toBe("UNOBSERVED_TXN_SETTLEMENT");
+      // No result terminal claiming a settlement was ever sent.
+      expect(child.messages.some((m) => m && m.type === "result")).toBe(false);
+      child.proc.send({ type: "ack-complete", runId });
+      expect(await child.exited).toBe(1);
     } finally {
       try { child.proc.kill(); } catch {}
       closeDatabaseHandle(handle);

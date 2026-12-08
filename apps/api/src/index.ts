@@ -135,7 +135,15 @@ export function createCatalogOwnershipWiring(
           ? { granted: true, generation: decision.generation }
           : { granted: false, reason: decision.reason };
       },
-      onSettled: ({ ok, terminal, exitObserved }) => {
+      onSettled: ({ ok, terminal, exitObserved, txnSettlementUnobserved }) => {
+        // B7: unobserved transaction settlement is fail-closed even when the
+        // child's exit was observed (and even if ordinary non-zero-exit
+        // recovery would otherwise release). The old child may still have an
+        // uncommitted/unknown write; keep the permit UNKNOWN and the token.
+        if (txnSettlementUnobserved) {
+          ownership.markUnknown();
+          return;
+        }
         // Unobserved exit (kill could not be confirmed): the child may still be
         // alive. Keep the permit UNKNOWN and retain the durable token. Never
         // release here — a successful writer probe is NOT authorization while
@@ -157,8 +165,25 @@ export function createCatalogOwnershipWiring(
         // second writer. Only release when the permit is not UNKNOWN.
         if (ownership.currentState !== "UNKNOWN") ownership.release();
       },
-      onUnexpectedExit: ({ runId, exit, exitObserved }) => {
+      onUnexpectedExit: ({ runId, exit, exitObserved, txnSettlementUnobserved }) => {
         ownership.markUnknown();
+        // B7: never run recover() when the exit or the transaction settlement
+        // was unobserved - recover()'s RESUME path transitions to IDLE and
+        // would admit a second writer while the old child may still be alive
+        // with an unresolved transaction. Exit-unobserved keeps its existing
+        // diagnostic below; settlement-unobserved gets its own reason.
+        if (txnSettlementUnobserved && exitObserved !== false) {
+          onRecovery?.({
+            runId,
+            exit,
+            decision: {
+              decision: "REFUSED",
+              generation: ownership.currentGeneration,
+              reason: "transaction settlement unobserved; durable token retained"
+            }
+          });
+          return;
+        }
         if (exitObserved === false) {
           // Do NOT run recover(): its RESUME path transitions to IDLE on a
           // successful writer probe, which would admit a second child while
@@ -358,6 +383,19 @@ async function main() {
           runId, provider, nowIso, intentKey: "catalog-master-refresh", generation: reservation.generation
         });
         const terminal = result.terminal;
+        // B7/B2.3: unobserved transaction settlement is pinned to
+        // applyAttempted true, committed false, UNOBSERVED/UNOBSERVED_TXN_SETTLEMENT.
+        // Checked FIRST: a result terminal must not bypass the pinned mapping.
+        if (result.txnSettlementUnobserved) {
+          return {
+            status: "FAILED", counts: {}, cancelled: false,
+            applyAttempted: true, committed: false,
+            txnSettledOutcome: "UNOBSERVED", pipelineSettledOutcome: "UNOBSERVED_TXN_SETTLEMENT",
+            error: terminal?.type === "error"
+              ? terminal.message
+              : (result.error ?? "transaction settlement unobserved")
+          };
+        }
         if (terminal?.type === "result") {
           return {
             status: terminal.status,
