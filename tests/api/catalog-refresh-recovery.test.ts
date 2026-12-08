@@ -885,6 +885,10 @@ describe("G0-D — crash recovery, writer ownership and shutdown", () => {
     expect(ADAPTER_SOURCE).toContain("readGeneration(sqlite)");
     expect(ADAPTER_SOURCE).toContain("return fn(tx)"); // fence check precedes fn
     expect(ADAPTER_SOURCE).toContain("migrate: false");
+    // B1: the child never writes or clears the parent ownership token - only
+    // the read-only generation lookup is imported/used.
+    expect(ADAPTER_SOURCE).toContain("readGeneration");
+    expect(ADAPTER_SOURCE).not.toMatch(/writeOwnerToken|deleteOwnerToken|OWNER_META_KEY/);
     expect(OWNER_META_KEY).toBe("catalog_refresh_owner");
     expect(parseOwnerToken(JSON.stringify(token("p", 1)))).not.toBeNull();
     expect(parseOwnerToken("{bad json")).toBeNull();

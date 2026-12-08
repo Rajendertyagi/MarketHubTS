@@ -17,9 +17,13 @@ import {
   CatalogRefreshChildManager, type ManagerEvent, type ManagerOwnershipHooks
 } from "../../apps/api/src/catalog-refresh-child-manager";
 import { createCatalogOwnershipWiring } from "../../apps/api/src/index";
+import {
+  CatalogWriteOwnership, readOwnerToken
+} from "../../apps/api/src/catalog-write-ownership";
 import { closeDatabaseHandle, removeTempDirAsync } from "../helpers/fs-cleanup";
 
 const RUN_ID = "s4-run";
+const NOW = "2026-12-08T10:00:00.000Z";
 
 function makeDb(dir: string) {
   const dbPath = join(dir, "test.sqlite");
@@ -230,6 +234,105 @@ describe("S4/B7 unobserved txn settlement classification", () => {
     }
   }, 15_000);
 
+  test("pinned UNOBSERVED error terminal dominates a prior COMMITTED settlement (fail closed)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "s4-unobs-dominant-"));
+    const { dbPath, handle } = makeDb(dir);
+    try {
+      const { result } = await runFakeChild(dbPath, (message, api) => {
+        if (message.type === "refresh") {
+          ready(api, dbPath);
+          api.ipc({ type: "txn-starting", runId: RUN_ID });
+        }
+        if (message.type === "txn-granted") {
+          api.ipc({ type: "txn-settled", runId: RUN_ID, txnSettledOutcome: "COMMITTED" });
+          api.ipc({ type: "error", runId: RUN_ID, code: "UNOBSERVED_TXN_SETTLEMENT", message: "lost" });
+          api.exit(1);
+        }
+      });
+      expect(result.txnSettlementUnobserved).toBe(true);
+      expect(result.txnSettlement).toBe("UNOBSERVED");
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 15_000);
+
+  test("barrier-vs-result pin: settlement ROLLED_BACK wins over a COMMITTED result", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "s4-conflict-rb-"));
+    const { dbPath, handle } = makeDb(dir);
+    try {
+      const { result } = await runFakeChild(dbPath, (message, api) => {
+        if (message.type === "refresh") {
+          ready(api, dbPath);
+          api.ipc({ type: "txn-starting", runId: RUN_ID });
+        }
+        if (message.type === "txn-granted") {
+          api.ipc({ type: "txn-settled", runId: RUN_ID, txnSettledOutcome: "ROLLED_BACK" });
+          api.ipc({
+            type: "result", runId: RUN_ID, status: "COMPLETED", counts: {},
+            applyAttempted: true, committed: true,
+            txnSettledOutcome: "COMMITTED", pipelineSettledOutcome: "COMMITTED"
+          });
+          api.exit(0);
+        }
+      });
+      // Contradictory evidence: the prior settlement message is authoritative.
+      expect(result.txnSettlement).toBe("ROLLED_BACK");
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 15_000);
+
+  test("barrier-vs-result pin: settlement COMMITTED wins over a ROLLED_BACK result", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "s4-conflict-cm-"));
+    const { dbPath, handle } = makeDb(dir);
+    try {
+      const { result } = await runFakeChild(dbPath, (message, api) => {
+        if (message.type === "refresh") {
+          ready(api, dbPath);
+          api.ipc({ type: "txn-starting", runId: RUN_ID });
+        }
+        if (message.type === "txn-granted") {
+          api.ipc({ type: "txn-settled", runId: RUN_ID, txnSettledOutcome: "COMMITTED" });
+          api.ipc({
+            type: "result", runId: RUN_ID, status: "FAILED", counts: {},
+            applyAttempted: true, committed: false,
+            txnSettledOutcome: "ROLLED_BACK", pipelineSettledOutcome: "ROLLED_BACK"
+          });
+          api.exit(1);
+        }
+      });
+      expect(result.txnSettlement).toBe("COMMITTED");
+      expect(result.txnSettlementUnobserved).toBe(false);
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 15_000);
+
+  test("txn-settled FAILED is observed (not unobserved)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "s4-failed-"));
+    const { dbPath, handle } = makeDb(dir);
+    try {
+      const { result } = await runFakeChild(dbPath, (message, api) => {
+        if (message.type === "refresh") {
+          ready(api, dbPath);
+          api.ipc({ type: "txn-starting", runId: RUN_ID });
+        }
+        if (message.type === "txn-granted") {
+          api.ipc({ type: "txn-settled", runId: RUN_ID, txnSettledOutcome: "FAILED" });
+          api.exit(1);
+        }
+      });
+      expect(result.txnSettlement).toBe("FAILED");
+      expect(result.txnSettlementUnobserved).toBe(false);
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 15_000);
+
   test("grant refused + error terminal -> NOT unobserved", async () => {
     const dir = mkdtempSync(join(tmpdir(), "s4-refused-"));
     const { dbPath, handle } = makeDb(dir);
@@ -336,6 +439,38 @@ describe("S4/B7 ownership guard", () => {
     expect(calls).toContain("markUnknown");
     expect(calls).not.toContain("recover");
   });
+
+  test("end-to-end: real durable token retained and permit UNKNOWN after unobserved settlement", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "s4-real-token-"));
+    const { dbPath, handle } = makeDb(dir);
+    try {
+      const ownership = new CatalogWriteOwnership(handle.sqlite, dbPath);
+      expect(ownership.reserve({
+        runId: RUN_ID, provider: "UPSTOX", pid: process.pid, startedAt: NOW
+      }).ok).toBe(true);
+      const wiring = createCatalogOwnershipWiring(ownership);
+      const { result } = await runFakeChild(dbPath, (message, api) => {
+        if (message.type === "refresh") {
+          ready(api, dbPath);
+          api.ipc({ type: "txn-starting", runId: RUN_ID });
+        }
+        if (message.type === "txn-granted") api.exit(1);
+      }, wiring.ownershipHooks);
+
+      expect(result.txnSettlementUnobserved).toBe(true);
+      expect(ownership.currentState).toBe("UNKNOWN");
+      const token = readOwnerToken(handle.sqlite);
+      expect(token).not.toBeNull();
+      expect(token?.runId).toBe(RUN_ID);
+      expect(token?.generation).toBe(1);
+      // Shutdown-style safety: UNKNOWN is never released, token survives.
+      expect(ownership.releaseIfSafe()).toEqual({ released: false, from: "UNKNOWN", reason: "UNKNOWN" });
+      expect(readOwnerToken(handle.sqlite)).not.toBeNull();
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 15_000);
 
   test("observed settlement keeps ordinary recover/release behavior (regression)", () => {
     const { ownership, calls } = fakeOwnership();

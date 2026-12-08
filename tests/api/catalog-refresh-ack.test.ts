@@ -21,7 +21,9 @@ import { CatalogRefreshChildManager } from "../../apps/api/src/catalog-refresh-c
 import {
   parseChildMessage, parseParentMessage
 } from "../../apps/api/src/catalog-refresh-ipc";
-import { writeOwnerToken, type OwnerToken } from "../../apps/api/src/catalog-write-ownership";
+import {
+  readOwnerToken, writeOwnerToken, type OwnerToken
+} from "../../apps/api/src/catalog-write-ownership";
 import { closeDatabaseHandle, removeTempDirAsync } from "../helpers/fs-cleanup";
 import { upstoxRows } from "../fixtures/provider-masters";
 
@@ -179,6 +181,10 @@ describe("S3/B4 child ack state machine (manual spawn)", () => {
       child.proc.send({ type: "ack-complete", runId });
       try { child.proc.send({ type: "ack-complete", runId }); } catch {}
       expect(await child.exited).toBe(0);
+      // B1: the child never writes/clears the parent ownership token.
+      const tokenAfter = readOwnerToken(handle.sqlite);
+      expect(tokenAfter?.runId).toBe("s3-run");
+      expect(tokenAfter?.generation).toBe(1);
     } finally {
       try { child.proc.kill(); } catch {}
       closeDatabaseHandle(handle);

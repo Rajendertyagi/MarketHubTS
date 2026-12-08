@@ -498,11 +498,15 @@ export class CatalogRefreshChildManager {
       const settlements = run.messages
         .filter((m): m is Extract<ChildMessage, { type: "txn-settled" }> => m.type === "txn-settled")
         .map((m) => m.txnSettledOutcome as TxnSettledOutcome);
-      if (settlements.includes("UNOBSERVED")) return "UNOBSERVED";
+      // Any explicit UNOBSERVED evidence dominates: a prior optimistic
+      // settlement must never mask a lost/unconfirmed one (fail closed).
+      const terminalUnobserved =
+        (terminal?.type === "error" && terminal.code === "UNOBSERVED_TXN_SETTLEMENT") ||
+        (terminal?.type === "result" && terminal.txnSettledOutcome === "UNOBSERVED");
+      if (terminalUnobserved || settlements.includes("UNOBSERVED")) return "UNOBSERVED";
       const last = settlements[settlements.length - 1];
       if (last !== undefined) return last;
       if (terminal?.type === "result") return terminal.txnSettledOutcome as TxnSettledOutcome;
-      if (terminal?.type === "error" && terminal.code === "UNOBSERVED_TXN_SETTLEMENT") return "UNOBSERVED";
       // A `cancelled` terminal is NOT proof that a granted transaction never
       // entered: after a grant, absent settlement evidence, fail closed.
       // (The child positively evidences pre-apply cancellation with a
