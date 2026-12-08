@@ -45,7 +45,8 @@ See [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) for details.
 | [`docs/METADATA_DISCOVERY_PHASE_3_PLAN.md`](docs/METADATA_DISCOVERY_PHASE_3_PLAN.md) | Bounded Phase 3 WP 3b–3c plan: reusable instrument search selector adopted by three WebUI panels |
 | [`docs/METADATA_DISCOVERY_PHASE_2_PLAN.md`](docs/METADATA_DISCOVERY_PHASE_2_PLAN.md) | Bounded Phase 2 WP 2a–2c plan: registration-derived MCP operation descriptors and Activity Operation selector |
 | [`docs/METADATA_DISCOVERY_PHASE_5_PLAN.md`](docs/METADATA_DISCOVERY_PHASE_5_PLAN.md) | Bounded Phase 5 WP 5A/5B/5C.1/5C.2 plan: enumerable provider status, capability rendering and safe bounded refresh |
-| [`docs/MAPPING_HISTORY_AND_CHILD_LIFECYCLE_V11_PLAN.md`](docs/MAPPING_HISTORY_AND_CHILD_LIFECYCLE_V11_PLAN.md) | Frozen v11 plan: mapping history/temporal semantics (Workstream A, implemented; migration 0008 not deployed) and child-process lifecycle (Workstream B, implemented) |
+| [`docs/MAPPING_HISTORY_AND_CHILD_LIFECYCLE_V11_PLAN.md`](docs/MAPPING_HISTORY_AND_CHILD_LIFECYCLE_V11_PLAN.md) | Frozen v11 plan: mapping history/temporal semantics (Workstream A, implemented; migration 0008 deployed) and child-process lifecycle (Workstream B, implemented) |
+| [`docs/CATALOG_COMPLETENESS_PLAN.md`](docs/CATALOG_COMPLETENESS_PLAN.md) | Proposed plan: full NSE cash-index catalogue import, bounded discovery API, honest category handling (authorizes nothing yet) |
 | [`docs/MARKET_DATA_AND_CATALOG.md`](docs/MARKET_DATA_AND_CATALOG.md) | Supported universe, canonical catalog/identity, normalization, provenance |
 | [`docs/PROVIDER_INTEGRATION.md`](docs/PROVIDER_INTEGRATION.md) | Upstox/FYERS adapter design, independence, source selection, verification needs |
 | [`docs/MCP_INTERFACE.md`](docs/MCP_INTERFACE.md) | MCP capability design, transports, permissions, events, parity with services |

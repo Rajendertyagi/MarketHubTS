@@ -1,24 +1,26 @@
-# MarketHubTS â€” M4 Stage G + M5 Phase 4B Data Integration Completion Plan
+# MarketHubTS — M4 Stage G + M5 Phase 4B Data Integration Completion Plan
 
-> **Status:** Technical implementation plan only. No application code changed, no provider connection attempted, no credentials accessed, and no Git commit or push performed.
+> **Status:** Activation/verification plan. The offline implementation (G1/G2/G3 bridges, WP5A-WP5I) is complete; remaining work is authorized real-provider verification. This document authorizes nothing by itself.
 >
 > **Prepared:** 25 November 2026
 > **Repository:** `Rajendertyagi/MarketHubTS`
 > **Remote baseline inspected:** `develop` at `28a2f3416f9ddcfdf5fab72abc4f3e26671d04b6`
 > **Protected branch:** `main` at `865d86f393a29bc1ec8d455a51d9efa82d722c48`
 > **Next milestone decision:** Complete real Upstox + FYERS data integration before starting M7.
+>
+> **Current verified state (2026-12-08, HEAD `5b216e1` + uncommitted doc edits):** Upstox streaming driver is **locked**; FYERS streaming driver is **live** in production composition (`apps/api/src/index.ts` `createFyersDriver({ mode: "live", ... })`); REST provider registration and M5 read services remain **locked** (`createRestProviderRegistration({ mode: "locked" })`, `createM5ReadServices({ mode: "locked" })` via `apps/api/src/m5-composition.ts`). Migration `0008` is deployed to the local DB. Local suite: **1679 pass / 0 fail** (133 files, not CI). Any statement below that both production drivers are locked, or that services are constructed inline with `providers: []`, is historical and superseded by this banner.
 
 ---
 
-> ## Reconciliation note (2026-11-27) â€” post-baseline drift; no product-scope or gate change
+> ## Reconciliation note (2026-11-27) — post-baseline drift; no product-scope or gate change
 >
 > This plan was prepared against remote `develop` at `28a2f34` (25 November 2026). It is re-affirmed on **2026-11-27** against `develop` HEAD **`3c34fba0dc1ac7e3337f561ea9d3673103b6ea34`** (16 post-baseline commits, `c26531a..3c34fba`). `main` is unchanged at `865d86f`. All 19 sections, the final recommendation, historical figures and official-source facts are preserved; **no product scope, locked gate (Stage G / M5 Phase 4B / M7 / Phase 3) or official-source fact is changed**. The 16 commits are the completed, accepted **G0 catalog-refresh child-process / write-coordinator programme** (`docs/G0_CHILD_PROCESS_ARCHITECTURE_PLAN.md`, accepted at `08cf605`). Six reconciliations apply:
 >
-> 1. **503 `CATALOG_WRITE_BUSY` contract (new).** During a catalog refresh, interactive write paths fail fast with HTTP 503 `CATALOG_WRITE_BUSY` (`app.ts:150-157`; `historical-routes.ts:106`; `snapshot-routes.ts:85`; `mcp-services.ts:96,130`; credential/subscription writes likewise). Background sync/capture skip with `{ skipped: true, reason: "CATALOG_WRITE_BUSY", retryable: true }`. WP5Aâ€“WP5D acceptance and Â§10/Â§13 now include a contention/retry scenario so a transient lock is not misreported as a provider failure. Product scope is unchanged.
-> 2. **`writeGuard` threaded through services/repositories.** The Â§7.2 snippet was stale: `HistoricalCandleService`/`OptionChainSnapshotService` now receive `writeGuard: writeCoordinator ?? undefined` (`index.ts:416,419`); `runSync`/`captureScheduled` skip with `{ skipped: true, reason: "CATALOG_WRITE_BUSY", retryable: true }` (`historical/service.ts:173`, `snapshots/service.ts:139`); `CandleRepository.upsertCandles`/`SnapshotRepository.putSnapshot` call `assertWritable("I")` (`candles.ts:52`, `snapshots.ts:90`). WP5E must thread the guard (updated snippet in Â§7.2).
-> 3. **"G0" naming collision.** This plan's internal "G0 â€” Pre-activation audit" (Â§6.2) is relabelled **"Stage-G pre-activation audit (plan-internal G0)"**. In repository docs, "G0" now refers to the completed, accepted catalog-refresh programme; an instruction to "do G0 first" no longer means this preflight package.
-> 4. **Composition root changed.** `index.ts` now wires `CatalogWriteOwnership` (`:244`), `CatalogWriteCoordinator` (`:252`), `CatalogRefreshChildManager` (`:269`), startup recovery (`:502-551`) and shutdown drain (`:560-618`). Â§6.3 G3 and Â§7.7 WP5E must preserve this ordering; the older root is not current.
-> 5. **Baseline drift.** Bun `1.4.4` â†’ `1.4.5` (`package.json:5`, commit `3d40441`); test baseline `1115` â†’ `1253` pass / 0 fail with 14 new G0 test files. Â§17 Q1 and Â§10.4 now state 1.4.5 / 1253; historical figures remain marked historical.
+> 1. **503 `CATALOG_WRITE_BUSY` contract (new).** During a catalog refresh, interactive write paths fail fast with HTTP 503 `CATALOG_WRITE_BUSY` (`app.ts:150-157`; `historical-routes.ts:106`; `snapshot-routes.ts:85`; `mcp-services.ts:96,130`; credential/subscription writes likewise). Background sync/capture skip with `{ skipped: true, reason: "CATALOG_WRITE_BUSY", retryable: true }`. WP5A–WP5D acceptance and §10/§13 now include a contention/retry scenario so a transient lock is not misreported as a provider failure. Product scope is unchanged.
+> 2. **`writeGuard` threaded through services/repositories.** The §7.2 snippet was stale: `HistoricalCandleService`/`OptionChainSnapshotService` now receive `writeGuard: writeCoordinator ?? undefined` (`index.ts:416,419`); `runSync`/`captureScheduled` skip with `{ skipped: true, reason: "CATALOG_WRITE_BUSY", retryable: true }` (`historical/service.ts:173`, `snapshots/service.ts:139`); `CandleRepository.upsertCandles`/`SnapshotRepository.putSnapshot` call `assertWritable("I")` (`candles.ts:52`, `snapshots.ts:90`). WP5E must thread the guard (updated snippet in §7.2).
+> 3. **"G0" naming collision.** This plan's internal "G0 — Pre-activation audit" (§6.2) is relabelled **"Stage-G pre-activation audit (plan-internal G0)"**. In repository docs, "G0" now refers to the completed, accepted catalog-refresh programme; an instruction to "do G0 first" no longer means this preflight package.
+> 4. **Composition root changed.** `index.ts` now wires `CatalogWriteOwnership` (`:244`), `CatalogWriteCoordinator` (`:252`), `CatalogRefreshChildManager` (`:269`), startup recovery (`:502-551`) and shutdown drain (`:560-618`). §6.3 G3 and §7.7 WP5E must preserve this ordering; the older root is not current.
+> 5. **Baseline drift.** Bun `1.4.4` → `1.4.5` (`package.json:5`, commit `3d40441`); test baseline `1115` → `1253` pass / 0 fail with 14 new G0 test files. §17 Q1 and §10.4 now state 1.4.5 / 1253; historical figures remain marked historical.
 > 6. **Status-doc pointer clarified.** `PROJECT_STATUS.md:7` says this plan records the catalog-refresh startup defect as a blocker; it does not. The defect was tracked separately in `CATALOG_REFRESH_STARTUP_DEFECT.md` and is now **RESOLVED/accepted via G0** (`08cf605`). `PROJECT_STATUS.md` is out of scope for this reconciliation and was not edited.
 >
 > **Verification basis:** read-only audit `data-plan-verification.md` (2026-11-27, audited KEEP). This reconciliation is documentation-only; no source, test, schema, migration, dependency, manifest or config was changed, and no commit/stage/push was performed.
@@ -29,11 +31,11 @@
 >
 > This plan is re-affirmed on **2026-11-27** against `develop` HEAD **`049fe84117cc9d383e56316b26bc4cdc800f6df3`** (the drift note above records the earlier `3c34fba` baseline; both are historical). Before editing, the actual source and official provider docs were studied across files: `packages/contracts/src/live.ts`, `live-components.ts`, `snapshots.ts`, `apps/api/src/subscription-coordinator.ts`, `stream-supervisor.ts`, both broker adapters (`stream.ts`, `components.ts`, `historical.ts`, `option-chain.ts`, `index.ts`, `runtime.ts`), `packages/market-core/src/types.ts`, `docs/PRODUCT_REQUIREMENTS.md` and `docs/MARKET_DATA_AND_CATALOG.md`. All 19 sections, the final recommendation, historical figures, official-source facts, locked gates (Stage G / M5 Phase 4B / M7 / Phase 3), G0 safeguards and plan-only status are preserved. Five technical corrections are applied:
 >
-> 1. **Missing product-promised data added (Â§3, Â§4.7â€“Â§4.9, WP5Fâ€“WP5H).** One-time (on-demand) quote and market-depth retrieval for instruments not currently subscribed, futures-chain data, and BSE SENSEX plus its supported derivatives are now explicit. These are already product promises (`PRODUCT_REQUIREMENTS.md` Â§4.2, Â§8; `MARKET_DATA_AND_CATALOG.md` Â§1.2, Â§5), not new scope. Upstox has no dedicated futures-chain REST endpoint in the documented API families; its futures coverage is derived from the instrument master (FUTIDX/FUTSTK) plus Full Market Quotes V3 / streaming. FYERS has a dedicated `/data/futures-chain` endpoint whose documented examples include `BSE:SENSEX-INDEX`.
-> 2. **Default streaming data bundle defined (Â§6.2).** `SubscriptionSelection` is `{canonicalId, enabled}` and `DriverSubscription` is `{canonicalId, nativeIdentifier}`; neither carries component requirements, and no per-component UI selector exists. One fixed, provider-neutral default bundle (quote always; depth where the instrument type/provider supports it; derivatives only for derivative instruments where the feed supplies OI/IV/Greeks) is the single source of the component requirements that G1/G2 translate into provider modes. No new UI selector is introduced.
-> 3. **Provider-field disposition made explicit (Â§4.3, Â§4.10).** Required / shared-canonical / provider-specific decisions are recorded for previous OI, OI change, close price, bid/ask quantities, POP, LTP change, futures price and Rho. **Rho correction:** the earlier claim that Rho is not established for Upstox is outdated. The official V3 proto (`MarketDataFeed.proto`, `message OptionGreeks { ... double rho = 5; }`, accessed 2026-11-27) establishes it, and the existing mapper already promotes it (`broker-upstox/src/stream.ts:172`, `components.ts:159`, `contracts/src/live-components.ts:120` `GreeksValue.rho`). Live entitlement still needs verification.
-> 4. **Request-time credential retrieval required (Â§7.2.1, WP5Aâ€“WP5D, Â§10.1).** The REST adapters currently take a fixed `token: string` at construction. They must obtain the current credential through the existing `CredentialStore` at request time, mirroring the stream adapters. FYERS SDK singleton / single-slot-listener / token-rotation constraints are preserved.
-> 5. **Implementation order changed (Â§8, Â§10, Â§14, final recommendation).** Build both streaming integrations first; connect all quote/depth/history/option-chain/futures-chain paths; test every path offline; then perform ONE coordinated real-provider verification covering both providers and all supported data types; then finish the coverage report and confirm WebUI/API/MCP parity. No streaming-only live test followed by a later REST exercise.
+> 1. **Missing product-promised data added (§3, §4.7–§4.9, WP5F–WP5H).** One-time (on-demand) quote and market-depth retrieval for instruments not currently subscribed, futures-chain data, and BSE SENSEX plus its supported derivatives are now explicit. These are already product promises (`PRODUCT_REQUIREMENTS.md` §4.2, §8; `MARKET_DATA_AND_CATALOG.md` §1.2, §5), not new scope. Upstox has no dedicated futures-chain REST endpoint in the documented API families; its futures coverage is derived from the instrument master (FUTIDX/FUTSTK) plus Full Market Quotes V3 / streaming. FYERS has a dedicated `/data/futures-chain` endpoint whose documented examples include `BSE:SENSEX-INDEX`.
+> 2. **Default streaming data bundle defined (§6.2).** `SubscriptionSelection` is `{canonicalId, enabled}` and `DriverSubscription` is `{canonicalId, nativeIdentifier}`; neither carries component requirements, and no per-component UI selector exists. One fixed, provider-neutral default bundle (quote always; depth where the instrument type/provider supports it; derivatives only for derivative instruments where the feed supplies OI/IV/Greeks) is the single source of the component requirements that G1/G2 translate into provider modes. No new UI selector is introduced.
+> 3. **Provider-field disposition made explicit (§4.3, §4.10).** Required / shared-canonical / provider-specific decisions are recorded for previous OI, OI change, close price, bid/ask quantities, POP, LTP change, futures price and Rho. **Rho correction:** the earlier claim that Rho is not established for Upstox is outdated. The official V3 proto (`MarketDataFeed.proto`, `message OptionGreeks { ... double rho = 5; }`, accessed 2026-11-27) establishes it, and the existing mapper already promotes it (`broker-upstox/src/stream.ts:172`, `components.ts:159`, `contracts/src/live-components.ts:120` `GreeksValue.rho`). Live entitlement still needs verification.
+> 4. **Request-time credential retrieval required (§7.2.1, WP5A–WP5D, §10.1).** The REST adapters currently take a fixed `token: string` at construction. They must obtain the current credential through the existing `CredentialStore` at request time, mirroring the stream adapters. FYERS SDK singleton / single-slot-listener / token-rotation constraints are preserved.
+> 5. **Implementation order changed (§8, §10, §14, final recommendation).** Build both streaming integrations first; connect all quote/depth/history/option-chain/futures-chain paths; test every path offline; then perform ONE coordinated real-provider verification covering both providers and all supported data types; then finish the coverage report and confirm WebUI/API/MCP parity. No streaming-only live test followed by a later REST exercise.
 >
 > **Newly verified official sources (accessed 2026-11-27):** Upstox [Full Market Quotes V3](https://upstox.com/developer/api-documentation/get-full-market-quote-v3/), [Put/Call Option Chain](https://upstox.com/developer/api-documentation/get-pc-option-chain/), [Market Data Feed V3](https://upstox.com/developer/api-documentation/v3/get-market-data-feed/) and [V3 proto](https://assets.upstox.com/feed/market-data-feed/v3/MarketDataFeed.proto); FYERS [Quotes](https://fyers.in/api-docs/v3/api/market-data/quotes/), [Market Depth](https://fyers.in/api-docs/v3/api/market-data/market-depth/), [Futures Chain](https://fyers.in/api-docs/v3/api/market-data/futures-chain/), [Option Chain](https://fyers.in/api-docs/v3/api/market-data/option-chain/) and [auth best practices](https://fyers.in/api-docs/v3/api/authentication/individual-app/best-practices/). Documented limits/coverage differ by provider and plan; none is an account-entitlement guarantee.
 >
@@ -61,12 +63,12 @@
 >
 > This plan is re-affirmed on **2026-11-28** against `develop` HEAD **`049fe84117cc9d383e56316b26bc4cdc800f6df3`**. The basis is the audited supplementary study `FNO_SUPPLEMENT_REPORT.md` (official URLs with 2026-11-28 access dates), independently audited KEEP. This revision 4 adds **no new work package**: the six edits below are boundary/fact corrections only. The work packages WP5F–WP5H and WP5I were introduced by the earlier revision 2 and revision 3 reconciliation notes in this same working-tree change set; they are not new in revision 4. All 19 sections, the final recommendation, historical figures, official-source facts, locked gates (Stage G / M5 Phase 4B / M7 / Phase 3), G0 safeguards, plan-only status and every pre-existing reconciliation note are preserved. This pass is documentation-only; **no new work package is added**. Six corrections are applied:
 >
-> 1. **SENSEX lot qualified per expiry (Â§4.9, Â§7.9).** The unqualified "lot 20" is replaced: 20 for Nov-Dec 2026 expiries only; BSE notice `20260930-58` revises it to 25 effective Jan 2027 and subsequent expiries; tick Rs 0.05 unchanged. WP5I now records source/effective date per lot/tick and preserves expiry-series distinctions.
-> 2. **Corporate-action raw-data boundary (Â§3.2, Â§4.4, Â§4.6, Â§5.4, Â§11, Â§12, Â§17 Q9).** NSE/BSE adjust strike, futures base price, lot and positions on the last cum-day after close (TECHM 1:1 bonus, factor 2, ex-date 30 Nov 2026). The catalogue stores raw provider values as-is; no adjustment factors, no retroactive rewrite, no cross-ex-date splicing; adjustment events recorded as provenance only if the source supplies them. No adjustment work package.
-> 3. **Stock F&O eligibility sources pinned (Â§3.2, Â§4.6, Â§5.4, Â§9, Â§17 Q5).** NSE F&O Stock Introduction and Exclusion Tracker (entries through 27 Jan 2027), NSE Selection Criteria (16th of month), BSE folist/eligibility (15th PSF), SEBI 2024/116. Eligibility is dynamic and re-verified at preflight, not permanent; a provider master row is not exchange eligibility.
-> 4. **Per-expiry lot/tick authority (Â§4.6, Â§5.4, Â§7.9, Â§17 Q10).** Lot/tick are per-expiry contract fields (`MinLot`, `NewBrdLotQty`, `BidIntrvl`), not constants. Corrected history: NIFTY 75â†’50 in 2021 (`FAOP/47854`), 50â†’25 then 25â†’75 in 2024 (`61415`/`64625`), 75â†’65 in 2025 (`70616`).
-> 5. **Settlement-mode market-data-only rule (Â§3.2, Â§4.6, Â§5.4, Â§11, Â§12, Â§17 Q11).** SEBI 2024/116: index derivatives cash-settled, single-stock physically settled; contract master `SttlmMtd='C'`/`'P'` (the 18 `C` FUTSTK rows are `NSETEST` test symbols). Record as canonical metadata where supplied; no settlement/exercise/delivery logic.
-> 6. **India VIX derivatives out of scope (Â§3.2, Â§4.9, Â§5.4, Â§17 Q12, Â§19).** `FUTIVX` existed historically (2014 launch, weekly Tuesday, cash-settled); no `OPTIVX` evidenced; zero VIX rows in the 27 Nov 2026 contract master (83,326 rows, only FUTIDX/FUTSTK/OPTIDX/OPTSTK). India VIX is consumed only as an index/chain metric.
+> 1. **SENSEX lot qualified per expiry (§4.9, §7.9).** The unqualified "lot 20" is replaced: 20 for Nov-Dec 2026 expiries only; BSE notice `20260930-58` revises it to 25 effective Jan 2027 and subsequent expiries; tick Rs 0.05 unchanged. WP5I now records source/effective date per lot/tick and preserves expiry-series distinctions.
+> 2. **Corporate-action raw-data boundary (§3.2, §4.4, §4.6, §5.4, §11, §12, §17 Q9).** NSE/BSE adjust strike, futures base price, lot and positions on the last cum-day after close (TECHM 1:1 bonus, factor 2, ex-date 30 Nov 2026). The catalogue stores raw provider values as-is; no adjustment factors, no retroactive rewrite, no cross-ex-date splicing; adjustment events recorded as provenance only if the source supplies them. No adjustment work package.
+> 3. **Stock F&O eligibility sources pinned (§3.2, §4.6, §5.4, §9, §17 Q5).** NSE F&O Stock Introduction and Exclusion Tracker (entries through 27 Jan 2027), NSE Selection Criteria (16th of month), BSE folist/eligibility (15th PSF), SEBI 2024/116. Eligibility is dynamic and re-verified at preflight, not permanent; a provider master row is not exchange eligibility.
+> 4. **Per-expiry lot/tick authority (§4.6, §5.4, §7.9, §17 Q10).** Lot/tick are per-expiry contract fields (`MinLot`, `NewBrdLotQty`, `BidIntrvl`), not constants. Corrected history: NIFTY 75→50 in 2021 (`FAOP/47854`), 50→25 then 25→75 in 2024 (`61415`/`64625`), 75→65 in 2025 (`70616`).
+> 5. **Settlement-mode market-data-only rule (§3.2, §4.6, §5.4, §11, §12, §17 Q11).** SEBI 2024/116: index derivatives cash-settled, single-stock physically settled; contract master `SttlmMtd='C'`/`'P'` (the 18 `C` FUTSTK rows are `NSETEST` test symbols). Record as canonical metadata where supplied; no settlement/exercise/delivery logic.
+> 6. **India VIX derivatives out of scope (§3.2, §4.9, §5.4, §17 Q12, §19).** `FUTIVX` existed historically (2014 launch, weekly Tuesday, cash-settled); no `OPTIVX` evidenced; zero VIX rows in the 27 Nov 2026 contract master (83,326 rows, only FUTIDX/FUTSTK/OPTIDX/OPTSTK). India VIX is consumed only as an index/chain metric.
 >
 > **Verification basis:** documentation-only; no source, test, schema, migration, dependency, manifest or config was changed; no commit/stage/push was performed. Pre-existing user work elsewhere in `docs/` was left untouched. Exact `git diff --check` and changed-file results are recorded in the accompanying report.
 >
@@ -107,7 +109,7 @@
 > This plan is re-affirmed on **2026-11-30** against `develop` HEAD **`50c7619b105a19795e506db0ede0143ebe5fa625`** (`Add shared auth-state persistence and fix live Upstox data paths`). All 19 sections, the final recommendation, historical figures, official-source facts, locked gates (Stage G / M5 Phase 4B / M7 / Phase 3), G0 safeguards, plan-only status and every pre-existing reconciliation note are preserved. **No product scope, locked gate, or official-source fact is changed.** This pass is documentation-only; no source, test, schema, migration, dependency, manifest or config was changed; no commit/stage/push was performed.
 >
 > 1. **Historical planning instructions superseded.** The instructions in this plan that describe building G1/G2/G3 and WP5 providers (including the work-package build/implementation steps in §6–§7, §8 ordering as originally written, and related acceptance/build guidance) are **HISTORICAL PLANNING INSTRUCTIONS**. They are now superseded by the offline implementation recorded in current project status ([PROJECT_STATUS.md](PROJECT_STATUS.md) §11 and §12): the 12 M4 Stage G + M5 Phase 4B data-completion work packages are implemented offline (G1/G2/G3 driver bridges + locked factory; WP5A–D historical/option-chain providers; WP5F on-demand quote/depth; WP5I futures import; WP5G futures chain; WP5H SENSEX coverage; WP5E integration), with audit/hardening rounds closed. Local verification: `bun test` **1590 pass / 0 fail at `50c7619`; 1604 pass / 0 fail including the 14 hardening tests in the follow-up diff**, `bun run typecheck` / `bun run build` / `git diff --check` clean — **local verification, NOT CI** (CI has not run).
-> 2. **Remaining work is authorized real-provider verification, not rebuilding.** The remaining work is **AUTHORIZED REAL-PROVIDER VERIFICATION** of the already-completed offline implementations, not rebuilding them. Production drivers remain locked; no credentials, no live provider connection, no G4 activation, and no live REST verification have been performed as a standing production activation. Upstox-only live streaming and on-demand REST verification was performed reversibly under G4 authorization and reverted (evidence: `D:\Coding\OpenCode\user\tmp\opencode\G4_UPSTOX_EVIDENCE.md`; no secrets copied). FYERS real-provider verification remains gated/not done (token exchange `code -437` provider-side intermittent; requires user login). Stage G / M5 Phase 4B remain separately authorized and gated.
+> 2. **Remaining work is authorized real-provider verification, not rebuilding.** The remaining work is **AUTHORIZED REAL-PROVIDER VERIFICATION** of the already-completed offline implementations, not rebuilding them. Production drivers remain locked *(historical as of 2026-11-30; see the 2026-12-08 banner at the top of this document - FYERS streaming is now live in composition)*; no credentials, no live provider connection, no G4 activation, and no live REST verification have been performed as a standing production activation. Upstox-only live streaming and on-demand REST verification was performed reversibly under G4 authorization and reverted (evidence: `D:\Coding\OpenCode\user\tmp\opencode\G4_UPSTOX_EVIDENCE.md`; no secrets copied). FYERS real-provider verification remains gated/not done (token exchange `code -437` provider-side intermittent; requires user login). Stage G / M5 Phase 4B remain separately authorized and gated.
 > 3. **Revision 6 preserved.** The FYERS full API-process restart decision from revision 6 (2026-11-28) is preserved in full and remains in force: FYERS token rotation/expiry requires a full MarketHubTS API process restart; do not claim Upstox keeps streaming during FYERS rotation; do not confuse the G0 catalogue-refresh child process with the API/streaming process; no separate FYERS worker is introduced. This reconciliation note does not remove, weaken, or rewrite that decision.
 >
 > **Verification basis:** documentation-only; no source, test, schema, migration, dependency, manifest or config was changed; no commit/stage/push was performed. Pre-existing user work elsewhere in `docs/` was left untouched. Exact `git diff --check` and changed-file results are recorded in the accompanying report.
@@ -116,7 +118,7 @@
 
 ## 1. Executive decision
 
-**Do not start M7 implementation yet.** MarketHubTS has substantial provider-independent infrastructure and offline adapter code, but it is not yet receiving live Upstox/FYERS data in its production application.
+**Do not start M7 implementation yet.** MarketHubTS has substantial provider-independent infrastructure and offline adapter code. FYERS streaming is live in production composition, but Upstox streaming and REST/M5 provider paths are not yet receiving live data in the production application, and no coordinated G4 verification has been completed (see the current-state banner at the top of this document).
 
 The next implementation programme is:
 
@@ -124,7 +126,7 @@ The next implementation programme is:
 2. **Connect both providers' data paths** (M5 Phase 4B): one-time quote and market depth, historical candles, option-chain snapshots and futures-chain data, plus the supported BSE SENSEX derivatives.
 3. **Test every path offline** with deterministic fixtures before any real provider connection is attempted.
 4. **Run ONE coordinated real-provider verification** covering both providers and all supported data types only after the complete integration is reviewed and explicitly authorized; then finish the coverage report and confirm WebUI/API/MCP receive the same data.
-5. Only then authorize **M7 â€” Watchlists, Alerts and Scanners** against verified data.
+5. Only then authorize **M7 — Watchlists, Alerts and Scanners** against verified data.
 
 > **Historical planning note (2026-11-30, rev 7):** Items 1–2 above are **historical planning instructions**. The corresponding offline implementations are complete and recorded in [PROJECT_STATUS.md](PROJECT_STATUS.md) §11–§12; remaining work is **authorized real-provider verification**, not rebuilding already-completed offline implementations. See reconciliation note (2026-11-30, revision 7) at the top of this document.
 
@@ -132,7 +134,7 @@ The work must reuse the existing architecture. It must not introduce a parallel 
 
 ### Why this comes before M7
 
-The current source composition deliberately constructs both streaming supervisors with `LockedProviderDriver`. It also constructs `HistoricalCandleService` and `OptionChainSnapshotService` with empty provider collections (`providers: []`). Therefore, the presence of adapter classes and mocked tests does not mean that a running MarketHub instance can receive real ticks or retrieve live historical/option-chain data.
+The current source composition constructs the Upstox supervisor with a locked driver and the FYERS supervisor with a live driver (`apps/api/src/index.ts`, `createUpstoxDriver({ mode: "locked" })` / `createFyersDriver({ mode: "live", ... })`); REST provider registration and M5 read services remain locked via `apps/api/src/m5-composition.ts`. Therefore the presence of adapter classes and mocked tests does not by itself prove live Upstox streaming or live REST retrieval, and FYERS streaming activation must not be broadened without the Stage G authorization below.
 
 M7 features need trustworthy data and freshness states. Building them first would create workflows whose principal input is still unavailable or synthetic. M7 remains planned, not the next coding task.
 
@@ -171,16 +173,16 @@ The remote `develop` branch was inspected at `28a2f3416f9ddcfdf5fab72abc4f3e2667
 | Canonical live contracts | Implemented: provider observations, quote/depth/derivatives components, timestamps, freshness, provenance, capabilities and source selection. | It does not itself deliver provider data. |
 | Upstox stream adapter | `UpstoxMarketDataStream` exists and uses the pinned official `upstox-js-sdk@2.31.0`; decoder and mapping code exist. | It is not the production driver currently wired into the application. No live socket verification has been completed. |
 | FYERS stream adapter | FYERS Data Socket adapter exists and uses pinned `fyers-api-v3@2.4.1`; canonical component updates exist. | It is adapter-only. Production driver wiring, Bun/runtime compatibility and live feed verification remain outstanding. |
-| Shared runtime lifecycle | `StreamSupervisor` and `SubscriptionCoordinator` exist; one runtime is composed per provider. | Both production runtimes currently receive locked drivers. |
-| Production streaming | `apps/api/src/index.ts` creates `LockedProviderDriver("UPSTOX")` and `LockedProviderDriver("FYERS")`. | No provider SDK instance or live socket is created by the normal app composition. |
+| Shared runtime lifecycle | `StreamSupervisor` and `SubscriptionCoordinator` exist; one runtime is composed per provider. | Upstox runtime receives a locked driver; FYERS runtime receives a live driver (see banner). |
+| Production streaming | `apps/api/src/index.ts` creates the Upstox driver locked and the FYERS driver live (`createFyersDriver({ mode: "live", credentials, ... })`). | FYERS SDK instance is created by normal composition; Upstox SDK is not. No coordinated G4 verification has been completed. |
 | Live delivery | Shared `MarketDataService`, bounded `LiveEventHub`, REST snapshot/SSE routes and WebUI live-data UI exist. | These components cannot show real provider ticks until the production drivers are activated and subscriptions are genuinely applied. |
 | Historical contracts/storage | Canonical candle contracts, five-table M5 persistence, repositories, coverage/gap logic and retention handling are implemented. | Storage primitives do not mean candles are being retrieved from a broker. |
 | Upstox historical adapter | Offline adapter exists, mapping canonical intervals to provider requests and parsing candle rows. Tests use injected/mock fetch. | No live REST retrieval or account entitlement has been verified. |
 | FYERS historical adapter | Offline adapter exists, including resolution conversion, OI flags and expired-data handling. Tests use injected/mock fetch. | No live REST retrieval or account entitlement has been verified. |
 | Upstox option-chain adapter | Offline adapter exists for option-chain REST data and maps market data/Greeks. | No real option-chain request has been run through the app. |
 | FYERS option-chain adapter | Offline adapter exists; it discovers available expiries and requests the exact selected expiry, with OI/Greeks parsing. | No real option-chain request has been run through the app. |
-| M5 application composition | M5 routes, services, repositories and WebUI surfaces exist. | `apps/api/src/index.ts` currently constructs both services with `providers: []`; the providers are not wired into the running services. |
-| Instrument masters | WP4Aâ€“4C imported public Upstox BOD and FYERS Symbol Master files, added expiry discovery and a WebUI expiry selector. | This is broker-available master-file coverage, not proof of exhaustive NSE/BSE coverage or correct mappings for every product/contract. |
+| M5 application composition | M5 routes, services, repositories and WebUI surfaces exist. | `apps/api/src/m5-composition.ts` builds both services from locked (empty) REST provider registration (`index.ts` passes `mode: "locked"`); REST providers are not wired into the running services. |
+| Instrument masters | WP4A–4C imported public Upstox BOD and FYERS Symbol Master files, added expiry discovery and a WebUI expiry selector. | This is broker-available master-file coverage, not proof of exhaustive NSE/BSE coverage or correct mappings for every product/contract. |
 | M6 | Accepted and closed at the inspected baseline. | M6 completion does not activate M4 Stage G or M5 Phase 4B. |
 
 ### 2.3 Exact architecture facts to preserve
@@ -201,7 +203,7 @@ The remote `develop` branch was inspected at `28a2f3416f9ddcfdf5fab72abc4f3e2667
 
 ## 3. Completion target and product boundary
 
-### 3.1 What â€œdata integration completeâ€ means here
+### 3.1 What “data integration complete” means here
 
 For the current MarketHubTS market-data scope, completion means:
 
@@ -227,7 +229,7 @@ The following remain separate workstreams unless current product requirements ex
 
 Corporate-action adjustment of F&O contract specifications is **out of scope** for this programme. NSE and BSE adjust open futures/options positions on the last cum-trading day after close, modifying strike price, futures base price, market lot/multiplier and position count (NSE "Adjustments in case of Corporate Actions"; BSE corporate-action notices under SEBI guidelines; e.g. TECHM 1:1 bonus, adjustment factor 2, ex-date 30 Nov 2026 per NSE circular `NCL/CMPT/77593`, accessed 2026-11-28). This programme stores provider-returned values as-is with provider, source date and receipt provenance. It does **not** compute adjustment factors, retroactively rewrite stored candles or snapshots, or splice pre- and post-ex-date series into one canonical series. Record an adjustment event as provenance/diagnostic only if the source supplies it. Cross-adjustment comparisons remain unverified unless a separately authorized phase adds an explicit, source-attributed adjustment model; no adjustment work package is part of this plan.
 
-India VIX derivatives are **out of scope**. NSE historically listed India VIX futures (`FUTIVX`, underlying symbol `INDIAVIX`, weekly Tuesday expiry, cash-settled, launched 26 Feb 2014); no `OPTIVX` instrument is evidenced in the official sources reviewed. The current NSE contract master (27 Nov 2026, 83,326 rows) contains **zero** VIX rows and only `FUTIDX`/`OPTIDX`/`FUTSTK`/`OPTSTK`; NSE's current product page lists six index derivatives and no VIX derivatives (all accessed 2026-11-28). India VIX may be consumed only as a provider-supplied index/chain metric under Â§4.5/Â§4.10; the legacy NSE `INDIAVIX` quote page must not be treated as evidence of active contracts, and no VIX futures/options instrument may be added to the catalogue by this programme.
+India VIX derivatives are **out of scope**. NSE historically listed India VIX futures (`FUTIVX`, underlying symbol `INDIAVIX`, weekly Tuesday expiry, cash-settled, launched 26 Feb 2014); no `OPTIVX` instrument is evidenced in the official sources reviewed. The current NSE contract master (27 Nov 2026, 83,326 rows) contains **zero** VIX rows and only `FUTIDX`/`OPTIDX`/`FUTSTK`/`OPTSTK`; NSE's current product page lists six index derivatives and no VIX derivatives (all accessed 2026-11-28). India VIX may be consumed only as a provider-supplied index/chain metric under §4.5/§4.10; the legacy NSE `INDIAVIX` quote page must not be treated as evidence of active contracts, and no VIX futures/options instrument may be added to the catalogue by this programme.
 
 Settlement mode is exchange-defined contract metadata and is **not** inferred from market data. Index derivatives are cash-settled; single-stock derivatives are physically settled (SEBI circular `SEBI/HO/MRD/MRD-PoD-2/P/CIR/2024/116`, 30 Aug 2024; physical settlement mandated in phases by `SEBI/HO/MRD/DOPI/CIR/P/2018/161` and accelerated by `SEBI/HO/MRD/DOP1/CIR/P/2019/28`). The NSE contract master expresses this per contract as `SttlmMtd` (`C` for index derivatives, `P` for real stock derivatives; the 18 `C` FUTSTK rows are `NSETEST` test symbols, not real stocks). This product consumes market data only: expiry is the last trading day taken from contract data, final settlement price is not derived from candles or snapshots, and no delivery, exercise, assignment, obligation or position outcome is modelled.
 
@@ -245,7 +247,7 @@ Stock F&O eligibility is **dynamic and exchange-published**, not a static list i
 
 ## 4. Provider data coverage: field-by-field target
 
-The table below defines what must be investigated and verified. â€œDocumentedâ€ is not the same as â€œverified for the user's accountâ€ or â€œcurrently mapped correctly by this repositoryâ€. The live-verification columns are deliberately not marked passed.
+The table below defines what must be investigated and verified. “Documented” is not the same as “verified for the user's account” or “currently mapped correctly by this repository”. The live-verification columns are deliberately not marked passed.
 
 ### 4.1 Streaming quote fields
 
@@ -271,7 +273,7 @@ The table below defines what must be investigated and verified. â€œDocumente
 | Five-level depth | Full market-depth feed shape; confirm actual mode, instrument type and account entitlement | Dedicated `dp` update provides five bid/ask levels | Verify all ten side/level price and size fields; preserve order counts if supported by canonical contract. |
 | Thirty-level depth | Upstox `full_d30` is a documented feed mode with stricter limits/entitlement requirements | Not provided by the ordinary FYERS Data Socket depth update; 50-level TBT is a separate surface | Do not silently substitute FYERS five-level depth for a 30-level request. Mark unsupported/limited. |
 | Index depth | Generally not part of index quote payload | `if` index update is reduced; no ordinary five-level order-book payload is promised for an index | Mark unsupported rather than manufacturing bid/ask. |
-| Depth update semantics | Full/snapshot vs partial updates depend on feed mode/message semantics | `dp` update and symbol `sf` may arrive separately | Verify whether each frame is complete or partial before merge/clear. Missing fields mean â€œno changeâ€ unless the provider explicitly indicates a clear. |
+| Depth update semantics | Full/snapshot vs partial updates depend on feed mode/message semantics | `dp` update and symbol `sf` may arrive separately | Verify whether each frame is complete or partial before merge/clear. Missing fields mean “no change” unless the provider explicitly indicates a clear. |
 
 **Important architectural rule:** the accepted AD-024 contract says quote owns trade/session statistics; depth owns all bid/ask prices, quantities and levels; derivatives owns OI/IV/Greeks. FYERS best bid/ask from `sf` must be split into a depth component and must not become a second quote source. Preserve the current component-level update/merge design.
 
@@ -292,10 +294,10 @@ The table below defines what must be investigated and verified. â€œDocumente
 |---|---|---|---|
 | Active-contract OHLCV candles | V3 historical candle API | `/data/history` | Both offline adapters already exist. Activate service providers and verify real response parsing, interval mapping and window handling. |
 | Open interest in candles | V3 candle row includes OI where supplied | `oi_flag=1` requests OI | Keep OI nullable; missing OI is not zero. |
-| Intraday intervals | Official V3 API supports minute intervals 1â€“300 and hours 1â€“5 with endpoint-specific maximum windows | Official API supports the documented minute resolutions; up to 100 days per request for the documented intraday intervals | Confirm supported canonical intervals against both adapters; chunk requests to provider windows without gaps/overlap errors. |
+| Intraday intervals | Official V3 API supports minute intervals 1–300 and hours 1–5 with endpoint-specific maximum windows | Official API supports the documented minute resolutions; up to 100 days per request for the documented intraday intervals | Confirm supported canonical intervals against both adapters; chunk requests to provider windows without gaps/overlap errors. |
 | Daily/weekly/monthly | Official V3 supports day/week/month; published historical availability extends back further for daily/weekly/monthly than intraday | `1D`, `1W`, `1M`; max 366 days per request for these resolutions | Verify date-boundary conversion, timezone/calendar semantics and duplicate candle handling. |
 | Active F&O | Uses native active contract identifiers | Uses native F&O symbols and `cont_flag` as applicable | Resolve canonical IDs to the exact provider-native contract. Do not construct symbols by string guessing. |
-| Expired F&O | Separate expired-instruments APIs; expired historical candle access is documented as Upstox Plus-only. **Expired-candle intervals are a restricted set:** `1minute`, `3minute`, `5minute`, `15minute`, `30minute`, `day` (not the V3 active set of 1-300 minutes / 1-5 hours / day/week/month). | Separate expiry-date â†’ expired-contract â†’ expired-data API flow. Rows are **`columns`-driven**: map by column name, first six fixed (timestamp, open, high, low, close, volume), optional OI/Greeks appended after index 5; Greek values may be `null`; `s=no_data` with empty candles is a valid empty result. **BSE history starts 2023-08-07** (NSE 2018-10-10, MCX 2018-10-18). | Treat entitlement and date coverage as provider-specific. A denied Plus endpoint is not an adapter bug if the account lacks entitlement. Do not assume active-interval support for expired contracts; do not positional-map FYERS rows without reading `columns`. |
+| Expired F&O | Separate expired-instruments APIs; expired historical candle access is documented as Upstox Plus-only. **Expired-candle intervals are a restricted set:** `1minute`, `3minute`, `5minute`, `15minute`, `30minute`, `day` (not the V3 active set of 1-300 minutes / 1-5 hours / day/week/month). | Separate expiry-date → expired-contract → expired-data API flow. Rows are **`columns`-driven**: map by column name, first six fixed (timestamp, open, high, low, close, volume), optional OI/Greeks appended after index 5; Greek values may be `null`; `s=no_data` with empty candles is a valid empty result. **BSE history starts 2023-08-07** (NSE 2018-10-10, MCX 2018-10-18). | Treat entitlement and date coverage as provider-specific. A denied Plus endpoint is not an adapter bug if the account lacks entitlement. Do not assume active-interval support for expired contracts; do not positional-map FYERS rows without reading `columns`. |
 | History window / account plan | Endpoint limits vary by interval and endpoint; expired history has separate rules | Current docs publish plan- and resolution-specific windows and request sizes; Standard expired intraday is capped at **10 API requests/day** | Expose the actual account/provider limitation. Never hardcode entitlement as guaranteed. |
 
 > **Corporate-action boundary (accessed 2026-11-28):** historical candles and expired-F&O rows are provider-returned series. Neither the Upstox V3 candle contract nor the FYERS historical-data contract documents corporate-action adjustment semantics; a FYERS community reply says history is adjusted except for demergers, but that is not a formal API contract. Do not assume "adjusted" or "unadjusted". Record provider and retrieval date; do not join pre- and post-ex-date rows into a single canonical series without explicit adjustment metadata; do not derive an adjustment factor from price jumps. NSE/BSE adjust strikes, futures base prices, lots and positions on the last cum-day after close (e.g. TECHM 1:1 bonus, factor 2, ex-date 30 Nov 2026), so a stored series can be non-continuous across an ex-date by design.
@@ -315,7 +317,7 @@ The table below defines what must be investigated and verified. â€œDocumente
 
 ### 4.6 Instrument catalogue and provider-native mapping
 
-Existing WP4Aâ€“4C imports public Upstox BOD and FYERS Symbol Master files and exposes provider-aware derivative expiry discovery. This is a useful foundation, but current documentation explicitly limits claims to broker-available coverage rather than a complete exchange catalogue.
+Existing WP4A–4C imports public Upstox BOD and FYERS Symbol Master files and exposes provider-aware derivative expiry discovery. This is a useful foundation, but current documentation explicitly limits claims to broker-available coverage rather than a complete exchange catalogue.
 
 **Current import gap (blocking for WP5G/WP5H):** both importers keep only CE/PE options. `packages/market-core/src/sync/upstox-master.ts:146-160` skips non-CE/PE rows at `:150` (so FUTIDX index futures and FUTSTK stock futures never enter the catalogue), and `packages/market-core/src/sync/fyers-master.ts:144-156` skips `optType === "XX"` futures at `:155`. WP5I (§7.9) closes this gap before any futures-chain or SENSEX-futures verification is attempted.
 
@@ -341,12 +343,12 @@ Do not claim full NSE/BSE coverage based only on successful imports. The work pa
 
 ### 4.7 One-time (on-demand) quote and market depth
 
-This is an existing product promise, not new scope: `PRODUCT_REQUIREMENTS.md` Â§8 allows on-demand retrieval for instruments **not** in configured streaming/sync selections without silently modifying operational settings, and `MARKET_DATA_AND_CATALOG.md` Â§5 lists quotes and depth as required domains.
+This is an existing product promise, not new scope: `PRODUCT_REQUIREMENTS.md` §8 allows on-demand retrieval for instruments **not** in configured streaming/sync selections without silently modifying operational settings, and `MARKET_DATA_AND_CATALOG.md` §5 lists quotes and depth as required domains.
 
 | Capability | Upstox (official, accessed 2026-11-27) | FYERS (official, accessed 2026-11-27) | Required treatment |
 |---|---|---|---|
 | One-time quote | `GET /v3/market-quote/quotes`, up to **500** instrument keys per request; `last_price`, `ohlc` (open/high/low/close/volume/ts), `average_price`, `net_change`, `prev_close_price`, `oi`, `previous_oi`, `year_high`/`year_low`, circuit limits, CAS fields, `last_trade_time` (ms string), ISO `timestamp`. Bearer token. | `GET /data/quotes` up to **50** symbols (Standard); `POST /data/quotes` up to **50** Standard / **1,000** Prime. `lp`, `ch`, `chp`, `bid`, `ask`, `open_price`/`high_price`/`low_price`/`prev_close_price`, `atp`, `volume`, `tt`, `fyToken`; per-symbol `s` must be checked. No OI in quotes. | Map to canonical `quote` with `provider-rest` provenance and receipt time. Batch within documented limits; report per-symbol errors honestly; never fabricate absent fields. |
-| One-time market depth | Same V3 quotes response carries `depth.buy` / `depth.sell`, **top 5** levels with `quantity`, `price`, `orders`. | `GET /data/depth`, **max 1 symbol** per request, `ohlcv_flag=1`; `bids`/`ask` arrays (price, volume, ord), `totalbuyqty`/`totalsellqty`, `oi`, `pdoi`, `oipercent`, `ltp`/`ltq`/`ltt`, OHLC, circuit limits. | Map to canonical `depth` (levels + levelCount) with explicit level count; keep OI/prev-OI/OI-% as derivatives/provider-specific per Â§4.10. Do not persist per-tick; do not change streaming selections. |
+| One-time market depth | Same V3 quotes response carries `depth.buy` / `depth.sell`, **top 5** levels with `quantity`, `price`, `orders`. | `GET /data/depth`, **max 1 symbol** per request, `ohlcv_flag=1`; `bids`/`ask` arrays (price, volume, ord), `totalbuyqty`/`totalsellqty`, `oi`, `pdoi`, `oipercent`, `ltp`/`ltq`/`ltt`, OHLC, circuit limits. | Map to canonical `depth` (levels + levelCount) with explicit level count; keep OI/prev-OI/OI-% as derivatives/provider-specific per §4.10. Do not persist per-tick; do not change streaming selections. |
 
 These REST snapshots are **not** a replacement for the streaming feed and are not durable tick storage. They are read-only on-demand reads through the same canonical service/contracts, shared by REST, WebUI and MCP.
 
@@ -361,11 +363,11 @@ These REST snapshots are **not** a replacement for the streaming feed and are no
 
 | Capability | Upstox | FYERS (official, accessed 2026-11-27) | Required treatment |
 |---|---|---|---|
-| Currently available futures contracts | **No dedicated futures-chain REST endpoint** is present in the documented Upstox API families (Market Quote, Historical, Option Chain, Expired Instruments, Market Information, Fundamentals, News). Derive the chain from the provider instrument master (`FUTIDX` = index futures, `FUTSTK` = stock futures rows) and obtain live fields via Full Market Quotes V3 (â‰¤500 keys) or the streaming feed. | `GET /data/futures-chain?symbol=...` returns the underlying entry (empty `expiry`) plus currently available futures contracts with `symbol`, `fyToken`, `lp`, `ch`, `chp`, `expiry` (epoch), `volume`. Documented examples include `NSE:NIFTY50-INDEX`, `NSE:SBIN-EQ` and `BSE:SENSEX-INDEX`. Only current contracts; expired contracts use the expiry-date flow. | Produce a canonical futures-contract list with provider attribution and honest derivation. Do not claim a native Upstox chain endpoint, do not compute OI/Greeks, and respect plan/rate limits. **Prerequisite:** WP5I (§7.9) must first import the futures rows; without them neither derivation nor SENSEX FUTIDX verification has data. |
+| Currently available futures contracts | **No dedicated futures-chain REST endpoint** is present in the documented Upstox API families (Market Quote, Historical, Option Chain, Expired Instruments, Market Information, Fundamentals, News). Derive the chain from the provider instrument master (`FUTIDX` = index futures, `FUTSTK` = stock futures rows) and obtain live fields via Full Market Quotes V3 (<=500 keys) or the streaming feed. | `GET /data/futures-chain?symbol=...` returns the underlying entry (empty `expiry`) plus currently available futures contracts with `symbol`, `fyToken`, `lp`, `ch`, `chp`, `expiry` (epoch), `volume`. Documented examples include `NSE:NIFTY50-INDEX`, `NSE:SBIN-EQ` and `BSE:SENSEX-INDEX`. Only current contracts; expired contracts use the expiry-date flow. | Produce a canonical futures-contract list with provider attribution and honest derivation. Do not claim a native Upstox chain endpoint, do not compute OI/Greeks, and respect plan/rate limits. **Prerequisite:** WP5I (§7.9) must first import the futures rows; without them neither derivation nor SENSEX FUTIDX verification has data. |
 
 ### 4.9 BSE SENSEX and its supported derivatives
 
-Product scope is **SENSEX plus SENSEX futures and options** (`PRODUCT_REQUIREMENTS.md` Â§4.2; `MARKET_DATA_AND_CATALOG.md` Â§1.2). BANKEX derivatives, SENSEX50 derivatives, other BSE stock derivatives and other unsupported BSE derivatives are explicitly **out of scope**; do not broaden the universe merely because a broker supplies additional instruments. This boundary also excludes India VIX derivatives (`FUTIVX`; no `OPTIVX` evidenced), which are not among the six current NSE index derivatives and have zero rows in the 27 Nov 2026 official contract master (accessed 2026-11-28).
+Product scope is **SENSEX plus SENSEX futures and options** (`PRODUCT_REQUIREMENTS.md` §4.2; `MARKET_DATA_AND_CATALOG.md` §1.2). BANKEX derivatives, SENSEX50 derivatives, other BSE stock derivatives and other unsupported BSE derivatives are explicitly **out of scope**; do not broaden the universe merely because a broker supplies additional instruments. This boundary also excludes India VIX derivatives (`FUTIVX`; no `OPTIVX` evidenced), which are not among the six current NSE index derivatives and have zero rows in the 27 Nov 2026 official contract master (accessed 2026-11-28).
 
 **Futures/options asymmetry (official, accessed 2026-11-27):** SENSEX **futures** are **monthly-only** - 3 serial monthly contracts expiring on the last Thursday, cash settled, tick Rs 0.05. The market lot is **20 for November and December 2026 expiries and 25 for January 2027 and subsequent expiries** (BSE notice `20260930-58`, 30 Sep 2026, effective 30 Oct 2026, accessed 2026-11-28; the earlier lot of 20 was set by BSE notice `20241021-13`, 21 Oct 2024). Do not hardcode a single SENSEX lot across expiries. BSE notice `20250617-11` states that no fresh weekly contracts on index futures are introduced from 1 Jul 2025. SENSEX **options** have **7 weekly + 3 monthly + 3 quarterly + 8 semi-annual** contracts (last Thursday of the month / Thursday of the week for weeklies, European, min 101 strikes, 100-point interval). Do not assume weekly SENSEX futures exist or that option-cycle counts apply to futures. The governing framework is SEBI circular `SEBI/HO/MRD/TPD-1/P/CIR/2025/76` (26 May 2025, effective 1 Sep 2025): each exchange uses one expiry weekday (NSE Tuesday per circulars `NSE/FAOP/68589` and `68747`; BSE Thursday per notice `20250617-11`), with one weekly benchmark index option per exchange and all other equity derivatives monthly in the last week. Expiry dates remain source-driven from contract data, never computed from these weekday rules.
 
@@ -392,7 +394,7 @@ No documented provider field may be silently discarded. Every field below is cla
 | POP (probability of profit) | Option chain `option_greeks.pop` | Not documented | Provider-specific extension; retain attributed. Do not promote to a canonical Greek without a product decision. |
 | LTP change / % | Full Quotes `net_change` | Option chain `ltpch`/`ltpchp`; quotes `ch`/`chp` | Canonical `quote.change` / `changePercent` already exist; map where supplied, never compute if absent. |
 | Futures price / change | Not a dedicated endpoint; from master + quotes/feed | Option-chain underlying entry `fp`/`fpch`/`fpchp`; futures-chain `lp`/`ch`/`chp` | Provider-specific futures metrics until a canonical futures contract exists; retain attributed. |
-| Rho | V3 proto `OptionGreeks.rho`; already mapped (see Â§4.3). **Not in `/v2/option/chain` or `/v3/market-quote/option-greek`.** | Not in documented `greeks=1` set | Optional canonical Greek **from the V3 stream only**; Upstox mapped, FYERS absent/null, REST snapshots null/absent. Verify live stream entitlement. |
+| Rho | V3 proto `OptionGreeks.rho`; already mapped (see §4.3). **Not in `/v2/option/chain` or `/v3/market-quote/option-greek`.** | Not in documented `greeks=1` set | Optional canonical Greek **from the V3 stream only**; Upstox mapped, FYERS absent/null, REST snapshots null/absent. Verify live stream entitlement. |
 
 **Exact per-field storage map (all currently dropped fields; `K` = `contracts[<nativeIdentifier>]`, with canonical id as secondary alias):**
 
@@ -450,7 +452,7 @@ Official documentation was first checked on **25 November 2026** and re-checked 
 | Market depth | [Data Socket Market Depth Update](https://fyers.in/api-docs/v3/api/websockets/data-socket/data-socket-depth-update) | Five-level depth (`dp`); 50-level depth is a separate Tick-by-Tick API and is not part of the normal Data Socket scope. |
 | Historical data | [Historical Data API](https://fyers.in/api-docs/v3/api/market-data/historical-data/) | `/data/history`; interval and range parameters; previous completed-minute rule; request windows differ for intraday and daily/weekly/monthly. `oi_flag` includes OI for supported history. |
 | Option chain | [Option Chain](https://fyers.in/api-docs/v3/api/market-data/option-chain/) | CE/PE strikes, available expiries, India VIX and per-strike OI/changes/volume/bid/ask; `greeks=1` returns delta/gamma/theta/vega/IV; max 50 strikes per side. |
-| Expired F&O | [Expired F&O Data](https://fyers.in/api-docs/v3/api/market-data/expired-fo-data/) | Expiry dates â†’ expired contracts â†’ expired candle data. This is separate from active-contract history. |
+| Expired F&O | [Expired F&O Data](https://fyers.in/api-docs/v3/api/market-data/expired-fo-data/) | Expiry dates → expired contracts → expired candle data. This is separate from active-contract history. |
 | Expiry discovery | [Get Expiry Dates](https://fyers.in/api-docs/v3/api/market-data/expired-fo-data/get-expiry-dates/) | Expiry dates are provider-discovered within a bounded date range; exchange history start dates differ. |
 | Expired candle retrieval | [Get Expired F&O Data](https://fyers.in/api-docs/v3/api/market-data/expired-fo-data/get-expired-fo-data) | Supports expired-contract candles and optional OI/Greek fields with segment limitations; monthly timeframe is not yet available per the page inspected. Rows are **`columns`-driven** (map by column name; first six fixed, optional OI/Greeks appended after index 5; Greek values may be `null`; `s=no_data` with empty candles is valid). History start: **NSE 2018-10-10, BSE 2023-08-07, MCX 2018-10-18**. Standard expired intraday is capped at 10 API requests/day. |
 | Symbol Master | [Symbol Master File](https://fyers.in/api-docs/v3/api/market-information/symbol-master/symbol-master-file/) | Segment-specific CSVs; provider symbols must be used exactly as supplied. Symbol Master JSON contains additional metadata not in the CSV. |
@@ -476,7 +478,7 @@ For every provider feature, record four separate statuses:
 
 **Surface-specific constraints (do not blur across surfaces):** Rho is documented only on the Upstox V3 stream (`OptionGreeks.rho = 5`) and is absent from both Upstox REST Greek surfaces and from FYERS; a REST snapshot must carry null/absent Rho. Previous OI is REST-only (Upstox `previous_oi`/`prev_oi`, FYERS `prev_oi`/`pdoi`/`previousOi`) and is not in the V3 proto. FYERS LTT is evidenced as epoch seconds by official samples but is confirmed-only-on-live-sample before canonical promotion. SENSEX futures are monthly-only while SENSEX options include weeklies. These are documentation facts, not account-entitlement claims.
 
-Never collapse these four statuses into a single â€œsupportedâ€ badge.
+Never collapse these four statuses into a single “supported” badge.
 
 ### 5.4 Exchange and regulator constraints (accessed 2026-11-28)
 
@@ -494,7 +496,7 @@ The following official sources govern contract facts that this plan consumes as 
 
 ---
 
-## 6. M4 Stage G â€” production live-stream activation
+## 6. M4 Stage G — production live-stream activation
 
 ### 6.1 Objective
 
@@ -532,7 +534,7 @@ Work:
 
 **Exit criteria:** a reviewed file-level gap list exists; package versions and supported runtime are known; instrument fixtures/mappings exist for the smoke basket; test scenarios are executable; no production driver is unlocked yet.
 
-#### G1 â€” Upstox production driver bridge
+#### G1 — Upstox production driver bridge
 
 **Purpose:** make the existing Upstox stream adapter satisfy the application's `StreamingDriver` lifecycle without moving provider logic into `apps/api`.
 
@@ -541,7 +543,7 @@ Expected work:
 - Add a focused driver/factory adapter in `packages/broker-upstox` (exact path to follow current package conventions; do not add a parallel stream service).
 - Adapt `start(subscriptions, callbacks, signal)`, `updateSubscriptions(...)`, `stop()` and `getConnectionState()` to the existing `StreamingDriver` contract.
 - Resolve each canonical subscription to its current Upstox native `instrument_key` through the existing catalogue/mapping seam; missing mappings must be reported per instrument, not silently dropped.
-- Translate the **default data bundle** (Â§6.2) for each selected instrument into valid Upstox feed mode(s) â€” quote always, depth/derivatives only where the instrument type and feed support them; group by mode only where the SDK/API requires it. The bundle, not a UI selector, is the source of these requirements.
+- Translate the **default data bundle** (§6.2) for each selected instrument into valid Upstox feed mode(s) — quote always, depth/derivatives only where the instrument type and feed support them; group by mode only where the SDK/API requires it. The bundle, not a UI selector, is the source of these requirements.
 - Enforce current mode-specific subscription limits before sending changes; never silently shrink the owner's desired list.
 - Ensure the SDK `autoReconnect` behavior does not compete with the Stage F `StreamSupervisor` retry owner. Prefer the existing supervisor as the single reconnect/lifecycle authority; if the SDK requires its own setting, configure it deliberately and test the resulting lifecycle.
 - Use the existing protobuf-readiness gate and defensive decoder. Keep SDK internals behind the package seam.
@@ -551,7 +553,7 @@ Expected work:
 
 **Required tests:** driver contract tests with fake SDK streamer; start/update/unsubscribe/stop; abort during connect; connection-state transitions; mode grouping; limit enforcement; partial payload handling; protobuf not ready; malformed frame; close/error/reconnect behavior; stale callback rejection by supervisor epoch/instance guards.
 
-#### G2 â€” FYERS production driver bridge
+#### G2 — FYERS production driver bridge
 
 **Purpose:** connect the existing FYERS Data Socket adapter to the same `StreamingDriver` lifecycle, retaining FYERS details within `packages/broker-fyers`.
 
@@ -559,7 +561,7 @@ Expected work:
 
 - Add or complete a focused driver/factory that implements the exact `StreamingDriver` contract and translates the existing FYERS structural adapter callbacks.
 - Resolve canonical IDs to exact FYERS symbols from existing catalogue mappings.
-- Translate the **default data bundle** (Â§6.2) into FYERS symbol and depth subscriptions: set the adapter-local `depth?: boolean` from the bundle, not from any UI selector. `sf`, `if` and `dp` are distinct message types and must be parsed separately; derivatives are not requested from the socket.
+- Translate the **default data bundle** (§6.2) into FYERS symbol and depth subscriptions: set the adapter-local `depth?: boolean` from the bundle, not from any UI selector. `sf`, `if` and `dp` are distinct message types and must be parsed separately; derivatives are not requested from the socket.
 - Preserve the existing canonical component split: FYERS `sf` can yield a quote plus L1 depth; `if` is reduced index quote; `dp` contains five-level depth.
 - Confirm actual Bun compatibility of the pinned official FYERS SDK under the project's Windows/Bun runtime (**Bun 1.4.5** per `package.json:5`, aligned in `3d40441`; this plan's baseline had 1.4.4). Node compatibility or mocked unit tests are not proof of Bun compatibility.
 - Check SDK reconnect behavior, callback registration, close semantics and event schema against the supervisor lifecycle. Prevent nested retry loops and duplicate subscriptions.
@@ -569,31 +571,31 @@ Expected work:
 
 **Required tests:** same `StreamingDriver` contract suite as Upstox plus FYERS-specific `sf`/`if`/`dp` event mapping, five-level depth, index reduced fields, reconnect resubscribe, subscription update ordering, Bun import/runtime smoke test and cleanup on failure.
 
-#### G3 â€” Production composition wiring (offline; locked boundary retained)
+#### G3 — Production composition wiring (implemented offline; activation boundary remains gated)
 
-**Purpose:** connect both verified drivers to the existing production composition without changing the shared ownership model. Real-provider verification is deferred to the single coordinated G4 session (Â§8, row 13).
+**Purpose:** connect both verified drivers to the existing production composition without changing the shared ownership model. Real-provider verification is deferred to the single coordinated G4 session (§8, row 13).
 
 Expected work:
 
-- Prepare the composition to use the two verified driver factories in `apps/api/src/index.ts`, but keep the `LockedProviderDriver` boundary in place until the single coordinated G4 verification is explicitly authorized. **Preserve the G0 catalog-refresh composition added after this plan's baseline** (`index.ts:244` `CatalogWriteOwnership`, `:252` `CatalogWriteCoordinator`, `:269` `CatalogRefreshChildManager`, startup recovery `:502-551`, shutdown drain `:560-618`); do not describe or rebuild the older root as current, and do not drop the ownership/drain ordering.
+- Prepare the composition to use the two verified driver factories in `apps/api/src/index.ts`, but preserve the current authorized boundary until the single coordinated G4 verification is explicitly authorized: Upstox streaming locked, REST/M5 locked, FYERS streaming live only as already composed - no new provider activation without Stage G authorization. **Preserve the G0 catalog-refresh composition added after this plan's baseline** (`index.ts` `CatalogWriteOwnership`/`CatalogWriteCoordinator`/`CatalogRefreshChildManager` wiring, startup recovery and shutdown drain - verify current line numbers at implementation time); do not describe or rebuild the older root as current, and do not drop the ownership/drain ordering.
 - Keep exactly one provider runtime/supervisor per provider and the existing single `SubscriptionCoordinator`.
 - Do not create separate subscription repositories, `MarketDataService` instances, tracking sets or independent SSE hubs per provider.
 - Keep the on-demand quote/depth read path (§4.7, WP5F) **outside** the live component store: it must not call `track()`, `applyComponentUpdate()` or `applyProviderUpdate()`, must not change any `SubscriptionSelection`, and must return a validated snapshot with explicit `provider-rest` non-live provenance directly to REST/MCP/WebUI. A REST snapshot must never be emitted through `LiveEventHub`/SSE as a live tick.
 - Keep provider authentication and token acquisition inside the existing provider/auth/credential boundaries. Ensure a token can expire/refresh/re-auth without reconstructing unrelated services or leaking its value.
 - Keep Upstox and FYERS independently connectable for **ordinary per-provider failures**: if one is unconfigured, rate-limited or disconnected, the other must continue streaming. **Exception (§7.2.1):** FYERS token rotation/expiry requires a full **API process restart** (both supervisors share that process), so during that specific event both providers disconnect and reconnect on startup; do not claim Upstox streams uninterrupted through a FYERS rotation. This is an accepted availability trade-off, not a defect, and no separate FYERS worker is introduced.
 - Verify same canonical instrument can retain separate observations/components from both providers; selection/provenance must explain which provider/component is selected and why.
-- Verify status distinguishes owner-selected, mapped, provider-supported, actually-submitted, provider-confirmed/subscribed, first-observation-received and fresh. â€œConnectedâ€ alone must not mean every instrument is streaming.
-- Ensure shutdown stops coordinator/runtimes before shared hub/database close, preserving the existing Stage F order and guarantees. The G0 shutdown drain (`index.ts:560-618`) must also be preserved: `catalogRefresh.stopAndWait()` â†’ `childManager.shutdown()` â†’ ownership release â†’ coordinator/hub/server/DB close; an UNKNOWN permit is not released.
+- Verify status distinguishes owner-selected, mapped, provider-supported, actually-submitted, provider-confirmed/subscribed, first-observation-received and fresh. “Connected” alone must not mean every instrument is streaming.
+- Ensure shutdown stops coordinator/runtimes before shared hub/database close, preserving the existing Stage F order and guarantees. The G0 shutdown drain (verify current line numbers at implementation time) must also be preserved: `catalogRefresh.stopAndWait()` → `childManager.shutdown()` → ownership release → coordinator/hub/server/DB close; an UNKNOWN permit is not released.
 
 **Required scenarios:** both connected; Upstox only; FYERS only; neither; one provider fails during subscription update; one disconnects while the other streams; one token expires; unsupported symbol mapping for one provider while the other succeeds; per-provider capacity exceeded; rapid desired-generation changes; stale callbacks from retired drivers; clean shutdown and restart.
 
-#### G4 â€” ONE coordinated real-provider verification and Stage G closeout
+#### G4 — ONE coordinated real-provider verification and Stage G closeout
 
 This is a **single, separate, explicitly authorized** production operation. It is performed only after both streaming bridges and every REST data path are complete, independently reviewed and fully tested offline. There is **no streaming-only live test followed by a later REST exercise**. The implementation agent must not perform real provider authentication, open real sockets or transmit real user credentials merely because this plan exists.
 
 After the complete integration passes offline review and the owner explicitly authorizes Stage G activation:
 
-> **Contention note:** credential/subscription writes used below fail fast with HTTP 503 `CATALOG_WRITE_BUSY` during a catalog refresh. Treat it as a transient, retryable lock (authoritative scenario in Â§10.1 and Â§13), not a provider/auth failure, and preserve the G0 ownership/drain ordering in the composition root (Â§6.3).
+> **Contention note:** credential/subscription writes used below fail fast with HTTP 503 `CATALOG_WRITE_BUSY` during a catalog refresh. Treat it as a transient, retryable lock (authoritative scenario in §10.1 and §13), not a provider/auth failure, and preserve the G0 ownership/drain ordering in the composition root (§6.3).
 
 1. Configure approved read-only/data-only provider credentials through the existing local credential UI/flow. Do not paste credentials into chat, task files, logs or fixtures.
 2. Start with the small approved smoke basket, not the whole catalogue: at least one liquid equity, one index, one active option, one active future and a BSE SENSEX derivative where the mapping exists.
@@ -601,14 +603,14 @@ After the complete integration passes offline review and the owner explicitly au
 4. Record sanitized provider connection state, subscribed native-symbol count, canonical instrument IDs, mode/capabilities, message types, field presence, source/receipt timestamps and error/limit outcomes.
 5. Compare a small set of actual quote/depth values with the same provider's documented response or provider UI as an evidence check; do not assert exact equality across providers because update times and feeds can differ.
 6. Capture sanitized response fixtures (remove tokens, account identifiers, personal values and signed URLs) and add deterministic regression tests.
-7. Verify reconnect, provider isolation for ordinary failures, capacity, partial updates, shutdown/restart, and request-time credential retrieval after token rotation (Â§7.2.1). For FYERS rotation specifically, verify the **orderly API-process shutdown/restart**, preservation of subscriptions/configuration, **both** providers reconnecting (Upstox and FYERS), and honest client reconnection behaviour (REST/MCP/SSE/WebUI); do not expect Upstox to stream uninterrupted during that restart.
+7. Verify reconnect, provider isolation for ordinary failures, capacity, partial updates, shutdown/restart, and request-time credential retrieval after token rotation (§7.2.1). For FYERS rotation specifically, verify the **orderly API-process shutdown/restart**, preservation of subscriptions/configuration, **both** providers reconnecting (Upstox and FYERS), and honest client reconnection behaviour (REST/MCP/SSE/WebUI); do not expect Upstox to stream uninterrupted during that restart.
 8. Complete independent code review before changing the production locked boundary. If any acceptance condition fails, retain the safe locked/unavailable behavior and report the blocker.
 
 **Stage G acceptance:** both configured provider runtimes have independently demonstrated real connection and subscription behavior; canonical data reaches MarketDataService and REST/SSE/WebUI; simultaneous operation works; the one-time quote/depth, historical, option-chain and futures-chain paths have been exercised in the same coordinated verification; field gaps and entitlement restrictions are documented; no hidden downgrade or cross-provider contamination exists; all offline and live acceptance evidence is recorded; independent review is clean.
 
 ---
 
-## 7. M5 Phase 4B â€” real provider-backed history and option-chain activation
+## 7. M5 Phase 4B — real provider-backed history and option-chain activation
 
 ### 7.1 Objective
 
@@ -616,34 +618,11 @@ Wire the already implemented Upstox and FYERS historical/option-chain adapters i
 
 ### 7.2 Current blocking composition gap
 
-The inspected `apps/api/src/index.ts` (at this plan's `28a2f34` baseline) created:
+**Current composition (verified 2026-12-08):** `apps/api/src/index.ts` builds REST providers via `createRestProviderRegistration({ mode: "locked" })` and read services via `createM5ReadServices({ mode: "locked" })`, then `createM5Services({ ..., historicalProviders: restProviders.historical, optionChainProviders: restProviders.optionChain, writeGuard: writeCoordinator ?? undefined })` (implementation in `apps/api/src/m5-composition.ts`). Locked mode returns empty provider arrays, so no live REST call can occur. `HistoricalCandleService.runSync` / `OptionChainSnapshotService.captureScheduled` skip with `{ skipped: true, reason: "CATALOG_WRITE_BUSY", retryable: true }` when the refresh owns the permit, and repositories call `assertWritable("I")` before write transactions. WP5E must preserve this guard wiring.
 
-```ts
-const historicalService = new HistoricalCandleService({
-  candles: candleRepo, settings: appSettings, providers: []
-});
-const snapshotService = new OptionChainSnapshotService({
-  snapshots: snapshotRepo, settings: appSettings, providers: []
-});
-```
+The adapter classes exist, but the locked REST provider registration is empty. Provider-backed runtime wiring (mode change) and live REST verification are therefore the core M5 Phase 4B gap.
 
-> **Updated composition (2026-11-27):** at current HEAD `3c34fba` the same block also threads the G0 write guard (`index.ts:411-420`):
-> ```ts
-> const appSettings = new AppSettings(db.db, writeCoordinator ?? undefined);
-> const candleRepo = new CandleRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
-> const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
-> const historicalService = new HistoricalCandleService({
->   candles: candleRepo, settings: appSettings, providers: [], writeGuard: writeCoordinator ?? undefined
-> });
-> const snapshotService = new OptionChainSnapshotService({
->   snapshots: snapshotRepo, settings: appSettings, providers: [], writeGuard: writeCoordinator ?? undefined
-> });
-> ```
-> `HistoricalCandleService.runSync` and `OptionChainSnapshotService.captureScheduled` skip with `{ skipped: true, reason: "CATALOG_WRITE_BUSY", retryable: true }` when the refresh owns the permit (`historical/service.ts:173`, `snapshots/service.ts:139`), and `CandleRepository.upsertCandles` / `SnapshotRepository.putSnapshot` call `assertWritable("I")` before their write transactions (`candles.ts:52`, `snapshots.ts:90`). WP5E must preserve this guard wiring.
-
-The adapter classes exist, but the service provider lists are empty. Provider-backed runtime wiring and live REST verification are therefore the core M5 Phase 4B gap.
-
-### 7.2.1 Credential acquisition at request time (applies to WP5Aâ€“WP5D and WP5Fâ€“WP5I)
+### 7.2.1 Credential acquisition at request time (applies to WP5A–WP5D and WP5F–WP5I)
 
 The REST adapters currently receive a **fixed string** at construction: `UpstoxHistoricalOptions.token` / `UpstoxOptionChainOptions.token` (`packages/broker-upstox/src/historical.ts:12-18`, `option-chain.ts:11-16`) and `FyersHistoricalOptions.token` / `FyersOptionChainOptions.token` (`packages/broker-fyers/src/historical.ts:16-24`, `option-chain.ts:16-23`, `runtime.ts:6-12`). A long-lived adapter would keep sending a token that has since been rotated or expired.
 
@@ -661,40 +640,40 @@ The REST adapters currently receive a **fixed string** at construction: `UpstoxH
 
 **Required tests:** rotation while connected triggers an orderly API-process shutdown and restart (not just a driver close); no partial writes and subscriptions/config persisted across shutdown; provider configuration (credentials, selections, desired subscriptions) preserved across restart; **both** providers reconnect after restart (Upstox **and** FYERS); stale-callback rejection by generation; no orphaned listeners surviving the restart; no reuse of the old token; and client reconnection behaviour (REST/MCP/SSE/WebUI) exercised and reported honestly. Do **not** assert that Upstox streaming continues uninterrupted during FYERS rotation.
 
-### 7.3 WP5A â€” Upstox historical provider activation
+### 7.3 WP5A — Upstox historical provider activation
 
 Expected work:
 
 - Construct the existing `UpstoxHistoricalAdapter` through the current composition boundary and pass it to `HistoricalCandleService` as the Upstox provider.
-- Obtain the current Analytics Token through the existing encrypted credential/provider adapter boundary **at request time** (Â§7.2.1); do not freeze a token string in the adapter constructor.
+- Obtain the current Analytics Token through the existing encrypted credential/provider adapter boundary **at request time** (§7.2.1); do not freeze a token string in the adapter constructor.
 - Resolve the canonical ID to the exact Upstox active `instrument_key`; for expired history resolve a provider-issued `expired_instrument_key` from the expired-contract API flow.
 - Preserve the existing interval mapper, retrieval window validation, retry/throttle behavior, parsing and provenance.
 - Test active-history V3 response shapes for every supported canonical interval class.
 - Separately test expired history only where the actual account has Upstox Plus; otherwise return a clear entitlement/unavailable state. For expired candles, restrict intervals to `1minute`, `3minute`, `5minute`, `15minute`, `30minute`, `day` - do not reuse the V3 active 1-300 minute / 1-5 hour / day/week/month set.
 - Verify candles are stored via the existing `CandleRepository`, with existing first-write-wins and conflict notes intact.
 
-**Real acceptance:** at least one liquid equity and one active F&O contract, where supported, return real candles; OHLC/timestamp/volume/OI parse correctly; cached reads survive restart; repeated fetches do not duplicate or overwrite existing candles; provider/receipt provenance is correct. Include a catalog-refresh contention scenario: a fetch attempted while a refresh owns the write permit returns HTTP 503 `CATALOG_WRITE_BUSY` (or a background `skipped: true` result) and succeeds on retry after the refresh completes â€” it must not be recorded as a provider failure.
+**Real acceptance:** at least one liquid equity and one active F&O contract, where supported, return real candles; OHLC/timestamp/volume/OI parse correctly; cached reads survive restart; repeated fetches do not duplicate or overwrite existing candles; provider/receipt provenance is correct. Include a catalog-refresh contention scenario: a fetch attempted while a refresh owns the write permit returns HTTP 503 `CATALOG_WRITE_BUSY` (or a background `skipped: true` result) and succeeds on retry after the refresh completes — it must not be recorded as a provider failure.
 
-### 7.4 WP5B â€” FYERS historical provider activation
+### 7.4 WP5B — FYERS historical provider activation
 
 Expected work:
 
 - Construct the existing `FyersHistoricalAdapter` and register it with the same `HistoricalCandleService`.
-- Obtain the current `app_id:access_token` through the encrypted credential boundary **at request time** (Â§7.2.1); handle daily 6:30 AM token expiry honestly and require the existing approved re-authentication path. Preserve the FYERS SDK singleton/token-rotation constraints.
+- Obtain the current `app_id:access_token` through the encrypted credential boundary **at request time** (§7.2.1); handle daily 6:30 AM token expiry honestly and require the existing approved re-authentication path. Preserve the FYERS SDK singleton/token-rotation constraints.
 - Resolve exact FYERS symbols from current Symbol Master/catalogue mappings. Do not synthesize symbols from canonical display names.
 - Preserve canonical-to-FYERS interval mapping, `date_format`, `range_from`/`range_to`, `oi_flag`, `cont_flag`, supported resolution differences, chunking, cooldown and error classification.
-- Verify regular history and expired F&O history as separate flows. For expired F&O, use the provider's expiry-date â†’ expired-contract â†’ expired-data sequence; respect Standard/Prime and segment/date restrictions. Parse expired rows **`columns`-driven** (map by column name; first six fixed, optional OI/Greeks appended after index 5; Greek values may be `null`; `s=no_data` with empty candles is a valid empty result). Do not positional-map rows. BSE expired history starts **2023-08-07** (NSE 2018-10-10, MCX 2018-10-18); Standard expired intraday is capped at **10 API requests/day**.
+- Verify regular history and expired F&O history as separate flows. For expired F&O, use the provider's expiry-date → expired-contract → expired-data sequence; respect Standard/Prime and segment/date restrictions. Parse expired rows **`columns`-driven** (map by column name; first six fixed, optional OI/Greeks appended after index 5; Greek values may be `null`; `s=no_data` with empty candles is a valid empty result). Do not positional-map rows. BSE expired history starts **2023-08-07** (NSE 2018-10-10, MCX 2018-10-18); Standard expired intraday is capped at **10 API requests/day**.
 - Ensure the FYERS shared REST cooldown/account-block state is shared between the FYERS history and option-chain adapters as intended by the current cooldown design. Do not create independent instances that accidentally bypass an account-level or category-level block.
 - Persist candles through the existing repository only after validation.
 
-**Real acceptance:** at least one liquid equity and one supported active F&O contract return real historical candles; OI is present only where actually supplied; all supported intervals/window limits are tested; expired paths are verified only if entitlement permits; history survives restart and respects no-data/permanent-unavailability semantics. Include a catalog-refresh contention scenario: a fetch during a refresh returns HTTP 503 `CATALOG_WRITE_BUSY` (or background `skipped: true`) and succeeds on retry after the refresh completes â€” never misreported as a provider failure.
+**Real acceptance:** at least one liquid equity and one supported active F&O contract return real historical candles; OI is present only where actually supplied; all supported intervals/window limits are tested; expired paths are verified only if entitlement permits; history survives restart and respects no-data/permanent-unavailability semantics. Include a catalog-refresh contention scenario: a fetch during a refresh returns HTTP 503 `CATALOG_WRITE_BUSY` (or background `skipped: true`) and succeeds on retry after the refresh completes — never misreported as a provider failure.
 
-### 7.5 WP5C â€” Upstox option-chain activation
+### 7.5 WP5C — Upstox option-chain activation
 
 Expected work:
 
 - Construct existing `UpstoxOptionChainAdapter` and register it with `OptionChainSnapshotService`.
-- Obtain the current Analytics Token through the credential boundary **at request time** (Â§7.2.1).
+- Obtain the current Analytics Token through the credential boundary **at request time** (§7.2.1).
 - Resolve underlying `instrument_key` and expiry from provider contract/expiry metadata. Do not guess the option expiry from calendar rules or construct provider symbols manually.
 - Preserve the adapter's response parsing for `call_options`, `put_options`, `market_data` and `option_greeks`.
 - Verify LTP, close, volume, OI, bid/ask prices and quantities, previous OI and Greek values, including null/missing cases.
@@ -703,14 +682,14 @@ Expected work:
 - Verify the response expiry and underlying match the exact owner-selected request before storing a snapshot.
 - Persist through the existing `SnapshotRepository` and the existing capture-config/provider-selection behavior; manual on-demand retrieval must not change capture settings.
 
-**Real acceptance:** at least one supported underlying and active expiry returns a real CE/PE chain; returned strikes and field values parse; Greeks are neither invented nor zero-filled; persisted snapshot is readable after restart and retains provider/expiry/capture time provenance. Include a catalog-refresh contention scenario: a capture during a refresh returns HTTP 503 `CATALOG_WRITE_BUSY` (or background `skipped: true`) and succeeds on retry after the refresh completes â€” never misreported as a provider failure.
+**Real acceptance:** at least one supported underlying and active expiry returns a real CE/PE chain; returned strikes and field values parse; Greeks are neither invented nor zero-filled; persisted snapshot is readable after restart and retains provider/expiry/capture time provenance. Include a catalog-refresh contention scenario: a capture during a refresh returns HTTP 503 `CATALOG_WRITE_BUSY` (or background `skipped: true`) and succeeds on retry after the refresh completes — never misreported as a provider failure.
 
-### 7.6 WP5D â€” FYERS option-chain activation
+### 7.6 WP5D — FYERS option-chain activation
 
 Expected work:
 
 - Construct existing `FyersOptionChainAdapter` and register it with `OptionChainSnapshotService`.
-- Obtain a valid current `app_id:access_token` through the encrypted credential boundary **at request time** (Â§7.2.1).
+- Obtain a valid current `app_id:access_token` through the encrypted credential boundary **at request time** (§7.2.1).
 - Resolve the exact FYERS underlying symbol from Symbol Master.
 - Preserve the two-step discovery/selection flow: discover `expiryData`, match exact requested expiry, then submit its documented epoch as the `timestamp` selector. Do not infer expiry from array position or misuse `expiry_flag`.
 - Verify `strikecount` bounds (maximum 50 per side), `greeks=1`, underlying entry, India VIX, aggregate call/put OI and per-strike `ltp`, `bid`, `ask`, `oi`, `oich`, `oichp`, `prev_oi`, volume and Greeks.
@@ -719,29 +698,29 @@ Expected work:
 - Reuse the intended shared FYERS REST cooldown/account-block instance across historical and option-chain adapters.
 - Persist with the existing snapshot repository and ensure `provider` is explicit and matches the selected source.
 
-**Real acceptance:** at least one supported underlying and exact active expiry produces a real chain; the selected expiry is proven by the request; all returned contract/metric fields are correct; unavailable fields remain unavailable; a persisted snapshot survives restart. Include a catalog-refresh contention scenario: a capture during a refresh returns HTTP 503 `CATALOG_WRITE_BUSY` (or background `skipped: true`) and succeeds on retry after the refresh completes â€” never misreported as a provider failure.
+**Real acceptance:** at least one supported underlying and exact active expiry produces a real chain; the selected expiry is proven by the request; all returned contract/metric fields are correct; unavailable fields remain unavailable; a persisted snapshot survives restart. Include a catalog-refresh contention scenario: a capture during a refresh returns HTTP 503 `CATALOG_WRITE_BUSY` (or background `skipped: true`) and succeeds on retry after the refresh completes — never misreported as a provider failure.
 
-### 7.7 WP5E â€” M5 application and MCP/REST/WebUI integration
+### 7.7 WP5E — M5 application and MCP/REST/WebUI integration
 
 Expected work:
 
-- Keep one `HistoricalCandleService` and one `OptionChainSnapshotService` composed at application startup and shared with REST and MCP, as currently designed. **Thread the G0 `writeGuard` (`writeCoordinator ?? undefined`) into both services and their repositories** (`index.ts:411-420`); account for background `skipped: true` cycles and preserve the G0 ownership/drain ordering in the composition root (`index.ts:244,252,269,502-551,560-618`). Do not rebuild the older root as current.
+- Keep one `HistoricalCandleService` and one `OptionChainSnapshotService` composed at application startup and shared with REST and MCP, as currently designed. **Thread the G0 `writeGuard` (`writeCoordinator ?? undefined`) into both services and their repositories** - **done offline** (`m5-composition.ts` passes `writeGuard` to both services; repositories assert writability); account for background `skipped: true` cycles and preserve the G0 ownership/drain ordering in the composition root. Do not rebuild the older root as current.
 - Register both providers without introducing duplicate service instances or duplicate request logic in routes/tools.
-- Keep explicit provider preference/selection behavior from the accepted WP6B decision. No FYERS default, no hidden â€œAutomaticâ€ option and no silent provider switch.
+- Keep explicit provider preference/selection behavior from the accepted WP6B decision. No FYERS default, no hidden “Automatic” option and no silent provider switch.
 - Preserve the local-owner boundary for configuration writes and manual capture actions.
 - Keep MCP on-demand requests read-only with respect to operational capture/schedule configuration.
 - Ensure the WebUI accurately reports no provider, missing credentials, expired credentials, unsupported field, entitlement failure, cooldown, no data, stale data and stored historical/snapshot coverage.
 - Verify API, WebUI and MCP see the same canonical persisted records and provider attribution.
-- Cover the one-time quote/depth, futures-catalogue import, futures-chain and BSE SENSEX paths from WP5Fâ€“WP5I through the same shared services/contracts; do not add route-local or UI-local provider parsing.
+- Cover the one-time quote/depth, futures-catalogue import, futures-chain and BSE SENSEX paths from WP5F–WP5I through the same shared services/contracts; do not add route-local or UI-local provider parsing.
 - Wire the on-demand quote/depth **dedicated read path** (§4.7, WP5F) so REST/MCP/WebUI receive a validated snapshot with `provider-rest` non-live provenance directly, with **no** live-store mutation (`track()`/`applyComponentUpdate()`/`applyProviderUpdate()` are not called) and no change to streaming selections or capture config. Verify the live-store revision and tracked set are unchanged after an on-demand read.
 - Verify option-chain snapshots persist the full `providerExtensions` map (§4.10) through the existing `envelope_json` column - no new DB structure - and that per-contract keys resolve to the correct option contract for both providers.
 
-### 7.8 WP5F â€” One-time (on-demand) quote and market depth
+### 7.8 WP5F — One-time (on-demand) quote and market depth
 
 Expected work:
 
-- Add read-only on-demand quote/depth retrieval for both providers using the official endpoints in Â§4.7: Upstox `GET /v3/market-quote/quotes` (â‰¤500 keys, includes top-5 depth); FYERS `GET /data/quotes` (â‰¤50 symbols) / `POST /data/quotes` (â‰¤50 Standard, 1,000 Prime) and `GET /data/depth` (max 1 symbol, `ohlcv_flag=1`, five levels plus `oi`/`pdoi`/`oipercent`).
-- Obtain the current credential at request time (Â§7.2.1); batch within documented limits; check every per-symbol status; surface `s=error`/no-data honestly.
+- Add read-only on-demand quote/depth retrieval for both providers using the official endpoints in §4.7: Upstox `GET /v3/market-quote/quotes` (<=500 keys, includes top-5 depth); FYERS `GET /data/quotes` (<=50 symbols) / `POST /data/quotes` (<=50 Standard, 1,000 Prime) and `GET /data/depth` (max 1 symbol, `ohlcv_flag=1`, five levels plus `oi`/`pdoi`/`oipercent`).
+- Obtain the current credential at request time (§7.2.1); batch within documented limits; check every per-symbol status; surface `s=error`/no-data honestly.
 - Map to canonical `quote`/`depth` components with `provider-rest` provenance and receipt time. Do not persist per-tick data, do not mutate streaming selections or snapshot-capture config, and keep MCP on-demand reads read-only with respect to operational settings.
 - Preserve absent fields (especially index volume/depth and FYERS quote OI); never synthesize values or claim a REST snapshot is a streaming update.
 - **Use the dedicated on-demand read path defined in §4.7, not the live store.** `MarketDataService` tracks only selected instruments and `ComponentStore.applyUpdate()` throws `UntrackedInstrumentError` for untracked IDs; temporarily tracking an on-demand instrument would mutate the owner's selection and let `ComponentStore.select()` label the REST result `LIVE`. The on-demand service must validate the provider response against shared contracts and return the snapshot **directly** to REST/MCP/WebUI without calling `track()`, `applyComponentUpdate()` or `applyProviderUpdate()`, without emitting through `LiveEventHub`/SSE, and with explicit `provider-rest` **non-live** provenance (for example `Provenance.notes = "on-demand REST snapshot; not a streaming observation"`). If any shared storage is used, it must be a separate, explicitly marked non-live read model - never the live component store.
@@ -750,7 +729,7 @@ Expected work:
 
 **Real acceptance:** one-time quote and depth for an instrument **not** in the streaming selections return real values through REST/WebUI/MCP with correct provenance and no selection change; documented limits and errors are surfaced truthfully.
 
-### 7.9 WP5I â€” Futures catalogue import (prerequisite for WP5G/WP5H)
+### 7.9 WP5I — Futures catalogue import (prerequisite for WP5G/WP5H)
 
 **Why this package exists (blocking dependency):** the current master importers import options only. `packages/market-core/src/sync/upstox-master.ts:146-160` accepts CE/PE options and skips non-CE/PE rows at `:150`, so `FUTIDX` (**index futures**) and `FUTSTK` (**stock futures**) never enter the catalogue. `packages/market-core/src/sync/fyers-master.ts:144-156` accepts only `optType === "CE" | "PE"` and skips futures (`optType === "XX"`) at `:155`. WP5G's Upstox chain derivation and WP5H's SENSEX `FUTIDX` verification therefore have no canonical futures instruments to resolve. This package must complete before either of them can meet real acceptance.
 
@@ -770,7 +749,7 @@ Expected work:
 
 **Real acceptance:** futures rows for at least one index future and one stock future from each provider master are imported with exact identity/mapping and source-driven contract metadata; SENSEX `FUTIDX` rows are present where the provider supplies them; gaps are reported honestly. This is the prerequisite for WP5G and WP5H - if it fails, those packages are marked NOT AVAILABLE rather than passed with derived data.
 
-### 7.10 WP5G â€” Futures-chain data
+### 7.10 WP5G — Futures-chain data
 
 Expected work:
 
@@ -782,7 +761,7 @@ Expected work:
 
 **Real acceptance:** a futures chain for at least one index and one stock underlying (and SENSEX where mapped) returns real contracts with honest derivation and attribution.
 
-### 7.11 WP5H â€” BSE SENSEX and supported derivatives coverage
+### 7.11 WP5H — BSE SENSEX and supported derivatives coverage
 
 Expected work:
 
@@ -799,29 +778,31 @@ Expected work:
 
 ## 8. Implementation sequence and dependencies
 
-The sequence is deliberately **build both providers first, connect every data path, test everything offline, then verify once against real providers**. Do not give an agent a single broad instruction to â€œfinish all provider integrationâ€ without package-level acceptance gates, and do not perform a streaming-only live test followed by a later REST exercise.
+> **Historical (completed offline):** rows 0-12 below were implemented offline (see revision 7 and PROJECT_STATUS §11/§13). They are retained as the build record. The remaining sequence is: credential/entitlement preflight -> migration-state confirmation (0008 applied) -> ONE coordinated G4 real-provider verification -> coverage/parity closeout. Do not rebuild completed work packages.
+
+The sequence is deliberately **build both providers first, connect every data path, test everything offline, then verify once against real providers**. Do not give an agent a single broad instruction to "finish all provider integration" without package-level acceptance gates, and do not perform a streaming-only live test followed by a later REST exercise.
 
 | Order | Work package | Main output | Dependency / gate |
 |---:|---|---|---|
 | 0 | **Preflight and evidence refresh** | Exact current local baseline, updated official API/SDK facts, field/mapping gap list, smoke-basket fixtures and sanitized evidence process | No code changes. Must precede implementation. |
-| 1 | **G1 Upstox driver bridge** | Production-compatible Upstox `StreamingDriver` implementation using existing adapter and the default bundle (Â§6.2) | Existing M4 Stage B; deterministic driver tests pass. Production lock remains in place. |
+| 1 | **G1 Upstox driver bridge** | Production-compatible Upstox `StreamingDriver` implementation using existing adapter and the default bundle (§6.2) | Existing M4 Stage B; deterministic driver tests pass. Production lock remains in place. |
 | 2 | **G2 FYERS driver bridge** | Production-compatible FYERS `StreamingDriver` implementation using existing adapter and the default bundle | Existing M4 Stage C; Bun SDK compatibility and deterministic tests pass. Production lock remains in place. |
 | 3 | **G3 production composition wiring** | Both drivers wired to the existing coordinator/supervisors; G0 ownership/drain ordering preserved | Offline only; locked boundary retained until row 13. |
-| 4 | **WP5A Upstox history** | Upstox historical provider wired to the shared M5 service; request-time credential retrieval | Rows 1â€“3 complete; deterministic offline tests pass. |
-| 5 | **WP5B FYERS history** | FYERS historical provider wired; request-time credential retrieval; shared cooldown preserved | Rows 1â€“3 complete; deterministic offline tests pass. |
-| 6 | **WP5C Upstox option chain** | Upstox option-chain provider wired; field disposition per Â§4.10 | Rows 1â€“3 complete; deterministic offline tests pass. |
-| 7 | **WP5D FYERS option chain** | FYERS option-chain provider wired; exact expiry selection; shared cooldown preserved | Rows 1â€“3 complete; deterministic offline tests pass. |
-| 8 | **WP5F one-time quote/depth** | On-demand quote/depth for non-subscribed instruments through shared contracts | Rows 1â€“3 complete; deterministic offline tests pass. |
-| 9 | **WP5I futures catalogue import** | `FUTIDX`/`FUTSTK` (index/stock futures) and FYERS `XX` futures rows imported with canonical identity, exact expiry/strike/lot/tick and fail-closed validation | Rows 1â€“3 complete; deterministic offline tests pass. **Must precede rows 10 and 11.** |
-| 10 | **WP5G futures chain** | Futures-chain data for supported underlyings, with honest Upstox derivation | Row 9 complete (futures rows exist in the catalogue); rows 1â€“3 complete; deterministic offline tests pass. |
-| 11 | **WP5H BSE SENSEX coverage** | Verified SENSEX/SENSEX-derivative mappings and scope enforcement, including monthly-only SENSEX futures | Row 9 complete for SENSEX FUTIDX; rows 1â€“3 complete; deterministic offline tests pass. |
-| 12 | **WP5E catalogue, API/UI/MCP parity and M5 closeout** | Proven mappings, accurate availability, storage/restart evidence, coverage report | Rows 4â€“11 and catalogue gap analysis complete; all paths tested offline. |
+| 4 | **WP5A Upstox history** | Upstox historical provider wired to the shared M5 service; request-time credential retrieval | Rows 1–3 complete; deterministic offline tests pass. |
+| 5 | **WP5B FYERS history** | FYERS historical provider wired; request-time credential retrieval; shared cooldown preserved | Rows 1–3 complete; deterministic offline tests pass. |
+| 6 | **WP5C Upstox option chain** | Upstox option-chain provider wired; field disposition per §4.10 | Rows 1–3 complete; deterministic offline tests pass. |
+| 7 | **WP5D FYERS option chain** | FYERS option-chain provider wired; exact expiry selection; shared cooldown preserved | Rows 1–3 complete; deterministic offline tests pass. |
+| 8 | **WP5F one-time quote/depth** | On-demand quote/depth for non-subscribed instruments through shared contracts | Rows 1–3 complete; deterministic offline tests pass. |
+| 9 | **WP5I futures catalogue import** | `FUTIDX`/`FUTSTK` (index/stock futures) and FYERS `XX` futures rows imported with canonical identity, exact expiry/strike/lot/tick and fail-closed validation | Rows 1–3 complete; deterministic offline tests pass. **Must precede rows 10 and 11.** |
+| 10 | **WP5G futures chain** | Futures-chain data for supported underlyings, with honest Upstox derivation | Row 9 complete (futures rows exist in the catalogue); rows 1–3 complete; deterministic offline tests pass. |
+| 11 | **WP5H BSE SENSEX coverage** | Verified SENSEX/SENSEX-derivative mappings and scope enforcement, including monthly-only SENSEX futures | Row 9 complete for SENSEX FUTIDX; rows 1–3 complete; deterministic offline tests pass. |
+| 12 | **WP5E catalogue, API/UI/MCP parity and M5 closeout** | Proven mappings, accurate availability, storage/restart evidence, coverage report | Rows 4–11 and catalogue gap analysis complete; all paths tested offline. |
 | 13 | **G4 ONE coordinated real-provider verification** | Both providers and all supported data types verified in a single authorized session; canonical component evidence; safe reconnect and status | Separate explicit Stage G authorization; independent review before locked-boundary change. |
 | 14 | **Final data integration acceptance** | Signed-off coverage matrix; no unverified item mislabeled supported; WebUI/API/MCP parity confirmed; M4/M5 statuses reconciled | Full regression, end-to-end verification and independent review. |
 
 **Why this order:** build and review both streaming integrations first, then import the futures catalogue (row 9) before attempting futures-chain derivation or SENSEX futures verification (rows 10-11), and connect every quote/depth/history/option-chain/futures-chain path. Test all of them offline so failures can be attributed to the correct SDK, credentials, mapping or feed. Only when the complete integration is ready and reviewed is **one** coordinated real-provider verification performed across both providers and all supported data types. The shared coordinator already exists to support simultaneous operation; do not simplify the test by bypassing it.
 
-> **Post-baseline note (2026-11-27):** the completed G0 catalog-refresh programme is a prerequisite already satisfied at HEAD `049fe841` â€” its write-coordinator/503 contract and composition-root ordering (Â§6.3, Â§7.7) must be preserved by every row above. No work package is invalidated; rows 3â€“13 need 503-retry-aware verification.
+> **Post-baseline note (2026-11-27):** the completed G0 catalog-refresh programme is a prerequisite already satisfied at HEAD `049fe841` — its write-coordinator/503 contract and composition-root ordering (§6.3, §7.7) must be preserved by every row above. No work package is invalidated; rows 3–13 need 503-retry-aware verification.
 
 ---
 
@@ -888,7 +869,7 @@ This is not a request to rebuild the catalogue wholesale. It is a bounded verifi
 
 ### 10.2 Real-provider verification (separate from mocks)
 
-This is **one coordinated verification** (G4, row 13 of Â§8) covering both providers and all supported data types in a single authorized session. It happens only after every path is complete, reviewed and passing offline. Do not record a streaming-only live pass and treat the REST paths as a later, separate exercise.
+This is **one coordinated verification** (G4, row 13 of §8) covering both providers and all supported data types in a single authorized session. It happens only after every path is complete, reviewed and passing offline. Do not record a streaming-only live pass and treat the REST paths as a later, separate exercise.
 
 For each provider record:
 
@@ -966,21 +947,21 @@ Do not put tokens, cookies, auth codes, app secrets, `Authorization` headers, si
 
 **Catalog-write contention (G0)**
 
-- Apply the authoritative contention scenario in Â§10.1 and the programme-exit check in Â§13 to every live path above: a 503 `CATALOG_WRITE_BUSY` / background `skipped: true` during refresh is retried after the refresh completes and is never misclassified as a provider or entitlement failure.
+- Apply the authoritative contention scenario in §10.1 and the programme-exit check in §13 to every live path above: a 503 `CATALOG_WRITE_BUSY` / background `skipped: true` during refresh is retried after the refresh completes and is never misclassified as a provider or entitlement failure.
 
 ### 10.4 Project-level verification commands
 
 At implementation time, OpenCode must inspect `package.json` scripts and existing test conventions first. Run the appropriate targeted provider tests, relevant market/API/WebUI/MCP tests, `bun run typecheck`, `bun run build`, the full test suite and `git diff --check`. Report exact commands and actual outcomes. Do not present local test results as CI results, and do not state that real connectivity passed if only mocks ran.
 
-> **Current baseline (2026-11-27):** at HEAD `3c34fba` the declared runtime is **Bun 1.4.5** (`package.json:5`, commit `3d40441`) and the local full suite is **1253 pass / 0 fail** (14 new G0 test files added since this plan's baseline; recorded in `docs/G0_CHILD_PROCESS_ARCHITECTURE_PLAN.md:31`). The plan's original baseline figures (Bun 1.4.4, 1115 pass / 0 fail at `28a2f34`) are historical. All results are local/agent-reported, not CI.
+> **Baseline history (local, not CI):** `28a2f34` = 1115 pass / 0 fail (Bun 1.4.4); `3c34fba` = 1253 pass / 0 fail (Bun 1.4.5); `50c7619` = 1590 pass / 0 fail (1604 with hardening follow-up); 2026-11-29 = 1578 pass / 0 fail; 2026-12-08 HEAD `5b216e1` = **1679 pass / 0 fail** (133 files). Always re-run and record the exact commands/results at implementation time; never present local results as CI.
 
 ---
 
 ## 11. Security, reliability and operational constraints
 
 1. **Read-only/data-only only.** Continue using the approved Upstox Analytics Token and FYERS non-trading/data-only app. Do not introduce trading scopes or order APIs. FYERS auth docs note SEBI retail-algo regulation changes effective **1 Apr 2026**; re-verify the data-only arrangement under the post-April-2026 rules before live activation and record the result (§5.2, §17).
-2. **Credential boundary.** Credentials remain in the encrypted store and are used by backend adapters. REST adapters obtain the current credential at request time (Â§7.2.1); no token is frozen in a long-lived adapter. No token in WebUI JavaScript, MCP output, logs, screenshots, fixture names or plan files.
-3. **No hidden activation switch.** The production locked-driver boundary remains locked until the separate Stage G authorization and reviewed activation change. A documentation/plan task is not permission to activate providers.
+2. **Credential boundary.** Credentials remain in the encrypted store and are used by backend adapters. REST adapters obtain the current credential at request time (§7.2.1); no token is frozen in a long-lived adapter. No token in WebUI JavaScript, MCP output, logs, screenshots, fixture names or plan files.
+3. **No hidden activation switch.** The Upstox-streaming and REST/M5 locked-driver boundary remains locked until the separate Stage G authorization and reviewed activation change (FYERS streaming is already live in composition and must not be broadened without that authorization). A documentation/plan task is not permission to activate providers.
 4. **Single reconnect owner.** The existing Stage F supervisor owns reconnect/backoff/driver retirement. Provider SDK auto-reconnect must not create a second retry state machine. On FYERS credential rotation, perform an orderly shutdown, bump generation and **retire the whole MarketHubTS API process** (the single process owning both supervisors, Hono REST/SSE and MCP; §7.2.1) - the SDK singleton cannot be recreated in-process with a new token; construct it once in the restarted process, re-register listeners and let the supervisor own retries there. Never reuse a stale token or leave orphaned listeners, and do not claim an in-process singleton-recreation fix without proof.
 5. **Provider isolation (ordinary failures).** For ordinary per-provider failures (unconfigured, rate-limited, disconnected, missing mapping), an Upstox failure must not affect FYERS and vice versa; one missing provider mapping does not make the canonical instrument globally unavailable. **Exception:** FYERS token rotation/expiry requires a full API-process restart (§7.2.1), so both providers disconnect and reconnect on startup - do not claim Upstox streams uninterrupted during that window. This is an accepted availability trade-off, not a defect.
 6. **Rate/plan limits.** Use observed/account-specific provider capacity and official current docs. Do not hardcode Prime entitlements or silently reduce the selected instrument set.
@@ -1020,7 +1001,7 @@ At implementation time, OpenCode must inspect `package.json` scripts and existin
 | Futures-chain asymmetry | Upstox has no dedicated futures-chain endpoint; FYERS does and documents `BSE:SENSEX-INDEX` | Derive Upstox chains from the master and label the derivation; do not claim native endpoint parity. |
 | Futures absent from catalogue (blocking) | Both master importers skip futures (`FUTIDX`/`FUTSTK` in Upstox, `XX` in FYERS), so WP5G/WP5H have no instruments to resolve | Complete WP5I first; if it fails, mark WP5G/WP5H NOT AVAILABLE rather than passing derived data. |
 | BSE SENSEX coverage | SENSEX derivatives may be absent or partially mapped in a provider master; futures are monthly-only while options include weeklies | Verify exact mappings; enforce the SENSEX-only BSE boundary and the futures/options cycle asymmetry; publish gaps. |
-| Token rotation in long-lived adapters | A fixed constructor token becomes stale after daily FYERS rotation; the SDK singleton keeps single-slot listeners, `close()` does not detach them, and `getInstance()` returns the same object even with a different token | Fetch the current credential at request time (Â§7.2.1); on rotation perform an orderly shutdown, bump generation and **restart the whole MarketHubTS API process** (both supervisors share it) - the SDK cannot be recreated in-process; construct it once in the restarted process, re-register listeners and let the supervisor own retries. No in-process fix is claimed without proof. |
+| Token rotation in long-lived adapters | A fixed constructor token becomes stale after daily FYERS rotation; the SDK singleton keeps single-slot listeners, `close()` does not detach them, and `getInstance()` returns the same object even with a different token | Fetch the current credential at request time (§7.2.1); on rotation perform an orderly shutdown, bump generation and **restart the whole MarketHubTS API process** (both supervisors share it) - the SDK cannot be recreated in-process; construct it once in the restarted process, re-register listeners and let the supervisor own retries. No in-process fix is claimed without proof. |
 | Corporate-action interpretation | Exchange-adjusted strikes/lots and provider-specific history adjustment can make a stored series non-continuous across an ex-date | State the raw-data/no-adjustment boundary (§3.2, §4.4); never silently rewrite or splice; any adjustment model requires a separate product decision. |
 | Settlement-mode confusion | Physical settlement of stock derivatives creates delivery obligations outside this product; final settlement price is separate from the last traded price | State the market-data-only boundary (§3.2); never infer settlement outcome from stored candles/snapshots. |
 | On-demand REST mislabelled as live | `MarketDataService` tracks only selected instruments and `ComponentStore` rejects untracked updates; temporarily tracking an on-demand instrument would mutate selections and let `select()` mark a REST snapshot `LIVE` | Use the dedicated non-live read path (§4.7, WP5F); assert no live-store mutation and `provider-rest` non-live provenance; never emit through SSE as a live tick. |
@@ -1036,7 +1017,7 @@ At implementation time, OpenCode must inspect `package.json` scripts and existin
 
 Do not close this programme until every required row below is either **PASS** with evidence or explicitly marked **NOT AVAILABLE / NOT ENTITLED / OUT OF SCOPE** with the reason. Unknown must never be silently converted to PASS.
 
-### M4 Stage G
+### M4 Stage G — offline implementation complete; live verification gated
 
 - [ ] Upstox production driver follows the existing `StreamingDriver` lifecycle and uses the existing adapter.
 - [ ] FYERS production driver follows the same lifecycle and uses the existing adapter.
@@ -1049,12 +1030,12 @@ Do not close this programme until every required row below is either **PASS** wi
 - [ ] Provider isolation for ordinary failures, rate-limit handling, token expiry, reconnect, stale callback rejection and shutdown pass. FYERS rotation is verified as a full API-process restart with both providers reconnecting; uninterrupted Upstox streaming during FYERS rotation is **not** claimed.
 - [ ] REST snapshot, SSE, WebUI and MCP read paths agree with canonical service state.
 - [ ] Sanitized live fixtures and repeatable regression tests exist.
-- [ ] The default streaming data bundle (Â§6.2) is the sole source of component requirements; no per-component UI selector was introduced.
+- [ ] The default streaming data bundle (§6.2) is the sole source of component requirements; no per-component UI selector was introduced.
 - [ ] Both providers and all supported data types were verified in **ONE** coordinated real-provider session (no streaming-only live test followed by a later REST exercise).
 - [ ] Independent review is clean and Stage G acceptance evidence is recorded.
 - [ ] Stage G activation preserves the G0 catalog-refresh composition/ownership/drain ordering (see the programme-level contention check below).
 
-### M5 Phase 4B
+### M5 Phase 4B — offline implementation complete; live verification gated
 
 - [ ] Upstox historical provider is wired to `HistoricalCandleService` and real history is verified.
 - [ ] FYERS historical provider is wired and real history is verified.
@@ -1068,7 +1049,7 @@ Do not close this programme until every required row below is either **PASS** wi
 - [ ] Local-owner boundaries, explicit provider selection and read-only behavior remain intact.
 - [ ] WP5I has imported `FUTIDX`/`FUTSTK` (index/stock futures) and FYERS `XX` futures rows with canonical identity, exact expiry/strike/lot/tick and fail-closed validation; no regression to CE/PE option import.
 - [ ] One-time quote/depth for non-subscribed instruments, futures-chain data (dependent on WP5I), and BSE SENSEX/SENSEX-derivative coverage are verified where supported; monthly-only SENSEX futures are not conflated with weekly SENSEX options; out-of-scope BSE derivatives are excluded.
-- [ ] All REST adapters obtain the current credential at request time (Â§7.2.1); on FYERS rotation an orderly API shutdown is performed, the generation is bumped and the **whole MarketHubTS API process is retired and restarted** (not just the SDK instance), the singleton constructed once in the restarted process with listeners re-registered, and retries owned by the supervisor - no stale token, orphaned listener or unproven in-process singleton-recreation claim.
+- [ ] All REST adapters obtain the current credential at request time (§7.2.1); on FYERS rotation an orderly API shutdown is performed, the generation is bumped and the **whole MarketHubTS API process is retired and restarted** (not just the SDK instance), the singleton constructed once in the restarted process with listeners re-registered, and retries owned by the supervisor - no stale token, orphaned listener or unproven in-process singleton-recreation claim.
 - [ ] On-demand quote/depth uses the dedicated non-live read path (§4.7): no live-store mutation, streaming selections unchanged, `provider-rest` non-live provenance on every returned snapshot, no SSE live event.
 - [ ] Every documented option-chain provider-specific field is preserved in `providerExtensions` under the correct per-contract key (§4.10), persists in `envelope_json`, and no documented field is silently discarded.
 - [ ] Coverage tuples and reconciliation scope include `STOCK_FUTURE`/`INDEX_FUTURE` in `NSE_FO` and `INDEX_FUTURE` only in `BSE_FO` for both providers (BSE stock futures out of scope per `PRODUCT_REQUIREMENTS.md` §4.2; NSE_FO retains `STOCK_FUTURE`); futures-only underlyings are imported; a stale futures mapping retires from a validated complete snapshot with no false removals of option/cash/futures mappings.
@@ -1095,17 +1076,19 @@ Only after the above gates pass should the roadmap mark M4 Stage G and M5 Phase 
 
 ## 14. Recommended first coding assignment
 
-**Start with WP0 (preflight) followed by G1 (Upstox production driver bridge), not M7 and not a simultaneous broad rewrite.**
+**Superseded (2026-12-08):** WP0/G1-G3 and WP5A-WP5I are implemented offline. The next authorized action is preflight (credentials/entitlements, migration state, sanitized evidence process) followed by the ONE coordinated G4 real-provider verification - not a rebuild. Do not start M7 before that verification.
+
+> **Historical rationale (pre-revision-7, not an instruction):** the reasoning below explains the original G1-first sequencing. It is superseded by the note above and must not be followed as a coding assignment.
 
 Why:
 
 - Upstox has the earlier M4 Stage B stream adapter and a documented market-data SDK path.
-- The first task can be bounded around the actual difference between `UpstoxMarketDataStream` and `StreamingDriver`, using the default bundle (Â§6.2) as the component-requirement source.
+- The first task can be bounded around the actual difference between `UpstoxMarketDataStream` and `StreamingDriver`, using the default bundle (§6.2) as the component-requirement source.
 - It reuses the coordinator/supervisor/canonical service already in the app.
 - G2 (FYERS) follows against the same proven driver lifecycle, with its SDK runtime-specific uncertainties handled independently.
-- Only after both bridges and every data path (WP5Aâ€“WP5H plus WP5I) are complete and tested offline is the single coordinated real-provider verification (G4) authorized. WP5I (futures catalogue import, §7.9) is a bounded, source-driven prerequisite that must be assigned before WP5G/WP5H; it can be prepared during preflight but is not part of the first G1 assignment.
+- Only after both bridges and every data path (WP5A–WP5H plus WP5I) are complete and tested offline is the single coordinated real-provider verification (G4) authorized. WP5I (futures catalogue import, §7.9) is a bounded, source-driven prerequisite that must be assigned before WP5G/WP5H; it can be prepared during preflight but is not part of the first G1 assignment.
 
-The first implementation task should be an OpenCode assignment for **G1 only**, with G0 preflight evidence included in its report. It should not activate real production connections unless the separate Stage G authorization has been given. The coding agent must not be asked to implement G2, WP5Aâ€“WP5H, WP5I, M7 or the entire programme in one assignment.
+Historically, the first implementation task was an OpenCode assignment for **G1 only**, with G0 preflight evidence included in its report. (Superseded: G1 is implemented offline; see the note above.) It should not activate real production connections unless the separate Stage G authorization has been given. The coding agent must not be asked to implement G2, WP5A–WP5H, WP5I, M7 or the entire programme in one assignment.
 
 ---
 
@@ -1113,18 +1096,18 @@ The first implementation task should be an OpenCode assignment for **G1 only**, 
 
 Every future OpenCode implementation assignment must contain all 12 Project Manager Protocol points:
 
-1. **Objective** â€” one bounded outcome.
-2. **Verified current state** â€” exact files, current behavior and evidence from the local checkout.
-3. **Exact scope** â€” included behavior only.
-4. **Architectural direction** â€” chosen approach and invariants in this plan.
-5. **Files/components allowed to change** â€” actual known paths plus justified new files.
-6. **Protected areas** â€” `main`, locked activation boundary until authorized, accepted M1â€“M6 behavior, unrelated user changes and credentials.
-7. **Non-goals** â€” no unrelated refactor, no M7, no trading, no surprise dependencies.
-8. **Acceptance criteria** â€” observable behavior, provider evidence and failure states.
-9. **Required tests** â€” targeted provider tests plus relevant regressions.
-10. **Verification instructions** â€” real commands, local vs live evidence, exact pass/fail expectations.
-11. **Expected report** â€” files, diff, commands/results, limitations, `git status`, complete/incomplete/unverified items.
-12. **Option and Metadata Impact Assessment** â€” all 18 questions below, answered before implementation.
+1. **Objective** — one bounded outcome.
+2. **Verified current state** — exact files, current behavior and evidence from the local checkout.
+3. **Exact scope** — included behavior only.
+4. **Architectural direction** — chosen approach and invariants in this plan.
+5. **Files/components allowed to change** — actual known paths plus justified new files.
+6. **Protected areas** — `main`, locked activation boundary until authorized, accepted M1–M6 behavior, unrelated user changes and credentials.
+7. **Non-goals** — no unrelated refactor, no M7, no trading, no surprise dependencies.
+8. **Acceptance criteria** — observable behavior, provider evidence and failure states.
+9. **Required tests** — targeted provider tests plus relevant regressions.
+10. **Verification instructions** — real commands, local vs live evidence, exact pass/fail expectations.
+11. **Expected report** — files, diff, commands/results, limitations, `git status`, complete/incomplete/unverified items.
+12. **Option and Metadata Impact Assessment** — all 18 questions below, answered before implementation.
 
 No coding assignment is authorized merely by the existence of this plan. The owner must authorize each bounded implementation task. Commit/push, merge/rebase, destructive Git operations and production database changes require separate authorization.
 
@@ -1136,7 +1119,7 @@ This programme primarily activates existing provider capabilities and consumes e
 
 | # | Required question | Answer / decision |
 |---:|---|---|
-| 1 | What new selectable options, capabilities, entities or configuration fields are introduced? | No new provider identity and **no per-component streaming selector** â€” the default bundle (Â§6.2) is fixed. It activates existing UPSTOX/FYERS streaming, historical, option-chain, one-time quote/depth and futures-chain capabilities. Any genuinely missing field/depth capability must be identified in G0 and proposed as a narrow shared-contract extension before implementation. |
+| 1 | What new selectable options, capabilities, entities or configuration fields are introduced? | No new provider identity and **no per-component streaming selector** — the default bundle (§6.2) is fixed. It activates existing UPSTOX/FYERS streaming, historical, option-chain, one-time quote/depth and futures-chain capabilities. Any genuinely missing field/depth capability must be identified in G0 and proposed as a narrow shared-contract extension before implementation. |
 | 2 | Who owns the source of truth? | `@markethub/contracts` owns fixed provider IDs, canonical field/component schemas and capability contracts; broker adapters own provider protocol mappings; `ProviderRegistry`/provider adapters own runtime provider state; `CatalogRepository` and master refresh own instrument mappings; M5 settings/repositories own persisted history/snapshot configuration. |
 | 3 | Are values shared enums, backend capabilities, domain data or user-managed values? | Provider IDs and component/field types are shared contracts; actual provider capability/availability is backend runtime metadata; instrument/contract/expiry choices are changing domain data; selected subscriptions and snapshot capture configuration are owner-managed backend-persisted values. |
 | 4 | How do consumers obtain them? | WebUI/REST/MCP consume existing API/service contracts or shared-package schemas. Provider adapters translate backend-owned contracts. No independent frontend option list. |
@@ -1153,7 +1136,7 @@ This programme primarily activates existing provider capabilities and consumes e
 | 15 | Domain-data discovery impact? | Instrument and expiry lists remain catalogue APIs with existing bounded/paginated behavior. Never copy exchange contracts, symbols or expiries into React constants. |
 | 16 | Configuration persistence impact? | Existing WebUI-owned subscription and snapshot capture settings remain authoritative. MCP on-demand reads/fetches must not silently alter them. Credentials remain encrypted and local-owner protected. |
 | 17 | Forward compatibility? | Adding a capability must originate in shared/backend-owned metadata and be surfaced by existing consumer discovery. It must not require editing duplicated front-end provider or field arrays. Provider-specific mapping remains adapter-local. |
-| 18 | Dependency direction / circular imports? | Keep contracts as dependency-light leaves; provider adapters depend on contracts/market-core interfaces as already designed; app composes adapters/services; no market-core â†’ app or contracts â†’ consumer runtime dependency. Use `import type` where needed. |
+| 18 | Dependency direction / circular imports? | Keep contracts as dependency-light leaves; provider adapters depend on contracts/market-core interfaces as already designed; app composes adapters/services; no market-core → app or contracts → consumer runtime dependency. Use `import type` where needed. |
 
 ---
 
@@ -1161,7 +1144,7 @@ This programme primarily activates existing provider capabilities and consumes e
 
 These are bounded engineering verification tasks, not reasons to defer the whole programme:
 
-1. Does the pinned FYERS SDK operate correctly under the exact Bun version on Windows (**Bun 1.4.5** per `package.json:5`, aligned in `3d40441`; this plan's baseline was 1.4.4), including Data Socket open, event callbacks, close and reconnect? If not, identify the smallest safe provider-package correction and seek approval before changing dependencies/runtime.
+1. Does the pinned FYERS SDK operate correctly under the exact Bun version on Windows (**Bun 1.4.5** per `package.json` `packageManager`; current local baseline 1679 pass / 0 fail at `5b216e1`, 2026-12-08, not CI), including Data Socket open, event callbacks, close and reconnect? If not, identify the smallest safe provider-package correction and seek approval before changing dependencies/runtime.
 2. Official FYERS samples evidence 10-digit epoch **seconds** (`last_traded_time: 1690953622`, depth `ltt: 1622184920`, quotes `tt: "1691020800"`). Confirm on a live sample before promoting to a canonical timestamp; until then use seconds as the evidenced default with receipt-time fallback for ambiguous frames, and do not guess milliseconds.
 3. Which exact Upstox feed modes provide each of OI, IV, Greeks, depth levels and extra `eFeedDetails` fields for the real account? Mode descriptions/examples are not sufficient proof of account access.
 4. Are the user's actual Upstox Analytics Token and FYERS data-only app entitled for all intended active history, chain and streaming surfaces? What is the actual Upstox Plus status for expired endpoints and FYERS plan for data socket/history quotas?
@@ -1178,6 +1161,11 @@ These are bounded engineering verification tasks, not reasons to defer the whole
 15. Do `UPSTOX_COVERAGE` and `FYERS_COVERAGE` include `STOCK_FUTURE` and `INDEX_FUTURE` in their `NSE_FO` tuples and `INDEX_FUTURE` only in their `BSE_FO` tuples (BSE stock futures out of scope per `PRODUCT_REQUIREMENTS.md` §4.2; NSE_FO retains `STOCK_FUTURE`), with the reconciliation descriptor using the same tuples, so futures rows participate in complete-snapshot validation and stale-mapping retirement? Are underlyings referenced only by futures rows imported independently of option references, with tests proving no false removals (WP5I, §7.9)?
 16. Confirm that market-wide datasets - advance/decline, sector data, FII/DII, participant-wise OI, exchange reports and trading calendars - remain OUT of this programme (§3.2, §12), and that any incidental provider aggregate is retained only as attributed provider-specific metadata under §4.10 rather than promoted to a canonical dataset or new endpoint.
 17. Is the brief client-visible availability gap during a FYERS-rotation API-process restart acceptable for this single-local-owner product, and is client reconnection (REST/MCP/SSE/WebUI) verified honestly? The recorded decision is **yes - accepted trade-off, not a defect**: both supervisors share one API process, so Upstox does not stream uninterrupted during FYERS rotation; no separate FYERS worker is introduced because no required availability guarantee exists. Revisit only if a future product decision establishes a formal availability guarantee (§7.2.1, §10.3, §11, §12, §13).
+
+---
+
+18. Does the already-live FYERS streaming composition change the Stage G authorization boundary? Record explicitly: FYERS streaming is live in production composition while Upstox streaming and REST/M5 remain locked; any broadening (Upstox live, REST live) still requires the coordinated G4 authorization, and FYERS-live rollback criteria (return to locked without touching Upstox/REST) must be defined before verification.
+19. Do Workstream A (mapping history, migration 0008 deployed 2026-12-08) and Workstream B (child-process lifecycle S1-S5) require any migration or operational verification before activation? Confirm 0008 applied in the target DB, G0/Workstream-B drain and 503 behavior healthy, and no regression in catalog-refresh ownership during activation.
 
 ---
 
@@ -1200,8 +1188,8 @@ Only the files/packages required for the assigned work package, likely within:
 ### Protected unless explicitly approved
 
 - `main` and its current stable baseline.
-- The Stage G locked production boundary until its explicit authorization and independent review gate.
-- Accepted M1â€“M6 behavior, especially Stage F lifecycle/recovery, M6 real-HTTP protocol/conformance behavior, local-owner security and canonical subscription ownership.
+- The Stage G activation boundary until its explicit authorization and independent review gate (scoped: Upstox streaming and REST/M5 remain locked; FYERS streaming is already live in composition and must not be broadened without authorization).
+- Accepted M1–M6 behavior, especially Stage F lifecycle/recovery, M6 real-HTTP protocol/conformance behavior, local-owner security and canonical subscription ownership.
 - Existing user modifications, untracked files and local test evidence.
 - Credentials, production database contents and encryption key material.
 - Unrelated UI redesign, database redesign, dependency upgrades and M7 implementation.
@@ -1304,4 +1292,4 @@ This document is a plan, not an implementation grant. The local working tree was
 
 ## Final recommendation
 
-**The next coding task is G1 â€” Upstox production driver bridge, after a clean local preflight.** Then build the FYERS bridge on the same lifecycle, import the futures catalogue (WP5I) before any futures-chain or SENSEX-futures work, connect both providers' one-time quote/depth, historical, option-chain and futures-chain paths (including BSE SENSEX coverage with monthly-only futures), and test every path offline. Only then perform ONE coordinated, explicitly authorized real-provider verification across both providers and all supported data types, finish the coverage report, and confirm WebUI/API/MCP parity. Do not begin M7 until this programme is complete or every remaining provider limitation is explicitly accepted and documented.
+**The next coding task is G1 — Upstox production driver bridge, after a clean local preflight.** Then build the FYERS bridge on the same lifecycle, import the futures catalogue (WP5I) before any futures-chain or SENSEX-futures work, connect both providers' one-time quote/depth, historical, option-chain and futures-chain paths (including BSE SENSEX coverage with monthly-only futures), and test every path offline. Only then perform ONE coordinated, explicitly authorized real-provider verification across both providers and all supported data types, finish the coverage report, and confirm WebUI/API/MCP parity. Do not begin M7 until this programme is complete or every remaining provider limitation is explicitly accepted and documented.
