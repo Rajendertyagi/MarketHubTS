@@ -48,6 +48,16 @@ export interface CatalogSyncServiceOptions {
   disableDiagnosticRunRecording?: boolean;
 }
 
+/**
+ * Per-call hooks for `applyCompleteProviderSnapshot`. `onTransactionBegin` fires
+ * immediately before the atomic apply transaction starts, so callers can tell a
+ * pre-transaction failure (validation/scope) from an attempted-and-rolled-back
+ * apply (B2.3: applyAttempted/NOT_ATTEMPTED vs ROLLED_BACK).
+ */
+export interface ApplySnapshotHooks {
+  onTransactionBegin?: () => void;
+}
+
 interface AppliedBatch {
   conflicts: SyncConflict[];
   counts: CatalogSyncResult["counts"];
@@ -98,7 +108,8 @@ export class CatalogSyncService {
     reconciliation: ProviderReconciliationDescriptor,
     /** Parent-generated run ID (G0-B run-ID threading). Existing callers omit it
      * and keep the generated default; semantics are otherwise unchanged. */
-    runId?: string
+    runId?: string,
+    hooks: ApplySnapshotHooks = {}
   ): Promise<CatalogSyncResult> {
     const prepared = await this.prepareRun(rawBatch, runId);
     if ("errorResult" in prepared) return prepared.errorResult;
@@ -107,6 +118,7 @@ export class CatalogSyncService {
     // Deterministic scope: exact coverage tuples only, shared with the WP4B read path.
     runRecord.scopeJson = serializeProviderCoverageScope(reconciliation.coverage);
     try {
+      hooks.onTransactionBegin?.();
       const applied = await this.repo.transaction(async (tx) => {
         const result = await this.applyBatchInTx(tx, batch, runRecord, conflicts, reconciliation);
         const canReconcile =

@@ -21,7 +21,8 @@ export {
 export type {
   SharedFieldAnalysis, SharedDerivativeField, ProviderImportResult, UpstoxImportOptions,
   FyersImportOptions, FyersMasterFiles, FyersMasterSegment, ProviderImportReport, CompleteImportValidation,
-  CatalogMasterRefreshOptions, CatalogRefreshEvent, MasterFetch
+  CatalogMasterRefreshOptions, CatalogRefreshEvent, MasterFetch,
+  TxnSettledOutcome, PipelineSettledOutcome
 } from "./sync";
 export type {
   CatalogRepository, CatalogRepositoryTx, CatalogSyncRunRecord, DerivativeContractRecord, SyncService,

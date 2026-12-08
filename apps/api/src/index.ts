@@ -346,7 +346,7 @@ async function main() {
       });
       if (!reservation.ok) {
         return {
-          status: "FAILED", counts: {}, cancelled: false, applyAttempted: false,
+          status: "FAILED", counts: {}, cancelled: false, applyAttempted: false, committed: false, txnSettledOutcome: "NOT_ATTEMPTED", pipelineSettledOutcome: "FAILED_PRE_APPLY",
           error: `catalog write ownership unavailable: ${reservation.reason}`
         };
       }
@@ -365,15 +365,24 @@ async function main() {
             ...(terminal.sourceVersion ? { sourceVersion: terminal.sourceVersion } : {}),
             ...(terminal.conflicts ? { conflicts: terminal.conflicts } : {}),
             ...(terminal.error ? { error: terminal.error } : {}),
-            cancelled: false,
-            applyAttempted: true
+            cancelled: terminal.pipelineSettledOutcome === "CANCELLED_BEFORE_APPLY",
+            applyAttempted: terminal.applyAttempted,
+            committed: terminal.committed,
+            txnSettledOutcome: terminal.txnSettledOutcome,
+            pipelineSettledOutcome: terminal.pipelineSettledOutcome
           };
         }
         if (terminal?.type === "cancelled") {
-          return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted: false };
+          return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted: false, committed: false, txnSettledOutcome: "NOT_ATTEMPTED", pipelineSettledOutcome: "CANCELLED_BEFORE_APPLY" };
+        }
+        if (terminal?.type === "error") {
+          return {
+            status: "FAILED", counts: {}, cancelled: false, applyAttempted: false, committed: false, txnSettledOutcome: "NOT_ATTEMPTED", pipelineSettledOutcome: "FAILED_PRE_APPLY",
+            error: terminal.message ?? result.error ?? "child reported error"
+          };
         }
         return {
-          status: "FAILED", counts: {}, cancelled: false, applyAttempted: false,
+          status: "FAILED", counts: {}, cancelled: false, applyAttempted: false, committed: false, txnSettledOutcome: "NOT_ATTEMPTED", pipelineSettledOutcome: "FAILED_PRE_APPLY",
           error: result.error ?? "child produced no terminal result"
         };
       } finally {

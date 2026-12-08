@@ -69,7 +69,7 @@ export type ManagerEvent =
   | { type: "message"; runId: string; messageType: string }
   | { type: "ready"; runId: string; ready: ReadyMessage }
   | { type: "phase"; runId: string; phase: string }
-  | { type: "txn-settled"; runId: string; outcome: string; generation?: number }
+  | { type: "txn-settled"; runId: string; txnSettledOutcome: string; generation?: number }
   | { type: "exit"; runId: string; exit: ChildExitInfo }
   | { type: "settled"; runId: string; ok: boolean };
 
@@ -402,7 +402,7 @@ export class CatalogRefreshChildManager {
       this.emit({
         type: "txn-settled",
         runId: run.request.runId,
-        outcome: message.outcome,
+        txnSettledOutcome: message.txnSettledOutcome,
         ...(message.generation !== undefined ? { generation: message.generation } : {})
       });
     }
@@ -566,6 +566,15 @@ export class CatalogRefreshChildManager {
           run, ["result", "cancelled", "error"], this.pipelineExitTimeoutMs
         );
         ok = true;
+        // B5.3: ack exactly once for the accepted (first valid) terminal. Ack
+        // confirms receipt, not business success. Send failure is a protocol
+        // failure (B5.2): never substitute shutdown for ack in pipeline mode.
+        try {
+          proc.send({ type: "ack-complete", runId: request.runId });
+        } catch (caught) {
+          ok = false;
+          error = `ack-complete send failed: ${caught instanceof Error ? caught.message : String(caught)}`;
+        }
       } else {
         proc.send({ type: "ping", runId: request.runId });
         await this.waitForMessage(run, "pong", this.messageTimeoutMs);
@@ -575,7 +584,13 @@ export class CatalogRefreshChildManager {
       error = caught instanceof Error ? caught.message : String(caught);
     } finally {
       if (proc.exitCode === null) {
-        try { proc.send({ type: "shutdown", runId: request.runId }); } catch {}
+        if (this.mode === "pipeline" && terminal) {
+          // B5.3: terminal accepted. Acked -> child exits itself; ack-send
+          // failed -> child exits via bounded ack timeout (FAILED_EXITING).
+          // Never send shutdown as an ack substitute in pipeline mode.
+        } else {
+          try { proc.send({ type: "shutdown", runId: request.runId }); } catch {}
+        }
       }
       let exit: ChildExitInfo;
       let exitObserved = true;
@@ -631,7 +646,13 @@ export class CatalogRefreshChildManager {
       // while the child is still alive, so the old signal-only test would skip
       // recovery and let settlement release the permit. Include it explicitly.
       const unexpectedExit = !exitObserved || exit.signal !== null || (exit.code !== null && exit.code !== 0);
-      try {
+      // B5.3: one idempotent settleRun path (ownership, slot release, settled
+      // notification exactly once, before the next spawn).
+      let runSettled = false;
+      const settleRun = (): void => {
+        if (runSettled) return;
+        runSettled = true;
+        try {
         // Observe an unexpected exit FIRST, while the durable token still
         // exists, so recovery can verify run state before settlement clears it.
         if (unexpectedExit) {
@@ -643,12 +664,14 @@ export class CatalogRefreshChildManager {
       } catch {}
       // Only now — after exit is observed or an unrecoverable state is
       // recorded — may the slot be released and the next child be spawned.
-      this.active = null;
-      this.currentRunId = null;
-      this.totalMaxMessageBytes = Math.max(this.totalMaxMessageBytes, run.maxMessageBytes);
-      this.allProtocolErrors.push(...run.protocolErrors);
-      this.emit({ type: "settled", runId: request.runId, ok });
-      for (const waiter of this.settleWaiters.splice(0)) waiter();
+        this.active = null;
+        this.currentRunId = null;
+        this.totalMaxMessageBytes = Math.max(this.totalMaxMessageBytes, run.maxMessageBytes);
+        this.allProtocolErrors.push(...run.protocolErrors);
+        this.emit({ type: "settled", runId: request.runId, ok });
+        for (const waiter of this.settleWaiters.splice(0)) waiter();
+      };
+      settleRun();
       return {
         runId: request.runId,
         provider: request.provider,

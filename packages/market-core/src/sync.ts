@@ -21,4 +21,7 @@ export {
 } from "./sync/import-report";
 export type { ProviderImportReport, CompleteImportValidation } from "./sync/import-report";
 export { CatalogMasterRefresh } from "./sync/refresh";
-export type { CatalogMasterRefreshOptions, CatalogRefreshEvent, MasterFetch } from "./sync/refresh";
+export type {
+  CatalogMasterRefreshOptions, CatalogRefreshEvent, MasterFetch,
+  TxnSettledOutcome, PipelineSettledOutcome
+} from "./sync/refresh";

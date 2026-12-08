@@ -598,7 +598,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
       expect(parentBegins).toBe(0);
       const settled = harness.events.filter((e) => e.type === "txn-settled");
       expect(settled.length).toBe(1);
-      expect((settled[0] as { outcome: string }).outcome).toBe("COMMITTED");
+      expect((settled[0] as { txnSettledOutcome: string }).txnSettledOutcome).toBe("COMMITTED");
       expect(rowCount(harness.parent.sqlite, "canonical_instruments")).toBe(7); // P0 scope: BSE stock option + unreferenced BSE EQ excluded (WP5I FUTSTK still included)
     } finally {
       await harness.close();
@@ -836,7 +836,7 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
       const forcedRuns = await new SqliteCatalogRepository(harness.parent.db, harness.parent.sqlite).listSyncRuns();
       expect(forcedRuns.filter((r) => r.status === "COMPLETED").length).toBe(0);
       expect(harness.parent.sqlite.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-      expect(harness.events.some((e) => e.type === "txn-settled" && (e as { outcome: string }).outcome === "ROLLED_BACK")).toBe(true);
+      expect(harness.events.some((e) => e.type === "txn-settled" && (e as { txnSettledOutcome: string }).txnSettledOutcome === "ROLLED_BACK")).toBe(true);
     } finally {
       await harness.close();
     }
@@ -864,12 +864,19 @@ describe("G0-E — real acceptance (15 scenarios)", () => {
       expect(runs[0]!.runId).toBe(runId); // exact parent-generated ID
       const instrumentsBefore = rowCount(harness.parent.sqlite, "canonical_instruments");
       expect(instrumentsBefore).toBe(7); // P0 scope: BSE stock option + unreferenced BSE EQ excluded (WP5I FUTSTK still included)
-      expect(harness.events.some((e) => e.type === "txn-settled" && (e as { outcome: string }).outcome === "COMMITTED")).toBe(true);
+      expect(harness.events.some((e) => e.type === "txn-settled" && (e as { txnSettledOutcome: string }).txnSettledOutcome === "COMMITTED")).toBe(true);
 
-      // Simulated parent restart: token still names R; recovery finds the exact row.
+      // S3/B4: the suppressed result means the child waits the bounded ack
+      // timeout and exits 1 (FAILED_EXITING). The manager's unexpected-exit
+      // recovery therefore runs immediately, finds the exact COMPLETED row,
+      // decides COMMITTED and clears the token. A simulated restart then
+      // finds no token (NO_TOKEN) — and crucially does not re-apply below.
       const restarted = new CatalogWriteOwnership(harness.parent.sqlite, harness.dbPath);
-      expect(restarted.recover()).toEqual({ decision: "COMMITTED", runId, generation: 1 });
-      expect(rowCount(harness.parent.sqlite, "catalog_sync_runs")).toBe(1); // no re-apply
+      expect(restarted.recover()).toEqual({ decision: "NO_TOKEN" });
+      // No re-apply: exactly one COMPLETED row (asserted above). A parent
+      // FAILED diagnostic row (random UUID) may also exist under the B4
+      // ack-timeout exit; it is evidence, not a second apply.
+      expect((await new SqliteCatalogRepository(harness.parent.db, harness.parent.sqlite).listSyncRuns({ status: "COMPLETED" })).length).toBe(1);
       expect(rowCount(harness.parent.sqlite, "canonical_instruments")).toBe(instrumentsBefore);
       expect(findCommittedRun(harness.parent.sqlite, runId)!.status).toBe("COMPLETED");
 

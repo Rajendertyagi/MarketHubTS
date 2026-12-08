@@ -641,7 +641,7 @@ describe("G0 integration fixes (commit 2c22402)", () => {
       // The child rolled back inside BEGIN IMMEDIATE with diagnostics disabled.
       expect(rowCount(harness.parent.sqlite, "canonical_instruments")).toBe(0);
       expect(harness.events.some((e) =>
-        e.type === "txn-settled" && (e as { outcome: string }).outcome === "ROLLED_BACK"
+        e.type === "txn-settled" && (e as { txnSettledOutcome: string }).txnSettledOutcome === "ROLLED_BACK"
       )).toBe(true);
 
       // The parent persisted a FAILED diagnostic after settlement.

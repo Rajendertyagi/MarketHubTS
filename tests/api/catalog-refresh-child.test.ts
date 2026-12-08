@@ -345,6 +345,10 @@ describe("G0-A — child-process foundation", () => {
         runId: "race-run",
         status: "COMPLETED",
         counts: { instrumentsUpserted: 1 },
+        applyAttempted: true,
+        committed: true,
+        txnSettledOutcome: "COMMITTED",
+        pipelineSettledOutcome: "COMMITTED",
       });
 
       const result = await runPromise;

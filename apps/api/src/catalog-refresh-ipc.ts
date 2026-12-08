@@ -14,6 +14,10 @@
  */
 import { z } from "zod";
 import { providerIdSchema } from "@markethub/contracts";
+import type {
+  PipelineSettledOutcome as CorePipelineSettledOutcome,
+  TxnSettledOutcome as CoreTxnSettledOutcome
+} from "@markethub/market-core";
 
 /**
  * Hard bound on any single IPC message (bytes, JSON encoded).
@@ -25,6 +29,9 @@ import { providerIdSchema } from "@markethub/contracts";
  * messages are silently dropped and the parent reports a spurious exit.
  */
 export const MAX_IPC_MESSAGE_BYTES = 65_536;
+
+/** B5.2: bounded wait for parent ack-complete after a terminal is sent. */
+export const ACK_TIMEOUT_MS = 5_000;
 
 const runId = z.string().min(1).max(128);
 const dbPath = z.string().min(1).max(1024);
@@ -72,13 +79,20 @@ export const txnRefusedMessageSchema = z.object({
   reason: boundedText
 });
 
+/** B5.1: parent acknowledgement of an accepted terminal (receipt, not success). */
+export const ackCompleteMessageSchema = z.object({
+  type: z.literal("ack-complete"),
+  runId
+});
+
 export const parentMessageSchema = z.discriminatedUnion("type", [
   refreshMessageSchema,
   cancelMessageSchema,
   pingMessageSchema,
   shutdownMessageSchema,
   txnGrantedMessageSchema,
-  txnRefusedMessageSchema
+  txnRefusedMessageSchema,
+  ackCompleteMessageSchema
 ]);
 
 export type ParentMessage = z.infer<typeof parentMessageSchema>;
@@ -117,10 +131,40 @@ export const txnStartingMessageSchema = z.object({
   runId
 });
 
+export const txnSettledOutcomeSchema = z.enum([
+  "NOT_ATTEMPTED",
+  "COMMITTED",
+  "ROLLED_BACK",
+  "FAILED",
+  "FENCED",
+  "UNOBSERVED"
+]);
+
+export const pipelineSettledOutcomeSchema = z.enum([
+  "COMMITTED",
+  "FAILED_PRE_APPLY",
+  "CANCELLED_BEFORE_APPLY",
+  "ROLLED_BACK",
+  "FENCED",
+  "UNOBSERVED_TXN_SETTLEMENT"
+]);
+
+/* B2.1: the IPC schemas and the market-core types are one pinned definition.
+ * These compile-time checks fail the build if either side drifts. */
+type MutuallyAssignable<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+const _txnSettledPinned: MutuallyAssignable<
+  z.infer<typeof txnSettledOutcomeSchema>, CoreTxnSettledOutcome
+> = true;
+const _pipelineSettledPinned: MutuallyAssignable<
+  z.infer<typeof pipelineSettledOutcomeSchema>, CorePipelineSettledOutcome
+> = true;
+void _txnSettledPinned;
+void _pipelineSettledPinned;
+
 export const txnSettledMessageSchema = z.object({
   type: z.literal("txn-settled"),
   runId,
-  outcome: z.enum(["COMMITTED", "ROLLED_BACK", "FAILED", "FENCED"]),
+  txnSettledOutcome: txnSettledOutcomeSchema,
   /** G0-D: generation the child validated in-transaction (observability). */
   generation: z.number().int().nonnegative().optional()
 });
@@ -134,7 +178,11 @@ export const resultMessageSchema = z.object({
   conflicts: z.array(boundedText).max(64).optional(),
   error: boundedText.optional(),
   /** G0-D: generation that produced this result (FENCED diagnostics). */
-  generation: z.number().int().nonnegative().optional()
+  generation: z.number().int().nonnegative().optional(),
+  applyAttempted: z.boolean(),
+  committed: z.boolean(),
+  txnSettledOutcome: txnSettledOutcomeSchema,
+  pipelineSettledOutcome: pipelineSettledOutcomeSchema
 });
 
 export const cancelledMessageSchema = z.object({
@@ -163,6 +211,8 @@ export const childMessageSchema = z.discriminatedUnion("type", [
 
 export type ChildMessage = z.infer<typeof childMessageSchema>;
 export type ReadyMessage = z.infer<typeof readyMessageSchema>;
+export type TxnSettledOutcome = z.infer<typeof txnSettledOutcomeSchema>;
+export type PipelineSettledOutcome = z.infer<typeof pipelineSettledOutcomeSchema>;
 
 /* -------------------------------------------------------------------------- */
 /* Validation helpers                                                         */

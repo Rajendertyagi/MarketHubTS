@@ -84,14 +84,34 @@ export type MasterFetch = (input: string, init?: RequestInit) => Promise<Respons
  * (the sync already recorded its diagnostic) from a pipeline-time failure (the
  * parent must record the diagnostic).
  */
+export type TxnSettledOutcome =
+  | "NOT_ATTEMPTED"
+  | "COMMITTED"
+  | "ROLLED_BACK"
+  | "FAILED"
+  | "FENCED"
+  | "UNOBSERVED";
+
+export type PipelineSettledOutcome =
+  | "COMMITTED"
+  | "FAILED_PRE_APPLY"
+  | "CANCELLED_BEFORE_APPLY"
+  | "ROLLED_BACK"
+  | "FENCED"
+  | "UNOBSERVED_TXN_SETTLEMENT";
+
 export interface ProviderPipelineOutcome {
   status: string;
   counts: Record<string, number>;
   sourceVersion?: string;
   conflicts?: string[];
   error?: string;
+  /** Derived compatibility field; not source of truth. */
   cancelled: boolean;
   applyAttempted: boolean;
+  committed: boolean;
+  txnSettledOutcome: TxnSettledOutcome;
+  pipelineSettledOutcome: PipelineSettledOutcome;
 }
 
 /** Options for the reusable pipeline core (in-process or child). */
@@ -113,9 +133,10 @@ export interface ProviderPipelineOptions {
  * Implementations MUST construct their `CatalogSyncService` in child mode
  * (`disableDiagnosticRunRecording: true`): the parent owns EVERY terminal
  * diagnostic record, including apply-time failures. An outcome with
- * `applyAttempted: true` only means the child reached the atomic apply (which
- * rolled back); it is NOT evidence of a recorded failure or a commit, so the
- * parent still persists the FAILED diagnostic after settlement.
+ * `applyAttempted: true` means the child's atomic apply transaction began; it
+ * does NOT by itself mean committed (see `committed`/`txnSettledOutcome`), and
+ * it is NOT a recorded-failure proof, so the parent still persists the FAILED
+ * diagnostic after settlement.
  */
 export interface RefreshExecutorParams {
   provider: ProviderId;
@@ -370,7 +391,10 @@ export class CatalogMasterRefresh {
       const outcome = await this.runPipelineCore({
         provider, nowIso, fetchFn: this.fetchFn, sync: this.sync, signal
       });
-      if (outcome.cancelled || signal.aborted) return this.emitCancelled(provider);
+      // Trust the structured outcome: the core maps abort to CANCELLED_BEFORE_APPLY
+      // (pre-apply) or to a post-apply settlement outcome (B3 will make committed
+      // authoritative). Do not let a raw aborted signal override a post-apply outcome.
+      if (outcome.cancelled) return this.emitCancelled(provider);
       if (outcome.status === "COMPLETED") {
         this.emit({ provider, outcome: "REFRESHED", status: outcome.status, counts: outcome.counts });
       } else {
@@ -413,14 +437,16 @@ export class CatalogMasterRefresh {
     // `stopAndWait()` can drain without spawning a new child (WP3-A item 2/4).
     const queued = this.executorChain.then(() => {
       if (signal.aborted || this.lifecycleState !== "RUNNING") {
-        return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted: false } as ProviderPipelineOutcome;
+        return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted: false, committed: false, txnSettledOutcome: "NOT_ATTEMPTED", pipelineSettledOutcome: "CANCELLED_BEFORE_APPLY" } as ProviderPipelineOutcome;
       }
       return this.executor!({ provider, runId, nowIso, signal });
     });
     this.executorChain = queued.catch(() => {});
     try {
       const outcome = await queued;
-      if (outcome.cancelled || signal.aborted) return this.emitCancelled(provider);
+      // Trust the structured outcome (see in-process path): raw signal.aborted must
+      // not collapse a post-apply settlement outcome into pre-apply cancellation.
+      if (outcome.cancelled) return this.emitCancelled(provider);
       if (outcome.status === "COMPLETED") {
         this.emit({ provider, outcome: "REFRESHED", status: outcome.status, counts: outcome.counts });
       } else {
@@ -474,7 +500,7 @@ export class CatalogMasterRefresh {
    */
   async runPipelineCore(options: ProviderPipelineOptions): Promise<ProviderPipelineOutcome> {
     const { provider, nowIso, fetchFn, sync, signal, runId, onProgress, beforeApply } = options;
-    if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted: false };
+    if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted: false, committed: false, txnSettledOutcome: "NOT_ATTEMPTED", pipelineSettledOutcome: "CANCELLED_BEFORE_APPLY" };
     let applyAttempted = false;
     try {
       if (provider === "UPSTOX") {
@@ -483,7 +509,10 @@ export class CatalogMasterRefresh {
         const { sourceVersion, lastModified } = await this.streamUpstoxInto(
           accumulator, UPSTOX_MASTER_URL, signal, fetchFn
         );
-        if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted };
+        if (signal?.aborted) {
+          const pipelineSettledOutcome = applyAttempted ? "ROLLED_BACK" : "CANCELLED_BEFORE_APPLY";
+          return { status: applyAttempted ? "FAILED" : "CANCELLED", counts: {}, cancelled: pipelineSettledOutcome === "CANCELLED_BEFORE_APPLY", applyAttempted, committed: false, txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED", pipelineSettledOutcome };
+        }
         onProgress?.("PARSE");
         const { batch, reconciliation, report } = accumulator.finish({
           now: nowIso,
@@ -492,19 +521,30 @@ export class CatalogMasterRefresh {
         });
         onProgress?.("VALIDATE");
         this.assertValidCompleteImport(report, "UPSTOX");
-        if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted };
+        if (signal?.aborted) {
+          const pipelineSettledOutcome = applyAttempted ? "ROLLED_BACK" : "CANCELLED_BEFORE_APPLY";
+          return { status: applyAttempted ? "FAILED" : "CANCELLED", counts: {}, cancelled: pipelineSettledOutcome === "CANCELLED_BEFORE_APPLY", applyAttempted, committed: false, txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED", pipelineSettledOutcome };
+        }
         if (beforeApply) { onProgress?.("AWAIT_TXN_GRANT"); await beforeApply(); }
         onProgress?.("TXN");
-        applyAttempted = true;
-        const result = await sync.applyCompleteProviderSnapshot(batch, reconciliation, runId);
+        // B2.3: applyAttempted means the apply TRANSACTION began. A pre-tx
+        // validation/scope failure must stay NOT_ATTEMPTED/FAILED_PRE_APPLY.
+        const result = await sync.applyCompleteProviderSnapshot(batch, reconciliation, runId, {
+          onTransactionBegin: () => { applyAttempted = true; }
+        });
         onProgress?.("SETTLED");
-        if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted };
+        // B3: DB transaction outcome is authoritative. An abort observed after
+        // applyCompleteProviderSnapshot returned must not override the actual
+        // result (committed stays committed; rolled-back FAILED stays rolled back).
         return this.outcomeFromResult(result, sourceVersion, applyAttempted);
       }
       onProgress?.("DOWNLOAD");
       const accumulator = new FyersImportAccumulator();
       const { sourceVersion } = await this.streamFyersInto(accumulator, signal, fetchFn);
-      if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted };
+      if (signal?.aborted) {
+        const pipelineSettledOutcome = applyAttempted ? "ROLLED_BACK" : "CANCELLED_BEFORE_APPLY";
+        return { status: applyAttempted ? "FAILED" : "CANCELLED", counts: {}, cancelled: pipelineSettledOutcome === "CANCELLED_BEFORE_APPLY", applyAttempted, committed: false, txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED", pipelineSettledOutcome };
+      }
       onProgress?.("PARSE");
       // FYERS derives its source data date from in-scope lastUpdate values;
       // a local fetch time must never be substituted (sourceObservedAt is
@@ -512,24 +552,40 @@ export class CatalogMasterRefresh {
       const { batch, reconciliation, report } = accumulator.finish({ now: nowIso, sourceVersion });
       onProgress?.("VALIDATE");
       this.assertValidCompleteImport(report, "FYERS");
-      if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted };
+      if (signal?.aborted) {
+        const pipelineSettledOutcome = applyAttempted ? "ROLLED_BACK" : "CANCELLED_BEFORE_APPLY";
+        return { status: applyAttempted ? "FAILED" : "CANCELLED", counts: {}, cancelled: pipelineSettledOutcome === "CANCELLED_BEFORE_APPLY", applyAttempted, committed: false, txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED", pipelineSettledOutcome };
+      }
       if (beforeApply) { onProgress?.("AWAIT_TXN_GRANT"); await beforeApply(); }
       onProgress?.("TXN");
-      applyAttempted = true;
-      const result = await sync.applyCompleteProviderSnapshot(batch, reconciliation, runId);
+      // B2.3: applyAttempted means the apply TRANSACTION began (see Upstox branch).
+      const result = await sync.applyCompleteProviderSnapshot(batch, reconciliation, runId, {
+        onTransactionBegin: () => { applyAttempted = true; }
+      });
       onProgress?.("SETTLED");
-      if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted };
+      // B3: DB transaction outcome is authoritative (see Upstox branch above).
       return this.outcomeFromResult(result, sourceVersion, applyAttempted);
     } catch (e) {
-      if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted };
+      if (signal?.aborted) {
+        const pipelineSettledOutcome = applyAttempted ? "ROLLED_BACK" : "CANCELLED_BEFORE_APPLY";
+        return { status: applyAttempted ? "FAILED" : "CANCELLED", counts: {}, cancelled: pipelineSettledOutcome === "CANCELLED_BEFORE_APPLY", applyAttempted, committed: false, txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED", pipelineSettledOutcome };
+      }
       const message = e instanceof Error ? e.message.slice(0, 300) : String(e).slice(0, 300);
-      return { status: "FAILED", counts: {}, error: message, cancelled: false, applyAttempted };
+      return { status: "FAILED", counts: {}, error: message, cancelled: false, applyAttempted, committed: false, txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED", pipelineSettledOutcome: applyAttempted ? "ROLLED_BACK" : "FAILED_PRE_APPLY" };
     }
   }
 
   private outcomeFromResult(
     result: CatalogSyncResult, sourceVersion: string | undefined, applyAttempted: boolean
   ): ProviderPipelineOutcome {
+    // B2.3: committed represents actual SQLite transaction commit outcome only.
+    // applyCompleteProviderSnapshot catches in-tx failures/conflicts and returns
+    // a FAILED result after rollback (it does not throw for that case), so a
+    // FAILED result after applyAttempted means the txn rolled back.
+    const committed = applyAttempted && result.status !== "FAILED";
+    const pipelineSettledOutcome = committed
+      ? "COMMITTED"
+      : (applyAttempted ? "ROLLED_BACK" : "FAILED_PRE_APPLY");
     return {
       status: result.status,
       counts: result.counts,
@@ -539,7 +595,10 @@ export class CatalogMasterRefresh {
         : {}),
       ...(result.error ? { error: result.error.slice(0, 300) } : {}),
       cancelled: false,
-      applyAttempted
+      applyAttempted,
+      committed,
+      txnSettledOutcome: committed ? "COMMITTED" : (applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED"),
+      pipelineSettledOutcome
     };
   }
 

@@ -167,7 +167,7 @@ function makeManager(
 ): CatalogRefreshChildManager {
   return new CatalogRefreshChildManager({
     dbPath, mode: "pipeline", childEntryPath, cwd: REPO_ROOT,
-    pipelineExitTimeoutMs: 30_000, onEvent
+    pipelineExitTimeoutMs: 30_000, ...(onEvent ? { onEvent } : {})
   });
 }
 
@@ -296,10 +296,12 @@ describe("G0-B — child refresh pipeline", () => {
           runId: `g0b-${scenario}-run`, provider: "UPSTOX", nowIso: NOW, intentKey: "g0b", generation: 0
         });
         expect(result.ok).toBe(true); // clean child exit, structured failure
-        const terminal = resultOf(result);
-        expect(terminal.status).toBe("FAILED");
-        expect(terminal.error).toBeDefined();
-        expect(terminal.error!.length).toBeLessThanOrEqual(300);
+        // B2.3: pre-apply failures use canonical error terminal (not result).
+        expect(result.terminal?.type).toBe("error");
+        const terminal = result.terminal as Extract<ChildMessage, { type: "error" }>;
+        expect(terminal.code).toBe("PIPELINE_FAILED");
+        expect(terminal.message).toBeDefined();
+        expect(terminal.message.length).toBeLessThanOrEqual(300);
 
         const repo = new SqliteCatalogRepository(parent.db, parent.sqlite);
         expect((await repo.listInstruments()).length).toBe(0);
@@ -326,7 +328,9 @@ describe("G0-B — child refresh pipeline", () => {
         manager.requestRefresh({ runId: "g0b-iso-up", provider: "UPSTOX", nowIso: NOW, intentKey: "g0b", generation: 0 }),
         manager.requestRefresh({ runId: "g0b-iso-fy", provider: "FYERS", nowIso: NOW, intentKey: "g0b", generation: 0 })
       ]);
-      expect(resultOf(upstox).status).toBe("FAILED");
+      // B2.3: pre-apply failure is canonical error terminal.
+      expect(upstox.terminal?.type).toBe("error");
+      expect((upstox.terminal as Extract<ChildMessage, { type: "error" }>).code).toBe("PIPELINE_FAILED");
       expect(resultOf(fyers).status).toBe("COMPLETED");
 
       const spawnIndexes = events.flatMap((event, index) => event.type === "spawn" ? [index] : []);
@@ -385,7 +389,8 @@ describe("G0-B — child refresh pipeline", () => {
   test("IPC payload bound and no staging-file writes", () => {
     expect(MAX_IPC_MESSAGE_BYTES).toBeLessThanOrEqual(256 * 1024);
     expect(parseChildMessage({
-      type: "result", runId: "r", status: "COMPLETED", counts: { instrumentsUpserted: 8 }
+      type: "result", runId: "r", status: "COMPLETED", counts: { instrumentsUpserted: 8 },
+      applyAttempted: true, committed: true, txnSettledOutcome: "COMMITTED", pipelineSettledOutcome: "COMMITTED"
     }).ok).toBe(true);
     for (const source of [ADAPTER_SOURCE, REFRESH_SOURCE]) {
       expect(source).not.toMatch(/writeFileSync|createWriteStream|Bun\.write|appendFileSync/);
@@ -498,7 +503,10 @@ describe("G0-B — child refresh pipeline", () => {
           counts: {},
           error: "executor apply failure",
           cancelled: false,
-          applyAttempted
+          applyAttempted,
+          committed: false,
+          txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED",
+          pipelineSettledOutcome: applyAttempted ? "ROLLED_BACK" : "FAILED_PRE_APPLY"
         })
       });
       refresh.startIfNeeded();
@@ -521,5 +529,197 @@ describe("G0-B — child refresh pipeline", () => {
     const notAttempted = await runScenario(false);
     expect(notAttempted.events.filter((e) => e.outcome === "FAILED").length).toBe(2);
     expect(notAttempted.recorded.length).toBe(2);
+  });
+
+  test("rolled-back apply failure is not reported as committed (B2.3/F1)", async () => {
+    // applyCompleteProviderSnapshot returns FAILED after rollback (conflict/throw).
+    // outcomeFromResult must not claim committed/COMMITTED for that case.
+    const recorded: unknown[] = [];
+    const events: CatalogRefreshEvent[] = [];
+    let resolveDone!: () => void;
+    const done = new Promise<void>((res) => { resolveDone = res; });
+    const catalog = {
+      listSyncRuns: async () => [],
+      recordSyncRun: async (run: unknown) => { recorded.push(run); }
+    } as any;
+    const sync = {
+      // Models an attempted apply that rolled back: the transaction began
+      // (hook fires) and the service returned FAILED after rollback.
+      applyCompleteProviderSnapshot: async (_b: unknown, _r: unknown, _id: unknown, hooks?: { onTransactionBegin?: () => void }) => {
+        hooks?.onTransactionBegin?.();
+        return {
+          status: "FAILED",
+          counts: {},
+          conflicts: [{ code: "SYNC_CONFLICT", message: "boom", provider: "UPSTOX" }],
+          error: "boom"
+        };
+      }
+    } as any;
+    const gz = Bun.gzipSync(JSON.stringify(upstoxRows));
+    const refresh = new CatalogMasterRefresh({
+      catalog,
+      sync,
+      now: () => new Date(NOW),
+      onEvent: (event) => {
+        events.push(event);
+        if (events.length >= 2) resolveDone();
+      },
+      fetch: async (url) => {
+        const u = String(url);
+        if (u.includes("upstox")) return new Response(gz, { headers: { "content-type": "application/json" } });
+        if (u.includes("NSE_FO")) return Response.json(fyersFiles.NSE_FO);
+        if (u.includes("BSE_FO")) return Response.json(fyersFiles.BSE_FO);
+        if (u.includes("NSE_CM")) return Response.json(fyersFiles.NSE_CM);
+        return Response.json(fyersFiles.BSE_CM);
+      }
+    });
+    refresh.startIfNeeded();
+    await done;
+    await refresh.stopAndWait();
+
+    const failed = events.filter((e) => e.outcome === "FAILED");
+    expect(failed.length).toBe(2);
+    expect(events.some((e) => e.outcome === "REFRESHED" || e.outcome === "CANCELLED")).toBe(false);
+    // Both providers reached apply (applyAttempted=true) and the apply returned FAILED
+    // (rolled back). In-process path skips diagnostic recording when applyAttempted is true
+    // (executor path records it; see "executor failure persists..." test). The critical
+    // assertion is no false REFRESHED/CANCELLED — outcomeFromResult must not claim commit.
+    expect(recorded.length).toBe(0);
+  });
+
+  test("pre-transaction apply failure is NOT_ATTEMPTED/FAILED_PRE_APPLY, not rolled back (B2.3)", async () => {
+    // prepareRun validation/scope can fail before any transaction begins. The
+    // hook must not fire, so applyAttempted stays false and the outcome is
+    // FAILED_PRE_APPLY (NOT_ATTEMPTED), never ROLLED_BACK.
+    const recorded: unknown[] = [];
+    const events: CatalogRefreshEvent[] = [];
+    let resolveDone!: () => void;
+    const done = new Promise<void>((res) => { resolveDone = res; });
+    const catalog = {
+      listSyncRuns: async () => [],
+      recordSyncRun: async (run: unknown) => { recorded.push(run); }
+    } as any;
+    const sync = {
+      // Models a pre-tx failure: FAILED result without the transaction hook.
+      applyCompleteProviderSnapshot: async () => ({
+        status: "FAILED", counts: {}, conflicts: [], error: "invalid batch"
+      })
+    } as any;
+    const gz = Bun.gzipSync(JSON.stringify(upstoxRows));
+    const refresh = new CatalogMasterRefresh({
+      catalog,
+      sync,
+      now: () => new Date(NOW),
+      onEvent: (event) => {
+        events.push(event);
+        if (events.filter((e) => e.outcome === "FAILED").length === 2) resolveDone();
+      },
+      fetch: async () => new Response(gz, { headers: { "content-type": "application/json" } })
+    });
+    refresh.startIfNeeded();
+    await done;
+    await refresh.stopAndWait();
+
+    expect(events.some((e) => e.outcome === "REFRESHED" || e.outcome === "CANCELLED")).toBe(false);
+    // applyAttempted=false: the in-process path records a FAILED diagnostic.
+    expect(recorded.length).toBe(2);
+    expect(recorded.every((r) => (r as { status: string }).status === "FAILED")).toBe(true);
+  });
+
+  test("abort after committed apply does not convert outcome to rolled-back (B3)", async () => {
+    // DB transaction outcome is authoritative: if applyCompleteProviderSnapshot
+    // returns a committed result, a signal aborted during apply must not turn
+    // it into FAILED/ROLLED_BACK. Regression for S2 re-audit blocking finding #1.
+    const events: CatalogRefreshEvent[] = [];
+    let resolveDone!: () => void;
+    const done = new Promise<void>((res) => { resolveDone = res; });
+    const catalog = {
+      listSyncRuns: async () => [],
+      recordSyncRun: async () => {}
+    } as any;
+    let refreshRef: CatalogMasterRefresh;
+    const sync = {
+      applyCompleteProviderSnapshot: async () => {
+        // Abort the UPSTOX run signal after applyAttempted, before returning
+        // success. (FYERS uses the same mock but its signal is left alone.)
+        (refreshRef as any).controllers.get("UPSTOX")?.abort();
+        return { status: "COMPLETED", counts: { instrumentsUpserted: 1 }, conflicts: [] };
+      }
+    } as any;
+    const gz = Bun.gzipSync(JSON.stringify(upstoxRows));
+    const refresh = new CatalogMasterRefresh({
+      catalog,
+      sync,
+      now: () => new Date(NOW),
+      onEvent: (event) => {
+        events.push(event);
+        if (events.filter((e) => e.outcome === "REFRESHED").length === 2) resolveDone();
+      },
+      fetch: async (url) => {
+        const u = String(url);
+        if (u.includes("upstox")) return new Response(gz, { headers: { "content-type": "application/json" } });
+        if (u.includes("NSE_FO")) return Response.json(fyersFiles.NSE_FO);
+        if (u.includes("BSE_FO")) return Response.json(fyersFiles.BSE_FO);
+        if (u.includes("NSE_CM")) return Response.json(fyersFiles.NSE_CM);
+        return Response.json(fyersFiles.BSE_CM);
+      }
+    });
+    refreshRef = refresh;
+    refresh.startIfNeeded();
+    await done;
+    await refresh.stopAndWait();
+    expect(events.filter((e) => e.outcome === "REFRESHED").length).toBe(2);
+    expect(events.some((e) => e.outcome === "FAILED" || e.outcome === "CANCELLED")).toBe(false);
+  });
+
+  test("post-apply abort outcome is not collapsed to pre-apply cancellation (B2.3/S1)", async () => {
+    // Regression for S1 audit #1/#2: a post-apply abort carries settlement
+    // fields (applyAttempted:true, pipelineSettledOutcome:ROLLED_BACK,
+    // cancelled:false). The executor/consumer must NOT override it with a
+    // raw signal.aborted check and must NOT synthesize pre-apply defaults.
+    const recorded: unknown[] = [];
+    const events: CatalogRefreshEvent[] = [];
+    let resolveDone!: () => void;
+    const done = new Promise<void>((res) => { resolveDone = res; });
+    const catalog = {
+      listSyncRuns: async () => [],
+      recordSyncRun: async (run: unknown) => { recorded.push(run); }
+    } as any;
+    const refresh = new CatalogMasterRefresh({
+      catalog,
+      sync: {} as any,
+      now: () => new Date(NOW),
+      onEvent: (event) => {
+        events.push(event);
+        if (events.filter((e) => e.outcome === "FAILED").length === 2) resolveDone();
+      },
+      executor: async ({ signal }) => {
+        // Simulate abort observed after apply attempt but before commit proof.
+        // Force the signal to appear aborted so the old buggy consumer would
+        // collapse this outcome to pre-apply cancellation.
+        Object.defineProperty(signal, "aborted", { value: true, configurable: true });
+        return {
+          status: "CANCELLED",
+          counts: {},
+          cancelled: false,
+          applyAttempted: true,
+          committed: false,
+          txnSettledOutcome: "ROLLED_BACK",
+          pipelineSettledOutcome: "ROLLED_BACK"
+        };
+      }
+    });
+    refresh.startIfNeeded();
+    await done;
+    await refresh.stopAndWait();
+
+    // Must NOT be reported as pre-apply cancellation.
+    expect(events.some((e) => e.outcome === "CANCELLED")).toBe(false);
+    // Post-apply abort with applyAttempted=true is a FAILED diagnostic (rolled back),
+    // not a silent cancellation and not a success.
+    const failed = events.filter((e) => e.outcome === "FAILED");
+    expect(failed.length).toBe(2);
+    expect(recorded.length).toBe(2);
+    expect(recorded.every((r) => (r as { status: string }).status === "FAILED")).toBe(true);
   });
 });

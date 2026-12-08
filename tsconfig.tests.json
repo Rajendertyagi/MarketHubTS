@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["bun-types"]
+  },
+  "include": [
+    "tests/api/catalog-refresh-fence-repository.test.ts",
+    "tests/market/catalog-refresh-child-pipeline.test.ts"
+  ]
+}

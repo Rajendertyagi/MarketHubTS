@@ -362,6 +362,8 @@ describe("G0-D — crash recovery, writer ownership and shutdown", () => {
     }
   });
 
+  // S3/B4: with the result suppressed, the child now waits the bounded ack
+  // timeout (5s) before FAILED_EXITING, so this needs >5s test budget.
   test("commit-then-kill-before-ack: exact runId found on restart, snapshot not re-applied", async () => {
     const dir = mkdtempSync(join(tmpdir(), "g0d-commit-ack-"));
     const { dbPath, handle } = makeDb(dir);
@@ -393,7 +395,7 @@ describe("G0-D — crash recovery, writer ownership and shutdown", () => {
       closeDatabaseHandle(handle);
       await removeTempDirAsync(dir);
     }
-  });
+  }, 20_000);
 
   test("child kill during download/parse: no DB write, UNKNOWN then verified RESUME", async () => {
     const dir = mkdtempSync(join(tmpdir(), "g0d-kill-download-"));

@@ -21,7 +21,11 @@ function maxConflictsResult() {
     sourceVersion: "synthetic-source-version",
     conflicts: Array.from({ length: 64 }, (_, i) => `${"x".repeat(296)}${String(i).padStart(4, "0")}`),
     error: "y".repeat(300),
-    generation: 7
+    generation: 7,
+    applyAttempted: true,
+    committed: true,
+    txnSettledOutcome: "COMMITTED" as const,
+    pipelineSettledOutcome: "COMMITTED" as const
   };
 }
 
