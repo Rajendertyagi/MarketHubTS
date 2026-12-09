@@ -10,6 +10,31 @@ export const appMeta = sqliteTable("app_meta", {
 export type AppMeta = typeof appMeta.$inferSelect;
 export type NewAppMeta = typeof appMeta.$inferInsert;
 
+// --- Index taxonomy (official NSE index families) ---
+// Identity is independent of broker tokens and of catalogue canonical IDs:
+// taxonomy_id is a manually assigned immutable slug (never derived from a
+// display name, which can change). family is NSE's official grouping;
+// asset_scope records what the index measures and is a separate concept.
+export const indexTaxonomy = sqliteTable(
+  "index_taxonomy",
+  {
+    taxonomyId: text("taxonomy_id").primaryKey(), // e.g. idx-nifty-50 (immutable once approved)
+    officialName: text("official_name").notNull(),
+    officialAliasesJson: text("official_aliases_json"), // alternate official display labels; display/search only
+    family: text("family").notNull(), // BROAD_MARKET | SECTORAL | THEMATIC | STRATEGY | FIXED_INCOME
+    assetScope: text("asset_scope").notNull(), // EQUITY | FIXED_INCOME | HYBRID
+    sourceUrl: text("source_url").notNull(),
+    verifiedAt: text("verified_at").notNull()
+  },
+  (t) => [
+    uniqueIndex("index_taxonomy_official_name_uq").on(t.officialName),
+    index("index_taxonomy_family_idx").on(t.family),
+    check("index_taxonomy_id_ck", sql`${t.taxonomyId} LIKE 'idx-%' AND ${t.taxonomyId} NOT GLOB '*[^a-z0-9-]*'`),
+    check("index_taxonomy_family_ck", sql`${t.family} IN ('BROAD_MARKET','SECTORAL','THEMATIC','STRATEGY','FIXED_INCOME')`),
+    check("index_taxonomy_asset_scope_ck", sql`${t.assetScope} IN ('EQUITY','FIXED_INCOME','HYBRID')`)
+  ]
+);
+
 export const canonicalInstruments = sqliteTable(
   "canonical_instruments",
   {
@@ -24,6 +49,7 @@ export const canonicalInstruments = sqliteTable(
     displayName: text("display_name").notNull(),
     stableIdentifier: text("stable_identifier"),
     underlyingCanonicalId: text("underlying_canonical_id"),
+    indexTaxonomyId: text("index_taxonomy_id").references(() => indexTaxonomy.taxonomyId, { onDelete: "restrict", onUpdate: "restrict" }),
     isin: text("isin"),
     exchangeSecurityId: text("exchange_security_id"),
     tradingStatus: text("trading_status").notNull(),
@@ -44,7 +70,8 @@ export const canonicalInstruments = sqliteTable(
     index("canonical_instruments_symbol_idx").on(t.canonicalSymbol),
     index("canonical_instruments_isin_idx").on(t.isin),
     index("canonical_instruments_exchange_security_id_idx").on(t.exchangeSecurityId),
-    index("canonical_instruments_underlying_idx").on(t.underlyingCanonicalId)
+    index("canonical_instruments_underlying_idx").on(t.underlyingCanonicalId),
+    index("canonical_instruments_taxonomy_idx").on(t.indexTaxonomyId)
   ]
 );
 
@@ -237,12 +264,107 @@ export const catalogSyncRuns = sqliteTable(
     countsJson: text("counts_json").notNull(),
     conflictsJson: text("conflicts_json").notNull(),
     error: text("error"),
-    metadataJson: text("metadata_json")
+    metadataJson: text("metadata_json"),
+    // Taxonomy evidence eligibility: a run whose taxonomy snapshot failed to
+    // load must never supersede the last valid taxonomy evidence.
+    taxonomyEvidenceEligible: integer("taxonomy_evidence_eligible").notNull().default(0),
+    taxonomySnapshotHash: text("taxonomy_snapshot_hash")
   },
   (t) => [
     index("catalog_sync_runs_source_idx").on(t.source),
     index("catalog_sync_runs_status_idx").on(t.status),
-    index("catalog_sync_runs_started_idx").on(t.startedAt)
+    index("catalog_sync_runs_started_idx").on(t.startedAt),
+    check(
+      "catalog_sync_runs_taxonomy_ck",
+      sql`(${t.taxonomyEvidenceEligible} = 1 AND ${t.taxonomySnapshotHash} IS NOT NULL) OR (${t.taxonomyEvidenceEligible} = 0 AND ${t.taxonomySnapshotHash} IS NULL)`
+    )
+  ]
+);
+
+// Approved matching rules only: provider-, exchange-, segment- and field-specific.
+// Aliases are attributes of an official taxonomy entry, never of a broker token.
+export const indexTaxonomyAlias = sqliteTable(
+  "index_taxonomy_alias",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taxonomyId: text("taxonomy_id")
+      .notNull()
+      .references(() => indexTaxonomy.taxonomyId, { onDelete: "restrict", onUpdate: "restrict" }),
+    provider: text("provider").notNull(), // UPSTOX | FYERS | NSE_FEED (feed = reference evidence)
+    sourceField: text("source_field").notNull(), // trading_symbol | name | symTicker | exSymName | indexSymbol
+    exchange: text("exchange").notNull(),
+    providerSegment: text("provider_segment").notNull(),
+    alias: text("alias").notNull(),
+    normalizedAlias: text("normalized_alias").notNull(),
+    sourceUrl: text("source_url").notNull(),
+    verifiedAt: text("verified_at").notNull()
+  },
+  (t) => [
+    uniqueIndex("index_taxonomy_alias_tuple_uq").on(t.provider, t.sourceField, t.exchange, t.providerSegment, t.normalizedAlias),
+    index("index_taxonomy_alias_taxonomy_idx").on(t.taxonomyId),
+    check(
+      "index_taxonomy_alias_provider_field_ck",
+      sql`(${t.provider} = 'UPSTOX' AND ${t.sourceField} IN ('trading_symbol','name')) OR (${t.provider} = 'FYERS' AND ${t.sourceField} IN ('symTicker','exSymName')) OR (${t.provider} = 'NSE_FEED' AND ${t.sourceField} = 'indexSymbol')`
+    ),
+    check(
+      "index_taxonomy_alias_scope_ck",
+      sql`(${t.provider} = 'UPSTOX' AND ${t.exchange} = 'NSE' AND ${t.providerSegment} = 'NSE_INDEX') OR (${t.provider} = 'FYERS' AND ${t.exchange} = '10' AND ${t.providerSegment} = '10') OR (${t.provider} = 'NSE_FEED' AND ${t.exchange} = 'NSE' AND ${t.providerSegment} = 'FEED')`
+    ),
+    check("index_taxonomy_alias_normalized_ck", sql`length(${t.normalizedAlias}) > 0 AND ${t.normalizedAlias} NOT GLOB '*[^A-Z0-9]*'`)
+  ]
+);
+
+// What actually happened during a provider refresh. One row per
+// (run, provider, native id, source field); written in the same transaction as
+// instruments and mappings, never as a side channel.
+export const indexTaxonomyMatchEvidence = sqliteTable(
+  "index_taxonomy_match_evidence",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    runId: text("run_id")
+      .notNull()
+      .references(() => catalogSyncRuns.runId, { onDelete: "restrict", onUpdate: "restrict" }),
+    canonicalId: text("canonical_id")
+      .notNull()
+      .references(() => canonicalInstruments.canonicalId, { onDelete: "restrict", onUpdate: "cascade" }),
+    provider: text("provider").notNull(), // UPSTOX | FYERS only (feed is reference evidence)
+    nativeId: text("native_id").notNull(),
+    providerInstrumentId: text("provider_instrument_id").notNull(), // instrument_key / fyToken
+    sourceField: text("source_field").notNull(),
+    rawValue: text("raw_value"),
+    normalizedValue: text("normalized_value"),
+    exchange: text("exchange").notNull(),
+    segment: text("segment").notNull(),
+    outcome: text("outcome").notNull(), // MATCHED | UNMATCHED | AMBIGUOUS
+    outcomeReason: text("outcome_reason"),
+    taxonomyId: text("taxonomy_id").references(() => indexTaxonomy.taxonomyId, { onDelete: "restrict", onUpdate: "restrict" }),
+    candidatesJson: text("candidates_json"),
+    providerSourceVersion: text("provider_source_version"),
+    snapshotHash: text("snapshot_hash").notNull(),
+    observedAt: text("observed_at").notNull()
+  },
+  (t) => [
+    uniqueIndex("index_taxonomy_match_evidence_key_uq").on(t.runId, t.provider, t.nativeId, t.sourceField),
+    index("index_taxonomy_match_evidence_canonical_idx").on(t.canonicalId, t.provider, t.observedAt),
+    index("index_taxonomy_match_evidence_run_idx").on(t.runId),
+    index("index_taxonomy_match_evidence_taxonomy_idx").on(t.taxonomyId),
+    check("index_taxonomy_match_evidence_provider_ck", sql`${t.provider} IN ('UPSTOX','FYERS')`),
+    check(
+      "index_taxonomy_match_evidence_provider_field_ck",
+      sql`(${t.provider} = 'UPSTOX' AND ${t.sourceField} IN ('trading_symbol','name')) OR (${t.provider} = 'FYERS' AND ${t.sourceField} IN ('symTicker','exSymName'))`
+    ),
+    check(
+      "index_taxonomy_match_evidence_scope_ck",
+      sql`(${t.provider} = 'UPSTOX' AND ${t.exchange} = 'NSE' AND ${t.segment} = 'NSE_INDEX') OR (${t.provider} = 'FYERS' AND ${t.exchange} = 'NSE' AND ${t.segment} = 'NSE_CM')`
+    ),
+    check(
+      "index_taxonomy_match_evidence_outcome_ck",
+      sql`(
+        (${t.outcome} = 'MATCHED' AND ${t.taxonomyId} IS NOT NULL AND ${t.candidatesJson} IS NULL)
+        OR (${t.outcome} = 'AMBIGUOUS' AND ${t.taxonomyId} IS NULL AND ${t.candidatesJson} IS NOT NULL AND json_array_length(${t.candidatesJson}) >= 2)
+        OR (${t.outcome} = 'UNMATCHED' AND ${t.taxonomyId} IS NULL AND ${t.candidatesJson} IS NULL)
+      )`
+    )
   ]
 );
 
@@ -465,5 +587,11 @@ export type InstrumentIdentifierRow = typeof instrumentIdentifierHistory.$inferS
 export type NewInstrumentIdentifierRow = typeof instrumentIdentifierHistory.$inferInsert;
 export type CatalogSyncRunRow = typeof catalogSyncRuns.$inferSelect;
 export type NewCatalogSyncRunRow = typeof catalogSyncRuns.$inferInsert;
+export type IndexTaxonomyRow = typeof indexTaxonomy.$inferSelect;
+export type NewIndexTaxonomyRow = typeof indexTaxonomy.$inferInsert;
+export type IndexTaxonomyAliasRow = typeof indexTaxonomyAlias.$inferSelect;
+export type NewIndexTaxonomyAliasRow = typeof indexTaxonomyAlias.$inferInsert;
+export type IndexTaxonomyMatchEvidenceRow = typeof indexTaxonomyMatchEvidence.$inferSelect;
+export type NewIndexTaxonomyMatchEvidenceRow = typeof indexTaxonomyMatchEvidence.$inferInsert;
 export type ProviderAuthStateRow = typeof providerAuthStates.$inferSelect;
 export type NewProviderAuthStateRow = typeof providerAuthStates.$inferInsert;
