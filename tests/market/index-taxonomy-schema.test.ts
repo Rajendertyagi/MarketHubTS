@@ -7,7 +7,8 @@
  * rows. No seed data is involved.
  */
 import { describe, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultMigrationsFolder, openDatabase, runMigrations } from "../../packages/database/src/index";
 import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
@@ -177,15 +178,33 @@ describe("index taxonomy schema (0010)", () => {
       runMigrations(handle.db, { migrationsFolder: folder, sqlite: handle.sqlite });
       handle.sqlite
         .query(
-          "INSERT INTO catalog_sync_runs (run_id, source, provider, scope_json, completeness, status, started_at, counts_json, conflicts_json, metadata_json) VALUES ('old-run-1', 'UPSTOX', 'UPSTOX', '{}', 'COMPLETE', 'COMPLETED', ?, ?, '[]', ?)"
+          `INSERT INTO catalog_sync_runs (run_id, source, provider, scope_json, completeness, status, started_at, finished_at, source_version, source_observed_at, counts_json, conflicts_json, error, metadata_json) VALUES ('old-run-1', 'UPSTOX', 'UPSTOX', '{"seg":1}', 'COMPLETE', 'COMPLETED', ?, ?, 'v-old', ?, '{"a":1}', '[{"type":"X"}]', 'kept-error', '{"m":true}')`
         )
-        .run(NOW, '{"a":1}', '{"m":true}');
+        .run(NOW, NOW, NOW);
       // Upgrade to current.
       runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
-      const row = handle.sqlite
-        .query("SELECT run_id, counts_json, metadata_json, taxonomy_evidence_eligible, taxonomy_snapshot_hash FROM catalog_sync_runs WHERE run_id = 'old-run-1'")
-        .get();
-      expect(row).toEqual({ run_id: "old-run-1", counts_json: '{"a":1}', metadata_json: '{"m":true}', taxonomy_evidence_eligible: 0, taxonomy_snapshot_hash: null });
+      const rows = handle.sqlite.query("SELECT * FROM catalog_sync_runs").all();
+      expect(rows).toEqual([
+        {
+          run_id: "old-run-1",
+          source: "UPSTOX",
+          provider: "UPSTOX",
+          scope_json: '{"seg":1}',
+          completeness: "COMPLETE",
+          status: "COMPLETED",
+          started_at: NOW,
+          finished_at: NOW,
+          source_version: "v-old",
+          source_observed_at: NOW,
+          counts_json: '{"a":1}',
+          conflicts_json: '[{"type":"X"}]',
+          error: "kept-error",
+          metadata_json: '{"m":true}',
+          taxonomy_evidence_eligible: 0,
+          taxonomy_snapshot_hash: null
+        }
+      ]);
+      expect(handle.sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);
