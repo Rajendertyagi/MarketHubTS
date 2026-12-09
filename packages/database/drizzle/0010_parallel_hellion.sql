@@ -58,7 +58,7 @@ CREATE TABLE `__new_catalog_sync_runs` (
 	CONSTRAINT "catalog_sync_runs_taxonomy_ck" CHECK(("__new_catalog_sync_runs"."taxonomy_evidence_eligible" = 1 AND "__new_catalog_sync_runs"."taxonomy_snapshot_hash" IS NOT NULL) OR ("__new_catalog_sync_runs"."taxonomy_evidence_eligible" = 0 AND "__new_catalog_sync_runs"."taxonomy_snapshot_hash" IS NULL))
 );
 --> statement-breakpoint
-INSERT INTO `__new_catalog_sync_runs`("run_id", "source", "provider", "scope_json", "completeness", "status", "started_at", "finished_at", "source_version", "source_observed_at", "counts_json", "conflicts_json", "error", "metadata_json", "taxonomy_evidence_eligible", "taxonomy_snapshot_hash") SELECT "run_id", "source", "provider", "scope_json", "completeness", "status", "started_at", "finished_at", "source_version", "source_observed_at", "counts_json", "conflicts_json", "error", "metadata_json", "taxonomy_evidence_eligible", "taxonomy_snapshot_hash" FROM `catalog_sync_runs`;
+INSERT INTO `__new_catalog_sync_runs`("run_id", "source", "provider", "scope_json", "completeness", "status", "started_at", "finished_at", "source_version", "source_observed_at", "counts_json", "conflicts_json", "error", "metadata_json", "taxonomy_evidence_eligible", "taxonomy_snapshot_hash") SELECT "run_id", "source", "provider", "scope_json", "completeness", "status", "started_at", "finished_at", "source_version", "source_observed_at", "counts_json", "conflicts_json", "error", "metadata_json", 0, NULL FROM `catalog_sync_runs`;
 --> statement-breakpoint
 DROP TABLE `catalog_sync_runs`;
 --> statement-breakpoint

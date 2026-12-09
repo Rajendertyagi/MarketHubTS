@@ -7,8 +7,7 @@
  * rows. No seed data is involved.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultMigrationsFolder, openDatabase, runMigrations } from "../../packages/database/src/index";
 import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
@@ -161,4 +160,35 @@ describe("index taxonomy schema (0010)", () => {
       removeTempDir(dir);
     }
   });
+
+  test("upgrades a 0009 database with existing sync-run rows without losing data", () => {
+    const dir = mkdtempSync(join(tmpdir(), "taxonomy-upgrade-"));
+    const folder = join(dir, "drizzle0009");
+    cpSync(defaultMigrationsFolder, folder, { recursive: true });
+    rmSync(join(folder, "0010_parallel_hellion.sql"));
+    rmSync(join(folder, "meta", "0010_snapshot.json"));
+    const journalPath = join(folder, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as { entries: Array<{ idx: number }> };
+    journal.entries = journal.entries.filter((e) => e.idx < 10);
+    writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+    const handle = openDatabase({ dbPath: join(dir, "test.sqlite") });
+    try {
+      // 0009 state, then real pre-existing sync-run data.
+      runMigrations(handle.db, { migrationsFolder: folder, sqlite: handle.sqlite });
+      handle.sqlite
+        .query(
+          "INSERT INTO catalog_sync_runs (run_id, source, provider, scope_json, completeness, status, started_at, counts_json, conflicts_json, metadata_json) VALUES ('old-run-1', 'UPSTOX', 'UPSTOX', '{}', 'COMPLETE', 'COMPLETED', ?, ?, '[]', ?)"
+        )
+        .run(NOW, '{"a":1}', '{"m":true}');
+      // Upgrade to current.
+      runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
+      const row = handle.sqlite
+        .query("SELECT run_id, counts_json, metadata_json, taxonomy_evidence_eligible, taxonomy_snapshot_hash FROM catalog_sync_runs WHERE run_id = 'old-run-1'")
+        .get();
+      expect(row).toEqual({ run_id: "old-run-1", counts_json: '{"a":1}', metadata_json: '{"m":true}', taxonomy_evidence_eligible: 0, taxonomy_snapshot_hash: null });
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  }, 20_000);
 });
