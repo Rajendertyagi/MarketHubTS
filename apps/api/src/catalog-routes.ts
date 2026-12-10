@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { apiErrorSchema, canonicalInstrumentSchema, instrumentCategorySchema } from "@markethub/contracts";
+import { apiErrorSchema, canonicalInstrumentSchema, indexFamilySchema, instrumentCategorySchema, type IndexFamily } from "@markethub/contracts";
 import type { CatalogRepository } from "@markethub/market-core";
 
 export interface CatalogRouteDependencies {
@@ -20,17 +20,40 @@ function parseLimit(raw: string | undefined): number | null {
 /**
  * Read-only bounded catalog search. Safe for LAN clients — no isLocalPeer guard
  * and no authentication, consistent with the existing read-only API routes.
+ *
+ * Stage 5 family filter: optional validated `indexFamily` (contract enum).
+ * Gate is `text OR category OR indexFamily`. When `indexFamily` is present
+ * and `category` is omitted, the category normalizes to `INDEX`;
+ * `indexFamily` with any non-`INDEX` category is a 400. Responses carry the
+ * `indexFamily` label only — the internal `index_taxonomy_id` is never
+ * serialized (the repository never selects it into the result shape, and the
+ * canonical schema has no such field).
  */
 export function registerCatalogRoutes(app: Hono, deps: CatalogRouteDependencies): void {
   app.get("/api/catalog/search", async (c) => {
     const text = (c.req.query("text") ?? "").trim();
     const category = c.req.query("category")?.trim();
+    const indexFamily = c.req.query("indexFamily")?.trim();
     const CATEGORIES: readonly string[] = instrumentCategorySchema.options;
     if (category !== undefined && !CATEGORIES.includes(category)) {
       return c.json(apiErrorSchema.parse({ error: "invalid_request", message: `category must be one of ${CATEGORIES.join(", ")}` }), 400);
     }
-    if (!text && !category) {
-      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "text must be a non-empty query (or provide category)" }), 400);
+    const FAMILIES: readonly string[] = indexFamilySchema.options;
+    if (indexFamily !== undefined && !FAMILIES.includes(indexFamily)) {
+      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: `indexFamily must be one of ${FAMILIES.join(", ")}` }), 400);
+    }
+    // Family/category combination: omitted category normalizes to INDEX;
+    // any other explicit category with a family is rejected.
+    let effectiveCategory = category;
+    if (indexFamily !== undefined) {
+      if (category === undefined) {
+        effectiveCategory = "INDEX";
+      } else if (category !== "INDEX") {
+        return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "indexFamily requires category INDEX (or omit category)" }), 400);
+      }
+    }
+    if (!text && !effectiveCategory && !indexFamily) {
+      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "text must be a non-empty query (or provide category or indexFamily)" }), 400);
     }
     const limit = parseLimit(c.req.query("limit"));
     if (limit === null) {
@@ -47,7 +70,8 @@ export function registerCatalogRoutes(app: Hono, deps: CatalogRouteDependencies)
       text,
       limit,
       ...(cursor !== undefined ? { afterCanonicalId: cursor } : {}),
-      ...(category ? { category } : {})
+      ...(effectiveCategory ? { category: effectiveCategory } : {}),
+      ...(indexFamily !== undefined ? { indexFamily: indexFamily as IndexFamily } : {})
     });
     const page = rows.slice(0, limit);
     const nextCursor = rows.length > limit && page.length > 0

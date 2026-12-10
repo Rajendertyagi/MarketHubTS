@@ -6,8 +6,15 @@ import type {
   ProviderInstrumentMapping
 } from "@markethub/contracts";
 import { computeIdentityKey, normIndexCode } from "../identity";
+import type { TaxonomyResolver } from "../taxonomy";
 import type { ProviderCoverageTuple, ProviderReconciliationDescriptor } from "../types";
 import { canonicalIdFromIdentity, emptyImportReport, type ProviderImportReport } from "./import-report";
+import {
+  buildTaxonomyEvidence,
+  type TaxonomyEvidenceCounters,
+  type TaxonomyForcedUnmatched,
+  type TaxonomyObservationWithCanonical
+} from "./taxonomy-evidence";
 import { parseIndiaExpiry } from "./timestamps";
 
 /** Official Upstox BOD JSON (gzip) — https://upstox.com/developer/api-documentation/instruments/ */
@@ -101,12 +108,20 @@ export interface UpstoxImportOptions {
   now: string;
   sourceVersion?: string;
   sourceObservedAt?: string;
+  /** Stage 3 types-only plumbing; Stage 4 emits taxonomy evidence from it. */
+  taxonomyResolver?: TaxonomyResolver;
+}
+
+export interface UpstoxAccumulatorOptions {
+  taxonomyResolver?: TaxonomyResolver;
 }
 
 export interface ProviderImportResult {
   batch: CatalogSyncBatch;
   reconciliation: ProviderReconciliationDescriptor;
   report: ProviderImportReport;
+  /** Stage 4 taxonomy counters (always present; ineligible=1 with no resolver). */
+  taxonomyCounters?: TaxonomyEvidenceCounters;
 }
 
 type Row = Record<string, unknown>;
@@ -181,6 +196,8 @@ function exchangeOf(row: Row): Exchange | undefined {
  * by the full source size.
  */
 export class UpstoxImportAccumulator {
+  /** Injected in-memory resolver (Stage 3 plumbing only; unused until Stage 4). */
+  private readonly taxonomyResolver: TaxonomyResolver | undefined;
   private readonly report = emptyImportReport("UPSTOX");
   private readonly referencedUnderlyingKeys = new Set<string>();
   private readonly cashCandidates: CashCandidate[] = [];
@@ -190,6 +207,10 @@ export class UpstoxImportAccumulator {
   private readonly futuresSkippedByReason: Record<string, number> = {};
   /** Honest, bounded coverage diagnostics for the options slice (product-scope gate). */
   private readonly optionsSkippedByReason: Record<string, number> = {};
+
+  constructor(options: UpstoxAccumulatorOptions = {}) {
+    this.taxonomyResolver = options.taxonomyResolver;
+  }
 
   private noteFutureSkip(reason: string): void {
     this.futuresSkippedByReason[reason] = (this.futuresSkippedByReason[reason] ?? 0) + 1;
@@ -343,6 +364,14 @@ export class UpstoxImportAccumulator {
       instruments.push(inst);
     };
 
+    // Stage 4 taxonomy observations (WP4): collected only for imported
+    // NSE INDEX rows in pass 1 and resolved once at the end of finish()
+    // through the Stage 3 counting/grouping pass. The
+    // `instrument_type = INDEX` check gates evidence only, never import:
+    // a non-INDEX type on an NSE_INDEX row is evidence-only UNMATCHED.
+    const taxonomyObservations: TaxonomyObservationWithCanonical[] = [];
+    const taxonomyForced: TaxonomyForcedUnmatched[] = [];
+
     // Pass 1: cash/index underlyings. EQUITY rows are imported only when
     // referenced by a supported option OR futures row (WP5I: a futures-only
     // underlying is still imported). INDEX rows form the full NSE cash-index
@@ -416,6 +445,46 @@ export class UpstoxImportAccumulator {
       activeNativeIdentifiers.add(instrumentKey);
       report.inScopeUnderlyings++;
       report.inScopeBySegment[segment] = (report.inScopeBySegment[segment] ?? 0) + 1;
+      // Taxonomy evidence (Stage 4): only imported NSE INDEX rows emit.
+      if (segment === "NSE_INDEX" && exchange === "NSE" && category === "INDEX") {
+        const instrumentType = str(row.instrument_type);
+        const approvedFields = [
+          { sourceField: "trading_symbol" as const, raw: str(row.trading_symbol) },
+          { sourceField: "name" as const, raw: str(row.name) }
+        ];
+        if (instrumentType !== "INDEX") {
+          for (const f of approvedFields) {
+            if (!f.raw) continue;
+            taxonomyForced.push({
+              provider: "UPSTOX",
+              nativeId: instrumentKey,
+              canonicalId: inst.canonicalId,
+              providerInstrumentId: instrumentKey,
+              sourceField: f.sourceField,
+              exchange: "NSE",
+              segment: "NSE_INDEX",
+              rawValue: f.raw,
+              normalizedValue: normIndexCode(f.raw) || null,
+              reason: "INSTRUMENT_TYPE_NOT_INDEX"
+            });
+          }
+        } else {
+          for (const f of approvedFields) {
+            if (!f.raw) continue;
+            taxonomyObservations.push({
+              provider: "UPSTOX",
+              nativeId: instrumentKey,
+              canonicalId: inst.canonicalId,
+              providerInstrumentId: instrumentKey,
+              sourceField: f.sourceField,
+              exchange: "NSE",
+              segment: "NSE_INDEX",
+              normalizedValue: normIndexCode(f.raw),
+              rawValue: f.raw
+            });
+          }
+        }
+      }
     }
 
     // Pass 2: option contracts, resolved strictly through underlying_key.
@@ -660,6 +729,29 @@ export class UpstoxImportAccumulator {
       }
     }
 
+    // Stage 4 taxonomy evidence envelope + counters. Resolver comes from
+    // finish() options when supplied directly, else the accumulator
+    // constructor (the pipeline/child path). No resolver => ineligible
+    // envelope, no rows, ineligible counter — never a refresh failure.
+    const taxonomyResolver = options.taxonomyResolver ?? this.taxonomyResolver;
+    const taxonomyBuilt = buildTaxonomyEvidence({
+      provider: "UPSTOX",
+      resolver: taxonomyResolver,
+      observations: taxonomyObservations,
+      forced: taxonomyForced,
+      observedAt: options.now,
+      ...(options.sourceVersion ? { providerSourceVersion: options.sourceVersion } : {})
+    });
+    const taxonomyCounters = taxonomyBuilt.counters;
+    if (taxonomyResolver) {
+      report.taxonomyMatched = taxonomyCounters.matched;
+      report.taxonomyUnmatched = taxonomyCounters.unmatched;
+      report.taxonomyAmbiguous = taxonomyCounters.ambiguous;
+      report.taxonomyFieldConflict = taxonomyCounters.fieldConflict;
+      report.taxonomyIneligible = taxonomyCounters.ineligible;
+      report.taxonomyResolverErrors = taxonomyCounters.resolverErrors;
+    }
+
     const batch: CatalogSyncBatch = {
       source: UPSTOX_SOURCE,
       provider: "UPSTOX",
@@ -671,6 +763,7 @@ export class UpstoxImportAccumulator {
       mappings,
       aliases: [],
       identifiers: [],
+      taxonomyEvidence: taxonomyBuilt.batchField,
       metadata: {
         coverage: UPSTOX_COVERAGE,
         counts: {
@@ -691,7 +784,8 @@ export class UpstoxImportAccumulator {
           bySegmentCategory: futuresBySegmentCategory,
           gaps: futuresGaps,
           skippedByReason: { ...this.futuresSkippedByReason }
-        }
+        },
+        taxonomyEvidenceCounters: { ...taxonomyCounters }
       }
     };
     const reconciliation: ProviderReconciliationDescriptor = {
@@ -702,7 +796,7 @@ export class UpstoxImportAccumulator {
       ...(observedAt ? { sourceObservedAt: observedAt } : {}),
       now: options.now
     };
-    return { batch, reconciliation, report };
+    return { batch, reconciliation, report, taxonomyCounters };
   }
 }
 
@@ -717,7 +811,7 @@ export class UpstoxImportAccumulator {
  */
 export function buildUpstoxImport(rows: unknown, options: UpstoxImportOptions): ProviderImportResult {
   if (!Array.isArray(rows)) throw new Error("Upstox BOD master must be a JSON array");
-  const accumulator = new UpstoxImportAccumulator();
+  const accumulator = new UpstoxImportAccumulator(options.taxonomyResolver ? { taxonomyResolver: options.taxonomyResolver } : {});
   for (const row of rows) accumulator.addRow(row);
   return accumulator.finish(options);
 }

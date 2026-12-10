@@ -13,6 +13,18 @@ export interface ProviderImportReport {
   unresolvedUnderlyings: string[];
   duplicateIdentities: string[];
   mappingConflicts: string[];
+  /**
+   * Stage 4 taxonomy counters. Optional and set only when a resolver was
+   * present, so the no-resolver report shape (and its golden fingerprints)
+   * is unchanged; the ineligible counter is always available on
+   * `ProviderImportResult.taxonomyCounters` and in batch metadata.
+   */
+  taxonomyMatched?: number;
+  taxonomyUnmatched?: number;
+  taxonomyAmbiguous?: number;
+  taxonomyFieldConflict?: number;
+  taxonomyIneligible?: number;
+  taxonomyResolverErrors?: number;
 }
 
 export function emptyImportReport(provider: ProviderId): ProviderImportReport {

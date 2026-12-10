@@ -6,8 +6,15 @@ import type {
   ProviderInstrumentMapping
 } from "@markethub/contracts";
 import { computeIdentityKey, normIndexCode } from "../identity";
+import { FYERS_EXSYMNAME_APPROVED_NORMALIZED, type TaxonomyResolver } from "../taxonomy";
 import type { ProviderCoverageTuple, ProviderReconciliationDescriptor } from "../types";
 import { canonicalIdFromIdentity, emptyImportReport, type ProviderImportReport } from "./import-report";
+import {
+  buildTaxonomyEvidence,
+  parseFyersIndexSymTicker,
+  type TaxonomyForcedUnmatched,
+  type TaxonomyObservationWithCanonical
+} from "./taxonomy-evidence";
 import { parseIndiaExpiry } from "./timestamps";
 import { canDerivativeRowBeInProductScope, isDerivativeUnderlyingInProductScope } from "./product-scope";
 import type { ProviderImportResult } from "./upstox-master";
@@ -44,6 +51,8 @@ export const FYERS_COVERAGE: ProviderCoverageTuple[] = [
 export interface FyersImportOptions {
   now: string;
   sourceVersion?: string;
+  /** Stage 3 types-only plumbing; Stage 4 emits taxonomy evidence from it. */
+  taxonomyResolver?: TaxonomyResolver;
   /**
    * Ignored. The FYERS source data date is derived from in-scope `lastUpdate`
    * values; a local fetch time must never be substituted for a source date.
@@ -52,6 +61,10 @@ export interface FyersImportOptions {
 }
 
 export type FyersMasterFiles = Partial<Record<FyersMasterSegment, unknown>>;
+
+export interface FyersAccumulatorOptions {
+  taxonomyResolver?: TaxonomyResolver;
+}
 
 type Row = Record<string, unknown>;
 
@@ -139,6 +152,8 @@ function isWeeklyIndexFutureExpiry(date: string): boolean {
  * mark only — no allocation accounting, no RSS claim).
  */
 export class FyersImportAccumulator {
+  /** Injected in-memory resolver (Stage 3 plumbing only; unused until Stage 4). */
+  private readonly taxonomyResolver: TaxonomyResolver | undefined;
   private readonly report = emptyImportReport("FYERS");
   private readonly referencedUnderlyings = new Set<string>();
   /**
@@ -162,6 +177,10 @@ export class FyersImportAccumulator {
   private readonly futuresSkippedByReason: Record<string, number> = {};
   private readonly optionsSkippedByReason: Record<string, number> = {};
   private peakRetainedCandidates = 0;
+
+  constructor(options: FyersAccumulatorOptions = {}) {
+    this.taxonomyResolver = options.taxonomyResolver;
+  }
 
   private noteFutureSkip(reason: string): void {
     this.futuresSkippedByReason[reason] = (this.futuresSkippedByReason[reason] ?? 0) + 1;
@@ -316,6 +335,15 @@ export class FyersImportAccumulator {
 
     const isActive = (row: Row): boolean => num(row.tradeStatus) === 1;
 
+    // Stage 4 taxonomy observations (WP4): only imported NSE INDEX rows
+    // (`exInstType === 10`) emit. `symTicker` is validated against the
+    // observed `NSE:<CODE>-INDEX` shape (literal prefix/suffix strip only);
+    // a shape failure is evidence-only UNMATCHED, never `invalidRows`.
+    // `exSymName` evidence is emitted only for the approved OIL tuple
+    // (plan WP4); a rogue `exSymName` never matches and emits no row.
+    const taxonomyObservations: TaxonomyObservationWithCanonical[] = [];
+    const taxonomyForced: TaxonomyForcedUnmatched[] = [];
+
     // Pass 1: only the CM underlyings actually referenced by in-scope option or
     // futures rows (WP5I: a futures-only underlying is still imported).
     for (const { segment, row } of this.cashCandidates) {
@@ -389,6 +417,51 @@ export class FyersImportAccumulator {
       if (isActive(row)) activeNativeIdentifiers.add(symTicker);
       report.inScopeUnderlyings++;
       report.inScopeBySegment[segment] = (report.inScopeBySegment[segment] ?? 0) + 1;
+      // Taxonomy evidence (Stage 4): only imported NSE INDEX rows emit.
+      if (isIndex && exchange === "NSE") {
+        const providerInstrumentId = fyToken;
+        const code = parseFyersIndexSymTicker(symTicker);
+        if (code === null) {
+          taxonomyForced.push({
+            provider: "FYERS",
+            nativeId: symTicker,
+            canonicalId: inst.canonicalId,
+            providerInstrumentId,
+            sourceField: "symTicker",
+            exchange: "NSE",
+            segment: "NSE_CM",
+            rawValue: symTicker,
+            normalizedValue: null,
+            reason: "SYMTICKER_SHAPE_INVALID"
+          });
+        } else {
+          taxonomyObservations.push({
+            provider: "FYERS",
+            nativeId: symTicker,
+            canonicalId: inst.canonicalId,
+            providerInstrumentId,
+            sourceField: "symTicker",
+            exchange: "NSE",
+            segment: "NSE_CM",
+            normalizedValue: normIndexCode(code),
+            rawValue: symTicker
+          });
+        }
+        const exSymNameRaw = str(row.exSymName);
+        if (exSymNameRaw && normIndexCode(exSymNameRaw) === FYERS_EXSYMNAME_APPROVED_NORMALIZED) {
+          taxonomyObservations.push({
+            provider: "FYERS",
+            nativeId: symTicker,
+            canonicalId: inst.canonicalId,
+            providerInstrumentId,
+            sourceField: "exSymName",
+            exchange: "NSE",
+            segment: "NSE_CM",
+            normalizedValue: normIndexCode(exSymNameRaw),
+            rawValue: exSymNameRaw
+          });
+        }
+      }
     }
 
     // Pass 2: option contracts, resolved strictly through underFyTok.
@@ -666,6 +739,26 @@ export class FyersImportAccumulator {
       }
     }
 
+    // Stage 4 taxonomy evidence envelope + counters (see Upstox importer).
+    const taxonomyResolver = options.taxonomyResolver ?? this.taxonomyResolver;
+    const taxonomyBuilt = buildTaxonomyEvidence({
+      provider: "FYERS",
+      resolver: taxonomyResolver,
+      observations: taxonomyObservations,
+      forced: taxonomyForced,
+      observedAt: options.now,
+      ...(options.sourceVersion ? { providerSourceVersion: options.sourceVersion } : {})
+    });
+    const taxonomyCounters = taxonomyBuilt.counters;
+    if (taxonomyResolver) {
+      report.taxonomyMatched = taxonomyCounters.matched;
+      report.taxonomyUnmatched = taxonomyCounters.unmatched;
+      report.taxonomyAmbiguous = taxonomyCounters.ambiguous;
+      report.taxonomyFieldConflict = taxonomyCounters.fieldConflict;
+      report.taxonomyIneligible = taxonomyCounters.ineligible;
+      report.taxonomyResolverErrors = taxonomyCounters.resolverErrors;
+    }
+
     const batch: CatalogSyncBatch = {
       source: FYERS_SOURCE,
       provider: "FYERS",
@@ -677,6 +770,7 @@ export class FyersImportAccumulator {
       mappings,
       aliases: [],
       identifiers: [],
+      taxonomyEvidence: taxonomyBuilt.batchField,
       metadata: {
         coverage: FYERS_COVERAGE,
         counts: {
@@ -697,7 +791,8 @@ export class FyersImportAccumulator {
           bySegmentCategory: futuresBySegmentCategory,
           gaps: futuresGaps,
           skippedByReason: { ...this.futuresSkippedByReason }
-        }
+        },
+        taxonomyEvidenceCounters: { ...taxonomyCounters }
       }
     };
     const reconciliation: ProviderReconciliationDescriptor = {
@@ -708,7 +803,7 @@ export class FyersImportAccumulator {
       ...(observedAt ? { sourceObservedAt: observedAt } : {}),
       now: options.now
     };
-    return { batch, reconciliation, report };
+    return { batch, reconciliation, report, taxonomyCounters };
   }
 }
 
@@ -722,7 +817,7 @@ export class FyersImportAccumulator {
  * both paths share one importer implementation and cannot drift.
  */
 export function buildFyersImport(files: FyersMasterFiles, options: FyersImportOptions): ProviderImportResult {
-  const accumulator = new FyersImportAccumulator();
+  const accumulator = new FyersImportAccumulator(options.taxonomyResolver ? { taxonomyResolver: options.taxonomyResolver } : {});
   for (const segment of Object.keys(FYERS_MASTER_URLS) as FyersMasterSegment[]) {
     const file = files[segment];
     if (file === undefined) continue;

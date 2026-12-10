@@ -28,6 +28,9 @@ import {
   analyzeSharedDerivativeFields, DERIVATIVE_ATTRIBUTES_META_KEY
 } from "./shared-fields";
 import { serializeProviderCoverageScope } from "./scope";
+import { deriveTaxonomyLink, type TaxonomyProviderSignal } from "../taxonomy";
+import { FYERS_COVERAGE, FYERS_SOURCE } from "./fyers-master";
+import { UPSTOX_COVERAGE, UPSTOX_SOURCE } from "./upstox-master";
 
 export class SyncConflictError extends Error {
   constructor(public readonly conflicts: SyncConflict[]) {
@@ -214,7 +217,12 @@ export class CatalogSyncService {
       sourceObservedAt: batch.sourceObservedAt,
       countsJson: JSON.stringify({ instrumentsReceived: batch.instruments.length, instrumentsUpserted: 0, mappingsReceived: batch.mappings.length, mappingsUpserted: 0, aliasesReceived: batch.aliases.length, aliasesUpserted: 0, identifiersReceived: batch.identifiers.length, identifiersUpserted: 0, conflicts: 0 }),
       conflictsJson: "[]",
-      metadataJson: batch.metadata ? JSON.stringify(batch.metadata) : undefined
+      metadataJson: batch.metadata ? JSON.stringify(batch.metadata) : undefined,
+      // Eligibility/hash travel in the validated batch field and are persisted
+      // here; runs with no resolver (in-process path, parent diagnostics)
+      // record eligible = 0 with no hash (database pair CHECK).
+      taxonomyEvidenceEligible: batch.taxonomyEvidence?.eligible ?? false,
+      taxonomySnapshotHash: batch.taxonomyEvidence?.eligible ? (batch.taxonomyEvidence.snapshotHash ?? null) : null
     };
     return { batch, runRecord };
   }
@@ -712,6 +720,97 @@ export class CatalogSyncService {
       }
       await tx.upsertIdentifier({ ...nid, canonicalId: targetCanonicalId, updatedAt: startedAt, createdAt: nid.createdAt ?? startedAt });
       identifiersUpserted++;
+    }
+
+    // Taxonomy evidence (Stage 3) + derivation (Stage 4): evidence is
+    // written in this same transaction after canonical ID resolution, so
+    // evidence follows any incoming->resolved canonical remapping.
+    // Derivation then runs inside the transaction: the importing
+    // provider's signal comes from the evidence rows written by this run
+    // (keyed by runId; the run is still RUNNING here, so it is never
+    // selected as a completed run), and the other provider's signal comes
+    // from its latest eligible run. SET/CLEAR update the link; UNCHANGED
+    // (no signals) preserves any existing link. An ineligible run writes
+    // no evidence and derives nothing, so it never replaces the last
+    // valid taxonomy snapshot.
+    const insertedTaxonomyEvidence: Array<{ canonicalId: string; provider: string; outcome: string; taxonomyId?: string; candidates?: string[] }> = [];
+    if (batch.taxonomyEvidence?.eligible) {
+      for (const row of batch.taxonomyEvidence.rows) {
+        const targetCanonicalId = resolvedIdByIncomingCanonicalId.get(row.canonicalId) ?? await resolveCanonicalId(row.canonicalId);
+        if (!targetCanonicalId) {
+          conflicts.push({ type: "TAXONOMY_EVIDENCE_UNKNOWN_CANONICAL", severity: "ERROR", message: `Taxonomy evidence refers to unknown canonical instrument`, canonicalId: row.canonicalId, provider: row.provider, nativeIdentifier: row.nativeId, details: { sourceField: row.sourceField } });
+          continue;
+        }
+        await tx.insertTaxonomyEvidence({ ...row, runId, canonicalId: targetCanonicalId });
+        insertedTaxonomyEvidence.push({
+          canonicalId: targetCanonicalId,
+          provider: row.provider,
+          outcome: row.outcome,
+          ...(row.taxonomyId !== undefined ? { taxonomyId: row.taxonomyId } : {}),
+          ...(row.candidates !== undefined ? { candidates: [...row.candidates] } : {})
+        });
+      }
+
+      if (
+        insertedTaxonomyEvidence.length > 0 &&
+        typeof tx.updateInstrumentTaxonomyLink === "function"
+      ) {
+        const currentByCanonical = new Map<string, typeof insertedTaxonomyEvidence>();
+        for (const ev of insertedTaxonomyEvidence) {
+          const list = currentByCanonical.get(ev.canonicalId) ?? [];
+          list.push(ev);
+          currentByCanonical.set(ev.canonicalId, list);
+        }
+        const latestRunByProvider = new Map<string, CatalogSyncRunRecord | null>();
+        const latestRunFor = async (provider: string): Promise<CatalogSyncRunRecord | null> => {
+          if (latestRunByProvider.has(provider)) return latestRunByProvider.get(provider) ?? null;
+          let found: CatalogSyncRunRecord | null = null;
+          if (typeof tx.getLatestEligibleTaxonomyRun === "function" && (provider === "UPSTOX" || provider === "FYERS")) {
+            const source = provider === "UPSTOX" ? UPSTOX_SOURCE : FYERS_SOURCE;
+            const coverage = provider === "UPSTOX" ? UPSTOX_COVERAGE : FYERS_COVERAGE;
+            found = await tx.getLatestEligibleTaxonomyRun({
+              provider,
+              source,
+              scopeJson: serializeProviderCoverageScope(coverage)
+            });
+          }
+          latestRunByProvider.set(provider, found);
+          return found;
+        };
+
+        for (const [canonicalId, currentRows] of currentByCanonical) {
+          const signals: TaxonomyProviderSignal[] = [];
+          const currentProviders = [...new Set(currentRows.map((r) => r.provider))];
+          for (const p of currentProviders) {
+            signals.push({ provider: p, evidence: currentRows.filter((r) => r.provider === p), eligible: true });
+          }
+          for (const other of ["UPSTOX", "FYERS"] as const) {
+            if (currentProviders.includes(other)) continue;
+            const latest = await latestRunFor(other);
+            if (!latest) continue;
+            if (typeof tx.listTaxonomyEvidenceByRun !== "function") continue;
+            const otherRows = await tx.listTaxonomyEvidenceByRun(latest.runId, canonicalId);
+            if (otherRows.length === 0) continue; // absent in latest run: no signal
+            signals.push({
+              provider: other,
+              evidence: otherRows.map((r) => ({
+                provider: r.provider,
+                outcome: r.outcome,
+                taxonomyId: r.taxonomyId ?? null,
+                candidates: r.candidates ?? null
+              })),
+              eligible: true
+            });
+          }
+          const derivation = deriveTaxonomyLink(signals);
+          if (derivation.action === "SET") {
+            await tx.updateInstrumentTaxonomyLink(canonicalId, derivation.taxonomyId);
+          } else if (derivation.action === "CLEAR") {
+            await tx.updateInstrumentTaxonomyLink(canonicalId, null);
+          }
+          // UNCHANGED: preserve the existing link (no signal exists).
+        }
+      }
     }
 
     const hasErrors = conflicts.some((c) => c.severity === "ERROR");

@@ -1,4 +1,4 @@
-import { canonicalInstrumentSchema, type CanonicalInstrument } from "@markethub/contracts";
+import { canonicalInstrumentSchema, indexFamilySchema, instrumentCategorySchema, type CanonicalInstrument, type IndexFamily, type InstrumentCategory } from "@markethub/contracts";
 
 export type CatalogErrorKind = "forbidden" | "validation" | "internal";
 
@@ -31,6 +31,8 @@ export interface CatalogSearchQuery {
   text: string;
   limit?: number;
   cursor?: string;
+  category?: InstrumentCategory;
+  indexFamily?: IndexFamily;
   signal?: AbortSignal;
 }
 
@@ -42,6 +44,19 @@ export interface CatalogSearchPage {
 export const CATALOG_DEFAULT_LIMIT = 25;
 export const CATALOG_MAX_LIMIT = 100;
 
+/** Backend-owned family options (AD-025): never a duplicated frontend list. */
+export const INDEX_FAMILY_OPTIONS: readonly IndexFamily[] = indexFamilySchema.options;
+/** Backend-owned category options (AD-025). */
+export const INSTRUMENT_CATEGORY_OPTIONS: readonly InstrumentCategory[] = instrumentCategorySchema.options;
+
+/**
+ * Gate shared with the API/repository (Stage 5): a search is allowed with
+ * `text OR category OR indexFamily`. Empty text alone issues no request.
+ */
+export function hasCatalogSearchGate(query: Pick<CatalogSearchQuery, "text" | "category" | "indexFamily">): boolean {
+  return query.text.trim().length > 0 || query.category !== undefined || query.indexFamily !== undefined;
+}
+
 /** Build the exact query string sent to GET /api/catalog/search. */
 export function buildCatalogQuery(query: CatalogSearchQuery): string {
   const params = new URLSearchParams();
@@ -52,12 +67,15 @@ export function buildCatalogQuery(query: CatalogSearchQuery): string {
     : CATALOG_DEFAULT_LIMIT;
   params.set("limit", String(limit));
   if (query.cursor) params.set("cursor", query.cursor);
+  if (query.category) params.set("category", query.category);
+  if (query.indexFamily) params.set("indexFamily", query.indexFamily);
   return params.toString();
 }
 
 /** Human-readable option label; canonicalId remains the selected value. */
 export function formatInstrumentLabel(instrument: CanonicalInstrument): string {
-  return `${instrument.displayName} (${instrument.canonicalSymbol}) · ${instrument.exchange}/${instrument.segment}`;
+  const family = instrument.indexFamily ? ` · ${instrument.indexFamily}` : "";
+  return `${instrument.displayName} (${instrument.canonicalSymbol}) · ${instrument.exchange}/${instrument.segment}${family}`;
 }
 
 /**
@@ -79,8 +97,7 @@ function parsePage(payload: unknown): CatalogSearchPage {
 }
 
 export async function searchInstruments(query: CatalogSearchQuery): Promise<CatalogSearchPage> {
-  const text = query.text.trim();
-  if (!text) return { instruments: [], nextCursor: null };
+  if (!hasCatalogSearchGate(query)) return { instruments: [], nextCursor: null };
   const qs = buildCatalogQuery(query);
   const response = await fetch(`/api/catalog/search?${qs}`, {
     headers: { Accept: "application/json" },

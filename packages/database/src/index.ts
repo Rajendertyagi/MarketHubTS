@@ -433,3 +433,22 @@ export { SqliteCredentialStore, resolveCredentialKeyPath } from "./credentials";
 export { SqliteProviderSettings, PROVIDER_SETTING_KEYS } from "./provider-settings";
 export { SqliteProviderAuthStateStore } from "./provider-auth-states";
 export { SqliteSubscriptionRepository, STREAMING_GENERATION_KEY } from "./subscriptions";
+export {
+  DEFAULT_TAXONOMY_SEED_PATH,
+  SUPPORTED_TAXONOMY_SEED_VERSION,
+  TAXONOMY_SEED_META_KEYS,
+  TaxonomySeedError,
+  computeTaxonomySeedChecksum,
+  importTaxonomySeed,
+  importTaxonomySeedFromFile,
+  loadTaxonomySeedFile,
+  parseTaxonomySeed
+} from "./taxonomy-seed";
+export type {
+  TaxonomySeedAlias,
+  TaxonomySeedEntry,
+  TaxonomySeedFile,
+  TaxonomySeedImportOptions,
+  TaxonomySeedImportResult
+} from "./taxonomy-seed";
+export { loadTaxonomySnapshot, computeTaxonomySnapshotHash } from "./taxonomy-snapshot";

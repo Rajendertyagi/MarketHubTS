@@ -4,6 +4,7 @@ import type {
   AuthorizedMappingTransition,
   CanonicalInstrument,
   CatalogWriteGuard,
+  IndexFamily,
   InstrumentAlias,
   InstrumentCategory,
   InstrumentIdentifier,
@@ -18,9 +19,11 @@ import type {
   CatalogRepositoryTx,
   CatalogSyncRunRecord,
   DerivativeContractRecord,
+  LatestEligibleTaxonomyRunQuery,
   MappingWriteContext,
   ProviderMappingReconciliationInput,
   ProviderMappingReconciliationResult,
+  TaxonomyMatchEvidenceRecord,
   TransitionMappingInput,
   TransitionMappingResult,
   UpsertMappingResult
@@ -30,14 +33,16 @@ import {
   canonicalInstruments,
   catalogSyncRuns,
   derivativeContracts,
+  indexTaxonomy,
+  indexTaxonomyMatchEvidence,
   instrumentAliases,
   instrumentIdentifierHistory,
   providerInstrumentMappings,
   providerMappingTransitions
 } from "../schema";
 import {
-  aliasToRow, identifierToRow, instrumentToDerivativeRow, instrumentToRow,
-  mappingToRow, rowToAlias, rowToDerivativeContract, rowToIdentifier,
+  aliasToRow, evidenceToRow, identifierToRow, instrumentToDerivativeRow, instrumentToRow,
+  mappingToRow, rowToAlias, rowToDerivativeContract, rowToEvidence, rowToIdentifier,
   rowToInstrument, rowToMapping, rowToSyncRun, syncRunToRow, toJson
 } from "./catalog-mappers";
 
@@ -499,6 +504,56 @@ class TxRepo implements CatalogRepositoryTx {
     this.db.update(catalogSyncRuns).set(syncRunToRow(merged)).where(eq(catalogSyncRuns.runId, runId)).run();
   }
 
+  async insertTaxonomyEvidence(evidence: TaxonomyMatchEvidenceRecord): Promise<void> {
+    this.guard?.assertWritable("I");
+    this.db.insert(indexTaxonomyMatchEvidence).values(evidenceToRow(evidence)).run();
+  }
+
+  async listTaxonomyEvidenceByRun(runId: string, canonicalId: string): Promise<TaxonomyMatchEvidenceRecord[]> {
+    const rows = this.db
+      .select()
+      .from(indexTaxonomyMatchEvidence)
+      .where(and(eq(indexTaxonomyMatchEvidence.runId, runId), eq(indexTaxonomyMatchEvidence.canonicalId, canonicalId)))
+      .orderBy(asc(indexTaxonomyMatchEvidence.provider), asc(indexTaxonomyMatchEvidence.nativeId), asc(indexTaxonomyMatchEvidence.sourceField))
+      .all();
+    return rows.map(rowToEvidence);
+  }
+
+  async getLatestEligibleTaxonomyRun(query: LatestEligibleTaxonomyRunQuery): Promise<CatalogSyncRunRecord | null> {
+    const row = this.db
+      .select()
+      .from(catalogSyncRuns)
+      .where(and(
+        eq(catalogSyncRuns.provider, query.provider),
+        eq(catalogSyncRuns.source, query.source),
+        eq(catalogSyncRuns.scopeJson, query.scopeJson),
+        eq(catalogSyncRuns.status, "COMPLETED"),
+        eq(catalogSyncRuns.completeness, "COMPLETE"),
+        eq(catalogSyncRuns.taxonomyEvidenceEligible, 1)
+      ))
+      .orderBy(
+        desc(catalogSyncRuns.finishedAt),
+        desc(catalogSyncRuns.startedAt),
+        desc(catalogSyncRuns.runId)
+      )
+      .limit(1)
+      .get();
+    return row ? rowToSyncRun(row) : null;
+  }
+
+  async updateInstrumentTaxonomyLink(canonicalId: string, taxonomyId: string | null): Promise<void> {
+    this.guard?.assertWritable("I");
+    const existing = this.db.select().from(canonicalInstruments).where(eq(canonicalInstruments.canonicalId, canonicalId)).get();
+    if (!existing) {
+      throw new Error(`TAXONOMY_LINK_UNKNOWN_CANONICAL: ${canonicalId}`);
+    }
+    this.db
+      .update(canonicalInstruments)
+      .set({ indexTaxonomyId: taxonomyId })
+      .where(eq(canonicalInstruments.canonicalId, canonicalId))
+      .run();
+  }
+
   /**
    * Transaction-scoped complete-snapshot reconciliation. Only current rows
    * (valid_to IS NULL) in an exact declared coverage tuple are examined.
@@ -619,9 +674,17 @@ export class SqliteCatalogRepository implements CatalogRepository {
       return rowToInstrument(r, d ?? null);
     });
   }
-  async searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string }): Promise<CanonicalInstrument[]> {
+  async searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string; indexFamily?: IndexFamily }): Promise<CanonicalInstrument[]> {
     const text = query.text.trim();
-    if (!text && !query.category) return [];
+    // Defensive normalization (the API also enforces it): a family query is
+    // an INDEX query, and a family with a non-INDEX category is invalid.
+    if (query.indexFamily && query.category && query.category !== "INDEX") {
+      throw new Error(`indexFamily requires category=INDEX (got ${query.category})`);
+    }
+    const category = query.category ?? (query.indexFamily ? "INDEX" : undefined);
+    // Gate (Stage 5): text OR category OR indexFamily. Empty text is allowed
+    // only when a category or a family is present.
+    if (!text && !category && !query.indexFamily) return [];
     const conds: SQL[] = [];
     if (text) {
       // Escape LIKE metacharacters so a literal '%' or '_' cannot broaden the search.
@@ -629,23 +692,38 @@ export class SqliteCatalogRepository implements CatalogRepository {
       const pattern = `%${escaped}%`;
       conds.push(sql`(lower(${canonicalInstruments.canonicalSymbol}) like lower(${pattern}) escape '\\' or lower(${canonicalInstruments.displayName}) like lower(${pattern}) escape '\\' or lower(${canonicalInstruments.identityKey}) like lower(${pattern}) escape '\\')`);
     }
-    if (query.category) {
-      conds.push(eq(canonicalInstruments.instrumentCategory, query.category));
+    if (category) {
+      conds.push(eq(canonicalInstruments.instrumentCategory, category));
+    }
+    if (query.indexFamily) {
+      // Applied in SQL before pagination/lookahead (never post-filtered).
+      // UNKNOWN is search-only: no taxonomy match via the LEFT JOIN.
+      if (query.indexFamily === "UNKNOWN") {
+        conds.push(isNull(indexTaxonomy.taxonomyId));
+      } else {
+        conds.push(eq(indexTaxonomy.family, query.indexFamily));
+      }
     }
     if (query.afterCanonicalId !== undefined) {
       conds.push(sql`${canonicalInstruments.canonicalId} > ${query.afterCanonicalId}`);
     }
     // limit + 1 lookahead: the caller discards the extra row and derives nextCursor.
+    // The LEFT JOIN exposes only the family label; the internal
+    // index_taxonomy_id is never selected into the result shape.
     const rows = this.db
-      .select()
+      .select({ instrument: canonicalInstruments, indexFamily: indexTaxonomy.family })
       .from(canonicalInstruments)
+      .leftJoin(indexTaxonomy, eq(canonicalInstruments.indexTaxonomyId, indexTaxonomy.taxonomyId))
       .where(and(...conds))
       .orderBy(asc(canonicalInstruments.canonicalId))
       .limit(Math.max(1, query.limit) + 1)
       .all();
     return rows.map((r) => {
-      const d = this.db.select().from(derivativeContracts).where(eq(derivativeContracts.canonicalId, r.canonicalId)).get();
-      return rowToInstrument(r, d ?? null);
+      const d = this.db.select().from(derivativeContracts).where(eq(derivativeContracts.canonicalId, r.instrument.canonicalId)).get();
+      const instrument = rowToInstrument(r.instrument, d ?? null);
+      // Family label for every search result: joined family, or UNKNOWN when
+      // there is no taxonomy link. rowToInstrument never carries the id.
+      return { ...instrument, indexFamily: (r.indexFamily ?? "UNKNOWN") as CanonicalInstrument["indexFamily"] };
     });
   }
 

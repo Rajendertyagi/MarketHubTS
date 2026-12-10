@@ -1,0 +1,464 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { Database } from "bun:sqlite";
+import { eq } from "drizzle-orm";
+import { normIndexCode } from "@markethub/market-core";
+import type { MarketHubDb } from "./index";
+import { appMeta, indexTaxonomy, indexTaxonomyAlias } from "./schema";
+
+/**
+ * Offline, versioned, checksum-verified import of the curated index taxonomy
+ * seed (CATALOG_COMPLETENESS_PLAN WP4, Stage 2). The seed lives outside the
+ * repository by design; this module only reads a local file, validates it,
+ * and loads it into `index_taxonomy` / `index_taxonomy_alias` plus
+ * `taxonomy_seed_*` provenance rows in `app_meta`, all in one transaction.
+ * No network access and no writes to any provider/catalogue table.
+ *
+ * Validation is hand-rolled: the database layer has no zod dependency
+ * (zod schemas live in @markethub/contracts), and adding one here only for
+ * this local file format is not warranted.
+ */
+
+export const SUPPORTED_TAXONOMY_SEED_VERSION = 1;
+
+/** Default seed location (outside the repo; see CATALOG_COMPLETENESS_PLAN WP4 licensing note). */
+export const DEFAULT_TAXONOMY_SEED_PATH = "D:/Coding/OpenCode/user/tmp/opencode/index-taxonomy-seed-v1.json";
+
+export const TAXONOMY_SEED_META_KEYS = {
+  version: "taxonomy_seed_version",
+  checksum: "taxonomy_seed_checksum",
+  sourcesJson: "taxonomy_seed_sources_json",
+  verifiedAt: "taxonomy_seed_verified_at",
+  importedAt: "taxonomy_seed_imported_at",
+  resultJson: "taxonomy_seed_result_json"
+} as const;
+
+export interface TaxonomySeedEntry {
+  taxonomyId: string;
+  officialName: string;
+  officialAliases: string[];
+  family: string;
+  assetScope: string;
+  sourceUrl: string;
+  verifiedAt: string;
+}
+
+export interface TaxonomySeedAlias {
+  taxonomyId: string;
+  provider: string;
+  sourceField: string;
+  exchange: string;
+  providerSegment: string;
+  alias: string;
+  normalizedAlias: string;
+  sourceUrl: string;
+  verifiedAt: string;
+}
+
+export interface TaxonomySeedFile {
+  version: number;
+  checksum: string;
+  generatedAt?: string;
+  sources?: Record<string, string>;
+  counts: { entries: number; aliases: number };
+  entries: TaxonomySeedEntry[];
+  aliases: TaxonomySeedAlias[];
+}
+
+export interface TaxonomySeedImportOptions {
+  /** Import timestamp recorded in app_meta; defaults to now. */
+  now?: Date;
+}
+
+export interface TaxonomySeedImportResult {
+  version: number;
+  checksum: string;
+  entriesInserted: number;
+  entriesExisting: number;
+  aliasesInserted: number;
+  aliasesExisting: number;
+  entriesTotal: number;
+  aliasesTotal: number;
+  importedAt: string;
+}
+
+export class TaxonomySeedError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "TaxonomySeedError";
+    this.code = code;
+  }
+}
+
+function fail(code: string, message: string): never {
+  throw new TaxonomySeedError(code, message);
+}
+
+const FAMILIES = new Set(["BROAD_MARKET", "SECTORAL", "THEMATIC", "STRATEGY", "FIXED_INCOME"]);
+const ASSET_SCOPES = new Set(["EQUITY", "FIXED_INCOME", "HYBRID"]);
+const PROVIDER_FIELDS = new Set([
+  "UPSTOX|trading_symbol",
+  "UPSTOX|name",
+  "FYERS|symTicker",
+  "FYERS|exSymName",
+  "NSE_FEED|indexSymbol"
+]);
+const PROVIDER_SCOPES = new Set(["UPSTOX|NSE|NSE_INDEX", "FYERS|10|10", "NSE_FEED|NSE|FEED"]);
+const SLUG_RE = /^idx-[a-z0-9-]+$/;
+const NORMALIZED_RE = /^[A-Z0-9]+$/;
+const CHECKSUM_RE = /^sha256:[0-9a-f]{64}$/;
+
+/** SHA-256 (hex) over the UTF-8 of JSON.stringify(payload without the checksum key). */
+export function computeTaxonomySeedChecksum(payloadWithoutChecksum: unknown): string {
+  const hex = createHash("sha256").update(JSON.stringify(payloadWithoutChecksum), "utf8").digest("hex");
+  return `sha256:${hex}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function reqString(obj: Record<string, unknown>, field: string, ctx: string): string {
+  const value = obj[field];
+  if (typeof value !== "string" || value.trim().length === 0) {
+    fail("INVALID_SEED", `${ctx}: field "${field}" must be a non-empty string`);
+  }
+  return value as string;
+}
+
+/**
+ * Parses and fully validates seed file text. Throws TaxonomySeedError before
+ * any database work: checksum integrity first, then version, counts, and
+ * per-row legality against the DB CHECK constraints.
+ */
+export function parseTaxonomySeed(raw: string): TaxonomySeedFile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    fail("INVALID_SEED", `Seed file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isRecord(parsed)) fail("INVALID_SEED", "Seed file must contain a JSON object");
+
+  const { checksum, ...payload } = parsed;
+  if (typeof checksum !== "string" || !CHECKSUM_RE.test(checksum)) {
+    fail("INVALID_SEED", 'Seed field "checksum" must be a "sha256:<64 hex>" string');
+  }
+  const computed = computeTaxonomySeedChecksum(payload);
+  if (computed !== checksum) {
+    fail("CHECKSUM_MISMATCH", `Seed checksum mismatch: file declares ${checksum}, computed ${computed}`);
+  }
+
+  if (parsed.version !== SUPPORTED_TAXONOMY_SEED_VERSION) {
+    fail(
+      "UNSUPPORTED_VERSION",
+      `Unsupported taxonomy seed version: ${JSON.stringify(parsed.version)} (supported: ${SUPPORTED_TAXONOMY_SEED_VERSION})`
+    );
+  }
+
+  if (!Array.isArray(parsed.entries)) fail("INVALID_SEED", 'Seed field "entries" must be an array');
+  if (!Array.isArray(parsed.aliases)) fail("INVALID_SEED", 'Seed field "aliases" must be an array');
+
+  if (!isRecord(parsed.counts)) fail("INVALID_SEED", 'Seed field "counts" must be an object');
+  const { entries: declaredEntries, aliases: declaredAliases } = parsed.counts;
+  if (
+    typeof declaredEntries !== "number" || !Number.isInteger(declaredEntries) || declaredEntries < 0 ||
+    typeof declaredAliases !== "number" || !Number.isInteger(declaredAliases) || declaredAliases < 0
+  ) {
+    fail("INVALID_SEED", 'Seed field "counts" must hold non-negative integer entries/aliases');
+  }
+  if (declaredEntries !== parsed.entries.length || declaredAliases !== parsed.aliases.length) {
+    fail(
+      "COUNTS_MISMATCH",
+      `Seed counts mismatch: declared entries=${declaredEntries} aliases=${declaredAliases}, ` +
+        `actual entries=${parsed.entries.length} aliases=${parsed.aliases.length}`
+    );
+  }
+
+  let generatedAt: string | undefined;
+  if (parsed.generatedAt !== undefined) {
+    if (typeof parsed.generatedAt !== "string" || parsed.generatedAt.trim().length === 0) {
+      fail("INVALID_SEED", 'Seed field "generatedAt" must be a non-empty string when present');
+    }
+    generatedAt = parsed.generatedAt;
+  }
+  let sources: Record<string, string> | undefined;
+  if (parsed.sources !== undefined) {
+    if (!isRecord(parsed.sources)) fail("INVALID_SEED", 'Seed field "sources" must be an object when present');
+    sources = {};
+    for (const [key, value] of Object.entries(parsed.sources)) {
+      if (typeof value !== "string") fail("INVALID_SEED", `Seed sources.${key} must be a string`);
+      sources[key] = value;
+    }
+  }
+
+  const entries: TaxonomySeedEntry[] = [];
+  const taxonomyIds = new Set<string>();
+  const officialNames = new Set<string>();
+  parsed.entries.forEach((rawEntry: unknown, i: number) => {
+    const ctx = `entries[${i}]`;
+    if (!isRecord(rawEntry)) fail("INVALID_SEED", `${ctx} must be an object`);
+    const taxonomyId = reqString(rawEntry, "taxonomyId", ctx);
+    if (!SLUG_RE.test(taxonomyId) || taxonomyId.length <= "idx-".length) {
+      fail("INVALID_SEED", `${ctx}: taxonomyId "${taxonomyId}" must match slug charset [a-z0-9-] and start with "idx-"`);
+    }
+    if (taxonomyIds.has(taxonomyId)) fail("INVALID_SEED", `${ctx}: duplicate taxonomyId "${taxonomyId}"`);
+    taxonomyIds.add(taxonomyId);
+
+    const officialName = reqString(rawEntry, "officialName", ctx);
+    if (officialNames.has(officialName)) fail("INVALID_SEED", `${ctx}: duplicate officialName "${officialName}"`);
+    officialNames.add(officialName);
+
+    let officialAliases: string[] = [];
+    if (rawEntry.officialAliases !== undefined) {
+      if (!Array.isArray(rawEntry.officialAliases)) fail("INVALID_SEED", `${ctx}: officialAliases must be an array`);
+      officialAliases = rawEntry.officialAliases.map((a: unknown, j: number) => {
+        if (typeof a !== "string" || a.trim().length === 0) {
+          fail("INVALID_SEED", `${ctx}.officialAliases[${j}] must be a non-empty string`);
+        }
+        return a as string;
+      });
+    }
+
+    const family = reqString(rawEntry, "family", ctx);
+    if (!FAMILIES.has(family)) fail("INVALID_SEED", `${ctx}: family "${family}" is not a legal taxonomy family`);
+    const assetScope = reqString(rawEntry, "assetScope", ctx);
+    if (!ASSET_SCOPES.has(assetScope)) fail("INVALID_SEED", `${ctx}: assetScope "${assetScope}" is not a legal asset scope`);
+
+    entries.push({
+      taxonomyId,
+      officialName,
+      officialAliases,
+      family,
+      assetScope,
+      sourceUrl: reqString(rawEntry, "sourceUrl", ctx),
+      verifiedAt: reqString(rawEntry, "verifiedAt", ctx)
+    });
+  });
+
+  const aliases: TaxonomySeedAlias[] = [];
+  const tuples = new Set<string>();
+  parsed.aliases.forEach((rawAlias: unknown, i: number) => {
+    const ctx = `aliases[${i}]`;
+    if (!isRecord(rawAlias)) fail("INVALID_SEED", `${ctx} must be an object`);
+    const taxonomyId = reqString(rawAlias, "taxonomyId", ctx);
+    if (!taxonomyIds.has(taxonomyId)) {
+      fail("ALIAS_TAXONOMY_MISSING", `${ctx}: taxonomyId "${taxonomyId}" has no matching entry`);
+    }
+    const provider = reqString(rawAlias, "provider", ctx);
+    const sourceField = reqString(rawAlias, "sourceField", ctx);
+    if (!PROVIDER_FIELDS.has(`${provider}|${sourceField}`)) {
+      fail("INVALID_SEED", `${ctx}: (provider, sourceField) tuple (${provider}, ${sourceField}) is not approved`);
+    }
+    const exchange = reqString(rawAlias, "exchange", ctx);
+    const providerSegment = reqString(rawAlias, "providerSegment", ctx);
+    if (!PROVIDER_SCOPES.has(`${provider}|${exchange}|${providerSegment}`)) {
+      fail("INVALID_SEED", `${ctx}: (provider, exchange, providerSegment) tuple (${provider}, ${exchange}, ${providerSegment}) is not approved`);
+    }
+    const alias = reqString(rawAlias, "alias", ctx);
+    const normalizedAlias = reqString(rawAlias, "normalizedAlias", ctx);
+    if (!NORMALIZED_RE.test(normalizedAlias)) {
+      fail("INVALID_SEED", `${ctx}: normalizedAlias "${normalizedAlias}" must be non-empty uppercase alphanumeric`);
+    }
+    if (normalizedAlias !== normIndexCode(alias)) {
+      fail("INVALID_SEED", `${ctx}: normalizedAlias "${normalizedAlias}" does not equal normIndexCode(alias "${alias}")`);
+    }
+    const tuple = `${provider}|${sourceField}|${exchange}|${providerSegment}|${normalizedAlias}`;
+    if (tuples.has(tuple)) fail("INVALID_SEED", `${ctx}: duplicate alias tuple (${tuple})`);
+    tuples.add(tuple);
+
+    aliases.push({
+      taxonomyId,
+      provider,
+      sourceField,
+      exchange,
+      providerSegment,
+      alias,
+      normalizedAlias,
+      sourceUrl: reqString(rawAlias, "sourceUrl", ctx),
+      verifiedAt: reqString(rawAlias, "verifiedAt", ctx)
+    });
+  });
+
+  return {
+    version: SUPPORTED_TAXONOMY_SEED_VERSION,
+    checksum,
+    ...(generatedAt !== undefined ? { generatedAt } : {}),
+    ...(sources !== undefined ? { sources } : {}),
+    counts: { entries: entries.length, aliases: aliases.length },
+    entries,
+    aliases
+  };
+}
+
+/** Reads, parses and validates a seed file from disk. No database access. */
+export function loadTaxonomySeedFile(seedPath: string): TaxonomySeedFile {
+  let raw: string;
+  try {
+    raw = readFileSync(seedPath, "utf8");
+  } catch (error) {
+    fail("INVALID_SEED", `Cannot read taxonomy seed file "${seedPath}": ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return parseTaxonomySeed(raw);
+}
+
+function parseOfficialAliasesJson(json: string | null): string[] | null {
+  if (json === null) return [];
+  try {
+    const value: unknown = JSON.parse(json);
+    if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) return null;
+    return value as string[];
+  } catch {
+    return null;
+  }
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/**
+ * Imports a validated seed into an already-migrated database inside ONE
+ * transaction. Identical existing rows are no-ops; a taxonomy_id, official
+ * name or alias-tuple collision with different content aborts the whole
+ * import with no partial state (including the app_meta provenance rows).
+ */
+export function importTaxonomySeed(
+  handle: { db: MarketHubDb; sqlite: Database },
+  seed: TaxonomySeedFile,
+  options: TaxonomySeedImportOptions = {}
+): TaxonomySeedImportResult {
+  const { db, sqlite } = handle;
+  const now = options.now ?? new Date();
+  const importedAt = now.toISOString();
+
+  let entriesInserted = 0;
+  let entriesExisting = 0;
+  let aliasesInserted = 0;
+  let aliasesExisting = 0;
+
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    for (const entry of seed.entries) {
+      const byName = db.select().from(indexTaxonomy).where(eq(indexTaxonomy.officialName, entry.officialName)).get();
+      if (byName && byName.taxonomyId !== entry.taxonomyId) {
+        fail(
+          "COLLISION",
+          `officialName "${entry.officialName}" already belongs to taxonomyId "${byName.taxonomyId}" (seed wants "${entry.taxonomyId}")`
+        );
+      }
+      const existing = db.select().from(indexTaxonomy).where(eq(indexTaxonomy.taxonomyId, entry.taxonomyId)).get();
+      if (existing) {
+        const existingAliases = parseOfficialAliasesJson(existing.officialAliasesJson);
+        const identical =
+          existingAliases !== null &&
+          sameStringArray(existingAliases, entry.officialAliases) &&
+          existing.officialName === entry.officialName &&
+          existing.family === entry.family &&
+          existing.assetScope === entry.assetScope &&
+          existing.sourceUrl === entry.sourceUrl &&
+          existing.verifiedAt === entry.verifiedAt;
+        if (!identical) {
+          fail("COLLISION", `taxonomyId "${entry.taxonomyId}" already exists with different content`);
+        }
+        entriesExisting++;
+        continue;
+      }
+      db.insert(indexTaxonomy).values({
+        taxonomyId: entry.taxonomyId,
+        officialName: entry.officialName,
+        officialAliasesJson: entry.officialAliases.length > 0 ? JSON.stringify(entry.officialAliases) : null,
+        family: entry.family,
+        assetScope: entry.assetScope,
+        sourceUrl: entry.sourceUrl,
+        verifiedAt: entry.verifiedAt
+      }).run();
+      entriesInserted++;
+    }
+
+    for (const alias of seed.aliases) {
+      const existing = db.select().from(indexTaxonomyAlias).where(eq(indexTaxonomyAlias.normalizedAlias, alias.normalizedAlias)).all()
+        .find((r) =>
+          r.provider === alias.provider &&
+          r.sourceField === alias.sourceField &&
+          r.exchange === alias.exchange &&
+          r.providerSegment === alias.providerSegment
+        );
+      if (existing) {
+        const identical =
+          existing.taxonomyId === alias.taxonomyId &&
+          existing.alias === alias.alias &&
+          existing.sourceUrl === alias.sourceUrl &&
+          existing.verifiedAt === alias.verifiedAt;
+        if (!identical) {
+          fail(
+            "COLLISION",
+            `Alias tuple (${alias.provider}, ${alias.sourceField}, ${alias.exchange}, ${alias.providerSegment}, ${alias.normalizedAlias}) ` +
+              `already exists with different content (taxonomyId "${existing.taxonomyId}", seed wants "${alias.taxonomyId}")`
+          );
+        }
+        aliasesExisting++;
+        continue;
+      }
+      db.insert(indexTaxonomyAlias).values({
+        taxonomyId: alias.taxonomyId,
+        provider: alias.provider,
+        sourceField: alias.sourceField,
+        exchange: alias.exchange,
+        providerSegment: alias.providerSegment,
+        alias: alias.alias,
+        normalizedAlias: alias.normalizedAlias,
+        sourceUrl: alias.sourceUrl,
+        verifiedAt: alias.verifiedAt
+      }).run();
+      aliasesInserted++;
+    }
+
+    const verifiedCandidates = [...seed.entries.map((e) => e.verifiedAt), ...seed.aliases.map((a) => a.verifiedAt)];
+    const verifiedAt = verifiedCandidates.length > 0
+      ? verifiedCandidates.reduce((max, v) => (v > max ? v : max))
+      : (seed.generatedAt?.slice(0, 10) ?? importedAt.slice(0, 10));
+
+    const result: TaxonomySeedImportResult = {
+      version: seed.version,
+      checksum: seed.checksum,
+      entriesInserted,
+      entriesExisting,
+      aliasesInserted,
+      aliasesExisting,
+      entriesTotal: seed.entries.length,
+      aliasesTotal: seed.aliases.length,
+      importedAt
+    };
+
+    const upsertMeta = (key: string, value: string) => {
+      db.insert(appMeta)
+        .values({ key, value, updatedAt: now })
+        .onConflictDoUpdate({ target: appMeta.key, set: { value, updatedAt: now } })
+        .run();
+    };
+    upsertMeta(TAXONOMY_SEED_META_KEYS.version, String(seed.version));
+    upsertMeta(TAXONOMY_SEED_META_KEYS.checksum, seed.checksum);
+    upsertMeta(TAXONOMY_SEED_META_KEYS.sourcesJson, JSON.stringify(seed.sources ?? {}));
+    upsertMeta(TAXONOMY_SEED_META_KEYS.verifiedAt, verifiedAt);
+    upsertMeta(TAXONOMY_SEED_META_KEYS.importedAt, importedAt);
+    upsertMeta(TAXONOMY_SEED_META_KEYS.resultJson, JSON.stringify({ ...result, ...(seed.generatedAt !== undefined ? { generatedAt: seed.generatedAt } : {}) }));
+
+    sqlite.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try { sqlite.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
+}
+
+/** Reads + validates a seed file, then imports it. Validation failures write nothing. */
+export function importTaxonomySeedFromFile(
+  handle: { db: MarketHubDb; sqlite: Database },
+  seedPath: string,
+  options: TaxonomySeedImportOptions = {}
+): TaxonomySeedImportResult {
+  const seed = loadTaxonomySeedFile(seedPath);
+  return importTaxonomySeed(handle, seed, options);
+}

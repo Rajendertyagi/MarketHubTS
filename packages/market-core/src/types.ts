@@ -5,6 +5,7 @@ import type {
   CatalogSyncResult,
   Exchange,
   InstrumentAlias,
+  IndexFamily,
   InstrumentCategory,
   InstrumentIdentifier,
   ProviderId,
@@ -12,7 +13,8 @@ import type {
   Provenance,
   SyncCompleteness,
   SyncConflict,
-  SyncRunStatus
+  SyncRunStatus,
+  TaxonomyMatchEvidence
 } from "@markethub/contracts";
 
 export interface DerivativeContractRecord {
@@ -78,8 +80,13 @@ export interface CatalogRepository {
    * Bounded, deterministic catalog search. Fetches at most `limit + 1` rows so
    * callers can detect a following page via lookahead; returns up to that many
    * rows in canonical_id ASC order. The extra row is discarded by the caller.
+   * Gate: `text OR category OR indexFamily` — empty text is allowed only when
+   * a category or family is present. `indexFamily` is applied in SQL (LEFT
+   * JOIN to `index_taxonomy`) before pagination/lookahead; `UNKNOWN` matches
+   * a NULL taxonomy link. Results carry the joined `indexFamily` label only,
+   * never the internal taxonomy id.
    */
-  searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string }): Promise<CanonicalInstrument[]>;
+  searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string; indexFamily?: IndexFamily }): Promise<CanonicalInstrument[]>;
   /** Compatibility alias for getCurrentMapping (current any status). */
   getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
   getCurrentMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
@@ -156,6 +163,19 @@ export interface ProviderMappingReconciliationResult {
 /** Public descriptor for `CatalogSyncService.applyCompleteProviderSnapshot`. */
 export interface ProviderReconciliationDescriptor extends ProviderMappingReconciliationInput {}
 
+/** One persisted taxonomy evidence row: batch evidence plus its sync run. */
+export interface TaxonomyMatchEvidenceRecord extends TaxonomyMatchEvidence {
+  runId: string;
+}
+
+/** Exact provider/source/scope tuple for the latest-eligible-run lookup. */
+export interface LatestEligibleTaxonomyRunQuery {
+  provider: ProviderId;
+  source: string;
+  /** Byte-for-byte serialized coverage scope (`serializeProviderCoverageScope`). */
+  scopeJson: string;
+}
+
 export interface CatalogRepositoryTx {
   getInstrumentByCanonicalId(canonicalId: string): Promise<CanonicalInstrument | null>;
   getInstrumentByIdentityKey(identityKey: string): Promise<CanonicalInstrument | null>;
@@ -176,6 +196,28 @@ export interface CatalogRepositoryTx {
   findIdentifiers(query: { identifierType?: string; identifierNamespace?: string; identifierNormalized?: string; exchangeScope?: string; segmentScope?: string; status?: string }): Promise<InstrumentIdentifier[]>;
   createSyncRun(run: CatalogSyncRunRecord): Promise<void>;
   updateSyncRun(runId: string, patch: Partial<CatalogSyncRunRecord>): Promise<void>;
+  /**
+   * Inserts one per-field taxonomy evidence row. Unique key is
+   * `(runId, provider, nativeId, sourceField)`; outcome-shape, provider,
+   * field and scope rules are enforced by database CHECKs.
+   */
+  insertTaxonomyEvidence(evidence: TaxonomyMatchEvidenceRecord): Promise<void>;
+  /** Evidence rows for one run and canonical instrument, deterministically ordered. */
+  listTaxonomyEvidenceByRun(runId: string, canonicalId: string): Promise<TaxonomyMatchEvidenceRecord[]>;
+  /**
+   * Latest eligible taxonomy run for one exact provider/source/scope tuple:
+   * status COMPLETED, completeness COMPLETE, `taxonomyEvidenceEligible = 1`,
+   * ordered `finishedAt DESC, startedAt DESC, runId DESC`. Ineligible and
+   * FAILED diagnostic runs are ignored; null when no eligible run exists.
+   */
+  getLatestEligibleTaxonomyRun(query: LatestEligibleTaxonomyRunQuery): Promise<CatalogSyncRunRecord | null>;
+  /**
+   * Sets (or clears, with null) `canonical_instruments.index_taxonomy_id`
+   * only. The taxonomy id is a database-internal link in Stage 3: it is not
+   * part of the canonical-instrument contract and is never serialized by
+   * search (Stage 5 exposes the joined family label only).
+   */
+  updateInstrumentTaxonomyLink(canonicalId: string, taxonomyId: string | null): Promise<void>;
   /** Transaction-scoped complete-snapshot reconciliation. Never a standalone cleanup action. */
   reconcileProviderMappings(input: ProviderMappingReconciliationInput): Promise<ProviderMappingReconciliationResult>;
 }
@@ -195,6 +237,13 @@ export interface CatalogSyncRunRecord {
   conflictsJson: string;
   error?: string | undefined;
   metadataJson?: string | undefined;
+  /**
+   * Taxonomy evidence eligibility pair (database CHECK enforced): eligible
+   * runs carry a snapshot hash; ineligible runs carry none. Absent on
+   * hand-built records means ineligible (pre-0010 rows default to 0).
+   */
+  taxonomyEvidenceEligible?: boolean | undefined;
+  taxonomySnapshotHash?: string | null | undefined;
 }
 
 export interface SyncService {

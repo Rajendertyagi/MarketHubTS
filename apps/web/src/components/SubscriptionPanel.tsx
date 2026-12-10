@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import type { SubscriptionSelection, SubscriptionStateView } from "@markethub/contracts";
+import type { CanonicalInstrument, IndexFamily, SubscriptionSelection, SubscriptionStateView } from "@markethub/contracts";
 import {
   fetchSubscriptions, getWriteGeneration, isWritePending, replaceSubscriptions,
   SubscriptionHttpError, type SubscriptionErrorKind
 } from "../lib/subscriptions";
+import {
+  formatInstrumentLabel, hasCatalogSearchGate, INDEX_FAMILY_OPTIONS,
+  searchInstruments as searchCatalogInstruments
+} from "../lib/catalog";
 import { createSubscriptionPoller, type SubscriptionPoller } from "../lib/subscription-poller";
 import { createRetrySleep } from "../lib/retry-sleep";
 import { useLiveStore, type SubscriptionErrorState } from "../store/live-store";
@@ -59,6 +63,31 @@ export function createCommitHandler(deps: {
   };
 }
 
+/**
+ * Merge catalogue instruments into the desired streaming selections (Stage 5
+ * bulk/individual selection). Pure and deduping: existing selections keep
+ * their order and enabled flag; new instruments are appended enabled in the
+ * order given. This is user selection only — it says nothing about provider
+ * subscription capability, which the runtime view reports separately. The
+ * result is persisted through the existing replaceSubscriptions path
+ * (SQLite `streaming_subscriptions` via SubscriptionRepository); no competing
+ * configuration system is introduced.
+ */
+export function mergeSelectionsWithInstruments(
+  existing: readonly SubscriptionSelection[],
+  instruments: readonly Pick<CanonicalInstrument, "canonicalId">[]
+): SubscriptionSelection[] {
+  const seen = new Set(existing.map((s) => s.canonicalId));
+  const merged: SubscriptionSelection[] = [...existing];
+  for (const instrument of instruments) {
+    const canonicalId = instrument.canonicalId.trim();
+    if (!canonicalId || seen.has(canonicalId)) continue;
+    seen.add(canonicalId);
+    merged.push({ canonicalId, enabled: true });
+  }
+  return merged;
+}
+
 /** Distinct from post-commit write/runtime errors: the last good view is kept. */
 export function RefreshErrorNotice({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
@@ -85,6 +114,17 @@ export function SubscriptionPanel() {
   const [busy, setBusy] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const pollerRef = useRef<SubscriptionPoller | null>(null);
+  // Catalogue browsing (Stage 5): availability only, distinct from the
+  // desired selections below and from per-provider runtime capability.
+  const [browseFamily, setBrowseFamily] = useState<string>("");
+  const [browseText, setBrowseText] = useState("");
+  const [browseResults, setBrowseResults] = useState<CanonicalInstrument[]>([]);
+  const [browseCursor, setBrowseCursor] = useState<string | null>(null);
+  const [browseLoading, setBrowseLoading] = useState(false);
+  const [browseError, setBrowseError] = useState<string | null>(null);
+  const [browseSearched, setBrowseSearched] = useState(false);
+  const browseAbortRef = useRef<AbortController | null>(null);
+  const browseGenerationRef = useRef(0);
 
   // First load only. The bounded refresh below is a separate concern and
   // reports into `refreshError`, never into the write/runtime `subscriptionError`.
@@ -151,6 +191,65 @@ export function SubscriptionPanel() {
     void commit(selections.filter((s) => s.canonicalId !== canonicalId));
   };
 
+  const runBrowse = (overrides: { family?: string; text?: string; cursor?: string | null; append?: boolean } = {}) => {
+    const family = overrides.family ?? browseFamily;
+    const text = overrides.text ?? browseText;
+    const append = overrides.append ?? false;
+    const indexFamily = family ? (family as IndexFamily) : undefined;
+    const query = {
+      text,
+      ...(indexFamily ? { indexFamily } : {}),
+      limit: 25,
+      ...(append && overrides.cursor ? { cursor: overrides.cursor } : {})
+    };
+    if (!hasCatalogSearchGate(query)) {
+      browseGenerationRef.current++;
+      browseAbortRef.current?.abort();
+      setBrowseResults([]);
+      setBrowseCursor(null);
+      setBrowseSearched(false);
+      setBrowseError(null);
+      return;
+    }
+    const generation = ++browseGenerationRef.current;
+    browseAbortRef.current?.abort();
+    const controller = new AbortController();
+    browseAbortRef.current = controller;
+    setBrowseLoading(true);
+    setBrowseError(null);
+    setBrowseSearched(true);
+    void searchCatalogInstruments({ ...query, signal: controller.signal })
+      .then((page) => {
+        if (generation !== browseGenerationRef.current) return;
+        setBrowseResults((prev) => {
+          if (!append) return page.instruments;
+          const seen = new Set(prev.map((i) => i.canonicalId));
+          return [...prev, ...page.instruments.filter((i) => !seen.has(i.canonicalId))];
+        });
+        setBrowseCursor(page.nextCursor);
+      })
+      .catch((cause) => {
+        if (generation !== browseGenerationRef.current) return;
+        if (cause instanceof Error && cause.name === "AbortError") return;
+        setBrowseError(cause instanceof Error ? cause.message : "Catalogue browse failed");
+        if (!append) { setBrowseResults([]); setBrowseCursor(null); }
+      })
+      .finally(() => {
+        if (generation === browseGenerationRef.current) setBrowseLoading(false);
+      });
+  };
+
+  const onBrowseFamilyChange = (family: string) => {
+    setBrowseFamily(family);
+    runBrowse({ family, cursor: null, append: false });
+  };
+
+  const addFromBrowse = (instruments: readonly Pick<CanonicalInstrument, "canonicalId">[]) => {
+    const next = mergeSelectionsWithInstruments(selections, instruments);
+    if (next.length === selections.length) return;
+    void commit(next);
+  };
+
   const input = "w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100";
   const button = "rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50";
 
@@ -172,6 +271,101 @@ export function SubscriptionPanel() {
           />
         </div>
         <button type="button" disabled={busy || draftId.trim().length === 0} className={button} onClick={add}>Add</button>
+      </div>
+
+      <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/40 p-3" data-testid="catalogue-browse">
+        <h4 className="text-sm font-semibold text-slate-200">Browse catalogue by index family</h4>
+        <p className="mt-1 text-xs text-slate-400">
+          Catalogue availability (what the local catalogue contains) is distinct from your
+          user selections (desired state, saved in SQLite) and from provider subscription
+          capability (reported per selection under Runtime). Selecting here only changes
+          your desired selections; it does not guarantee a provider can stream the instrument.
+        </p>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          <label className="flex flex-col gap-1 text-xs text-slate-300">
+            Index family
+            <select
+              aria-label="Index family"
+              data-testid="browse-family-select"
+              className={input}
+              value={browseFamily}
+              disabled={busy || browseLoading}
+              onChange={(e) => onBrowseFamilyChange(e.target.value)}
+            >
+              <option value="">All families</option>
+              {INDEX_FAMILY_OPTIONS.map((family) => (
+                <option key={family} value={family}>{family}</option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-1 flex-col gap-1 text-xs text-slate-300">
+            Filter text (optional)
+            <input
+              aria-label="Browse filter text"
+              data-testid="browse-text-input"
+              className={input}
+              value={browseText}
+              disabled={busy || browseLoading}
+              placeholder="Filter by symbol or name…"
+              onChange={(e) => setBrowseText(e.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className={button}
+            disabled={busy || browseLoading || !hasCatalogSearchGate({ text: browseText, ...(browseFamily ? { indexFamily: browseFamily as IndexFamily } : {}) })}
+            onClick={() => runBrowse({ cursor: null, append: false })}
+          >
+            Browse
+          </button>
+          <button
+            type="button"
+            className={button}
+            data-testid="browse-add-all"
+            disabled={busy || browseResults.length === 0 || browseResults.every((i) => selections.some((s) => s.canonicalId === i.canonicalId))}
+            onClick={() => addFromBrowse(browseResults)}
+          >
+            Add all loaded
+          </button>
+        </div>
+        {browseLoading && <p className="mt-2 text-xs text-slate-400" role="status">Browsing catalogue…</p>}
+        {browseError && (
+          <div className="mt-2 flex items-center gap-2" role="alert">
+            <span className="text-xs text-amber-300">{browseError}</span>
+            <button type="button" className={button} disabled={busy || browseLoading} onClick={() => runBrowse({ cursor: null, append: false })}>Retry</button>
+          </div>
+        )}
+        {browseSearched && !browseLoading && !browseError && browseResults.length === 0 && (
+          <p className="mt-2 text-xs text-slate-400" role="status">No matching instruments in the catalogue.</p>
+        )}
+        {browseResults.length > 0 && (
+          <ul className="mt-2 space-y-2" data-testid="browse-results">
+            {browseResults.map((instrument) => {
+              const alreadySelected = selections.some((s) => s.canonicalId === instrument.canonicalId);
+              return (
+                <li key={instrument.canonicalId} className="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-900/60 px-2 py-1.5">
+                  <span className="text-xs text-slate-200">
+                    {formatInstrumentLabel(instrument)}
+                    {instrument.indexFamily && <span className="ml-2 text-slate-400" data-testid="browse-family-label">{instrument.indexFamily}</span>}
+                  </span>
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={busy || alreadySelected}
+                    onClick={() => addFromBrowse([instrument])}
+                  >
+                    {alreadySelected ? "Selected" : "Add"}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {browseCursor && !browseLoading && (
+          <button type="button" className={`${button} mt-2`} disabled={busy} onClick={() => runBrowse({ cursor: browseCursor, append: true })}>
+            Load more
+          </button>
+        )}
       </div>
 
       {error && (

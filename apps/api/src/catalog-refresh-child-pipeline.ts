@@ -27,8 +27,11 @@
  * Spawned as: [process.execPath, <absolute path to this file>, <resolved dbPath>]
  */
 import { Database } from "bun:sqlite";
-import { openDatabase, SqliteCatalogRepository, type DatabaseHandle } from "@markethub/database";
-import { CatalogSyncService } from "@markethub/market-core";
+import {
+  loadTaxonomySnapshot, openDatabase, SqliteCatalogRepository,
+  type DatabaseHandle, type MarketHubDb
+} from "@markethub/database";
+import { CatalogSyncService, createTaxonomyResolver, type TaxonomyResolver, type TaxonomySnapshot } from "@markethub/market-core";
 import type { CatalogRepository, CatalogRepositoryTx } from "../../../packages/market-core/src/types";
 import {
   runProviderRefreshPipeline,
@@ -54,6 +57,14 @@ export interface ChildPipelineOptions {
   /** Injectable for tests; production uses `process.send`. */
   send?: (message: unknown) => void;
   grantTimeoutMs?: number;
+  /**
+   * Stage 4 (WP4): taxonomy snapshot loader, called read-only on the
+   * child's opened DB handle BEFORE download/parse. Production uses
+   * `loadTaxonomySnapshot`; tests may inject a throwing loader to prove
+   * load-failure degradation (no resolver, no evidence, ineligible run,
+   * refresh still succeeds).
+   */
+  taxonomySnapshotLoader?: (db: MarketHubDb) => TaxonomySnapshot;
   /**
    * Test-only deterministic hook: awaited AFTER the grant is received but
    * BEFORE the atomic apply begins. Used by the fence-race test to hold an old
@@ -446,6 +457,22 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
       // recordSyncRun outside the atomic apply transaction.
       const sync = new CatalogSyncService(repo, { disableDiagnosticRunRecording: true });
 
+      // Stage 4 (WP4) refresh-process boundary: load the taxonomy snapshot
+      // read-only on this child's opened DB handle BEFORE download/parse
+      // and inject the in-memory resolver through the pipeline. The
+      // importer itself gets no database access. On load failure the
+      // refresh proceeds with no resolver, emits no evidence and reports
+      // taxonomyIneligible=1 in the outcome counts (run recorded
+      // ineligible) — taxonomy never fails the refresh.
+      let taxonomyResolver: TaxonomyResolver | undefined;
+      try {
+        const loader = options.taxonomySnapshotLoader ?? ((db: MarketHubDb) => loadTaxonomySnapshot(db));
+        taxonomyResolver = createTaxonomyResolver(loader(handle.db));
+      } catch {
+        taxonomyResolver = undefined;
+        console.error("taxonomy snapshot load failed; refresh continues taxonomy-ineligible");
+      }
+
       const outcome: ProviderPipelineOutcome = await runProviderRefreshPipeline({
         provider: message.provider,
         nowIso: message.nowIso,
@@ -453,6 +480,7 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
         sync,
         signal: controller.signal,
         runId: message.runId,
+        ...(taxonomyResolver ? { taxonomyResolver } : {}),
         onProgress: (phase) => send({ type: "progress", runId: message.runId, phase }),
         beforeApply: async () => {
           await waitForGrant(message.runId);

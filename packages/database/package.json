@@ -11,7 +11,8 @@
     "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "bun src/migrate.ts"
+    "db:migrate": "bun src/migrate.ts",
+    "db:seed-taxonomy": "bun src/import-taxonomy-seed.ts"
   },
   "dependencies": {
     "@markethub/contracts": "workspace:*",

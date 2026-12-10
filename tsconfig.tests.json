@@ -7,6 +7,9 @@
   "include": [
     "tests/api/catalog-refresh-fence-repository.test.ts",
     "tests/market/catalog-refresh-child-pipeline.test.ts",
-    "tests/market/catalog-completeness.test.ts"
+    "tests/market/catalog-completeness.test.ts",
+    "tests/market/index-taxonomy-seed.test.ts",
+    "tests/market/index-taxonomy-stage3.test.ts",
+    "tests/market/index-taxonomy-stage4.test.ts"
   ]
 }

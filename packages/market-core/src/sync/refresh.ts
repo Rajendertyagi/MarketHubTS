@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { istDateString, type CatalogSyncResult, type ProviderId } from "@markethub/contracts";
 import type { CatalogRepository } from "../types";
+import type { TaxonomyResolver } from "../taxonomy";
 import { CatalogSyncService } from "./apply";
 import {
   FyersImportAccumulator, FYERS_MASTER_URLS, FYERS_SOURCE, type FyersMasterSegment
 } from "./fyers-master";
 import { validateCompleteImportReport, type ProviderImportReport } from "./import-report";
+import type { TaxonomyEvidenceCounters } from "./taxonomy-evidence";
 import { UpstoxImportAccumulator, UPSTOX_MASTER_URL, UPSTOX_SOURCE } from "./upstox-master";
 
 const FETCH_TIMEOUT_MS = 20_000;
@@ -126,6 +128,13 @@ export interface ProviderPipelineOptions {
   onProgress?: (phase: "DOWNLOAD" | "PARSE" | "VALIDATE" | "AWAIT_TXN_GRANT" | "TXN" | "SETTLED") => void;
   /** Child-only hook: awaited immediately before the atomic apply (txn-granted ack). */
   beforeApply?: () => Promise<void>;
+  /**
+   * Stage 3 types-only plumbing: an in-memory taxonomy resolver loaded by the
+   * caller (child process) from its read-only snapshot. Threaded through
+   * `runPipelineCore` into the importer accumulators; Stage 4 emits evidence
+   * from it. Absent means no resolver, no evidence, ineligible run.
+   */
+  taxonomyResolver?: TaxonomyResolver;
 }
 
 /**
@@ -213,6 +222,13 @@ export interface CatalogMasterRefreshOptions {
    * manager in production). Scheduling, single-flight, freshness and diagnostic
    * recording stay parent-side either way. */
   executor?: RefreshExecutor | undefined;
+  /**
+   * Stage 4: optional in-memory taxonomy resolver for the in-process path.
+   * Production loads it in the refresh child (see
+   * `catalog-refresh-child-pipeline.ts`); absent means no resolver, no
+   * evidence, taxonomy-ineligible run (never a refresh failure).
+   */
+  taxonomyResolver?: TaxonomyResolver | undefined;
 }
 
 /**
@@ -228,6 +244,7 @@ export class CatalogMasterRefresh {
   private readonly onEvent: ((event: CatalogRefreshEvent) => void) | undefined;
   private readonly refreshIntervalMs: number;
   private readonly executor: RefreshExecutor | undefined;
+  private readonly taxonomyResolver: TaxonomyResolver | undefined;
   /**
    * G0 integration fix #1: executor invocations are serialized so two providers
    * kicked off together cannot race for the single durable write permit. The
@@ -253,6 +270,7 @@ export class CatalogMasterRefresh {
     this.onEvent = options.onEvent;
     this.refreshIntervalMs = options.refreshIntervalMs ?? DEFAULT_REFRESH_INTERVAL_MS;
     this.executor = options.executor;
+    this.taxonomyResolver = options.taxonomyResolver;
   }
 
   /** Observable lifecycle state (WP3-A item 1). */
@@ -389,7 +407,8 @@ export class CatalogMasterRefresh {
     // already recorded one inside its failure path.
     try {
       const outcome = await this.runPipelineCore({
-        provider, nowIso, fetchFn: this.fetchFn, sync: this.sync, signal
+        provider, nowIso, fetchFn: this.fetchFn, sync: this.sync, signal,
+        ...(this.taxonomyResolver ? { taxonomyResolver: this.taxonomyResolver } : {})
       });
       // Trust the structured outcome: the core maps abort to CANCELLED_BEFORE_APPLY
       // (pre-apply) or to a post-apply settlement outcome (B3 will make committed
@@ -499,13 +518,13 @@ export class CatalogMasterRefresh {
    * process boundary (which caller invokes them) moved.
    */
   async runPipelineCore(options: ProviderPipelineOptions): Promise<ProviderPipelineOutcome> {
-    const { provider, nowIso, fetchFn, sync, signal, runId, onProgress, beforeApply } = options;
+    const { provider, nowIso, fetchFn, sync, signal, runId, onProgress, beforeApply, taxonomyResolver } = options;
     if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted: false, committed: false, txnSettledOutcome: "NOT_ATTEMPTED", pipelineSettledOutcome: "CANCELLED_BEFORE_APPLY" };
     let applyAttempted = false;
     try {
       if (provider === "UPSTOX") {
         onProgress?.("DOWNLOAD");
-        const accumulator = new UpstoxImportAccumulator();
+        const accumulator = new UpstoxImportAccumulator(taxonomyResolver ? { taxonomyResolver } : {});
         const { sourceVersion, lastModified } = await this.streamUpstoxInto(
           accumulator, UPSTOX_MASTER_URL, signal, fetchFn
         );
@@ -514,7 +533,7 @@ export class CatalogMasterRefresh {
           return { status: applyAttempted ? "FAILED" : "CANCELLED", counts: {}, cancelled: pipelineSettledOutcome === "CANCELLED_BEFORE_APPLY", applyAttempted, committed: false, txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED", pipelineSettledOutcome };
         }
         onProgress?.("PARSE");
-        const { batch, reconciliation, report } = accumulator.finish({
+        const { batch, reconciliation, report, taxonomyCounters } = accumulator.finish({
           now: nowIso,
           sourceVersion,
           ...(lastModified ? { sourceObservedAt: lastModified } : {})
@@ -536,10 +555,10 @@ export class CatalogMasterRefresh {
         // B3: DB transaction outcome is authoritative. An abort observed after
         // applyCompleteProviderSnapshot returned must not override the actual
         // result (committed stays committed; rolled-back FAILED stays rolled back).
-        return this.outcomeFromResult(result, sourceVersion, applyAttempted);
+        return this.outcomeFromResult(result, sourceVersion, applyAttempted, taxonomyCounters);
       }
       onProgress?.("DOWNLOAD");
-      const accumulator = new FyersImportAccumulator();
+      const accumulator = new FyersImportAccumulator(taxonomyResolver ? { taxonomyResolver } : {});
       const { sourceVersion } = await this.streamFyersInto(accumulator, signal, fetchFn);
       if (signal?.aborted) {
         const pipelineSettledOutcome = applyAttempted ? "ROLLED_BACK" : "CANCELLED_BEFORE_APPLY";
@@ -549,7 +568,7 @@ export class CatalogMasterRefresh {
       // FYERS derives its source data date from in-scope lastUpdate values;
       // a local fetch time must never be substituted (sourceObservedAt is
       // intentionally not passed).
-      const { batch, reconciliation, report } = accumulator.finish({ now: nowIso, sourceVersion });
+      const { batch, reconciliation, report, taxonomyCounters } = accumulator.finish({ now: nowIso, sourceVersion });
       onProgress?.("VALIDATE");
       this.assertValidCompleteImport(report, "FYERS");
       if (signal?.aborted) {
@@ -564,7 +583,7 @@ export class CatalogMasterRefresh {
       });
       onProgress?.("SETTLED");
       // B3: DB transaction outcome is authoritative (see Upstox branch above).
-      return this.outcomeFromResult(result, sourceVersion, applyAttempted);
+      return this.outcomeFromResult(result, sourceVersion, applyAttempted, taxonomyCounters);
     } catch (e) {
       if (signal?.aborted) {
         const pipelineSettledOutcome = applyAttempted ? "ROLLED_BACK" : "CANCELLED_BEFORE_APPLY";
@@ -576,7 +595,8 @@ export class CatalogMasterRefresh {
   }
 
   private outcomeFromResult(
-    result: CatalogSyncResult, sourceVersion: string | undefined, applyAttempted: boolean
+    result: CatalogSyncResult, sourceVersion: string | undefined, applyAttempted: boolean,
+    taxonomyCounters?: TaxonomyEvidenceCounters
   ): ProviderPipelineOutcome {
     // B2.3: committed represents actual SQLite transaction commit outcome only.
     // applyCompleteProviderSnapshot catches in-tx failures/conflicts and returns
@@ -588,7 +608,21 @@ export class CatalogMasterRefresh {
       : (applyAttempted ? "ROLLED_BACK" : "FAILED_PRE_APPLY");
     return {
       status: result.status,
-      counts: result.counts,
+      // Stage 4: taxonomy counters ride in the outcome counts (child IPC
+      // `result.counts` and parent refresh events) alongside sync counts.
+      // Ineligible (no resolver / snapshot load failure) reports
+      // taxonomyIneligible=1; the refresh itself is unaffected.
+      counts: {
+        ...result.counts,
+        ...(taxonomyCounters ? {
+          taxonomyMatched: taxonomyCounters.matched,
+          taxonomyUnmatched: taxonomyCounters.unmatched,
+          taxonomyAmbiguous: taxonomyCounters.ambiguous,
+          taxonomyFieldConflict: taxonomyCounters.fieldConflict,
+          taxonomyIneligible: taxonomyCounters.ineligible,
+          taxonomyResolverErrors: taxonomyCounters.resolverErrors
+        } : {})
+      },
       ...(sourceVersion ? { sourceVersion } : {}),
       ...(result.conflicts?.length
         ? { conflicts: result.conflicts.map((c) => c.message.slice(0, 300)).slice(0, 64) }

@@ -5,11 +5,12 @@ import type {
   ProviderInstrumentMapping
 } from "@markethub/contracts";
 import { normalizeAliasValue, normalizeScope, normalizeStrike } from "@markethub/market-core";
-import type { CatalogSyncRunRecord, DerivativeContractRecord } from "@markethub/market-core";
+import type { CatalogSyncRunRecord, DerivativeContractRecord, TaxonomyMatchEvidenceRecord } from "@markethub/market-core";
 import {
   canonicalInstruments,
   catalogSyncRuns,
   derivativeContracts,
+  indexTaxonomyMatchEvidence,
   instrumentAliases,
   instrumentIdentifierHistory,
   providerInstrumentMappings
@@ -111,6 +112,10 @@ export function instrumentToRow(inst: CanonicalInstrument): typeof canonicalInst
     displayName: inst.displayName,
     stableIdentifier: inst.stableIdentifier ?? null,
     underlyingCanonicalId: rootUnderlying,
+    // index_taxonomy_id deliberately omitted (Stage 3): the taxonomy link is
+    // database-internal, owned by derivation via updateInstrumentTaxonomyLink,
+    // and omitting it here preserves an existing link across instrument
+    // upserts instead of clearing it with provider data that has no match.
     isin: inst.isin ?? null,
     exchangeSecurityId: inst.exchangeSecurityId ?? null,
     tradingStatus: inst.tradingStatus,
@@ -299,7 +304,9 @@ export function rowToSyncRun(row: typeof catalogSyncRuns.$inferSelect): CatalogS
     countsJson: row.countsJson,
     conflictsJson: row.conflictsJson,
     error: row.error ?? undefined,
-    metadataJson: row.metadataJson ?? undefined
+    metadataJson: row.metadataJson ?? undefined,
+    taxonomyEvidenceEligible: row.taxonomyEvidenceEligible === 1,
+    taxonomySnapshotHash: row.taxonomySnapshotHash ?? null
   };
 }
 
@@ -318,8 +325,58 @@ export function syncRunToRow(run: CatalogSyncRunRecord): typeof catalogSyncRuns.
     countsJson: run.countsJson,
     conflictsJson: run.conflictsJson,
     error: run.error ?? null,
-    metadataJson: run.metadataJson ?? null
+    metadataJson: run.metadataJson ?? null,
+    // Passed through verbatim so the database pair CHECK surfaces an
+    // inconsistent eligible/hash combination instead of silently fixing it.
+    taxonomyEvidenceEligible: run.taxonomyEvidenceEligible ? 1 : 0,
+    taxonomySnapshotHash: run.taxonomySnapshotHash ?? null
   };
+}
+
+export function evidenceToRow(ev: TaxonomyMatchEvidenceRecord): typeof indexTaxonomyMatchEvidence.$inferInsert {
+  return {
+    runId: ev.runId,
+    canonicalId: ev.canonicalId,
+    provider: ev.provider,
+    nativeId: ev.nativeId,
+    providerInstrumentId: ev.providerInstrumentId,
+    sourceField: ev.sourceField,
+    rawValue: ev.rawValue ?? null,
+    normalizedValue: ev.normalizedValue ?? null,
+    exchange: ev.exchange,
+    segment: ev.segment,
+    outcome: ev.outcome,
+    outcomeReason: ev.outcomeReason ?? null,
+    taxonomyId: ev.taxonomyId ?? null,
+    candidatesJson: ev.candidates !== undefined ? JSON.stringify(ev.candidates) : null,
+    providerSourceVersion: ev.providerSourceVersion ?? null,
+    snapshotHash: ev.snapshotHash,
+    observedAt: ev.observedAt
+  };
+}
+
+export function rowToEvidence(row: typeof indexTaxonomyMatchEvidence.$inferSelect): TaxonomyMatchEvidenceRecord {
+  const base: TaxonomyMatchEvidenceRecord = {
+    runId: row.runId,
+    canonicalId: row.canonicalId,
+    provider: row.provider as TaxonomyMatchEvidenceRecord["provider"],
+    nativeId: row.nativeId,
+    providerInstrumentId: row.providerInstrumentId,
+    sourceField: row.sourceField as TaxonomyMatchEvidenceRecord["sourceField"],
+    exchange: row.exchange,
+    segment: row.segment,
+    outcome: row.outcome as TaxonomyMatchEvidenceRecord["outcome"],
+    snapshotHash: row.snapshotHash,
+    observedAt: row.observedAt
+  };
+  if (row.rawValue != null) base.rawValue = row.rawValue;
+  if (row.normalizedValue != null) base.normalizedValue = row.normalizedValue;
+  if (row.outcomeReason != null) base.outcomeReason = row.outcomeReason;
+  if (row.taxonomyId != null) base.taxonomyId = row.taxonomyId;
+  const candidates = parseJson<string[]>(row.candidatesJson);
+  if (candidates !== undefined) base.candidates = candidates;
+  if (row.providerSourceVersion != null) base.providerSourceVersion = row.providerSourceVersion;
+  return base;
 }
 
 export function rowToDerivativeContract(row: typeof derivativeContracts.$inferSelect): DerivativeContractRecord {

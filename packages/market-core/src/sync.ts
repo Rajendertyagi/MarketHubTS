@@ -14,14 +14,21 @@ export {
   buildFyersImport, dryRunFyersMaster, FYERS_MASTER_URLS, FYERS_SOURCE, FYERS_COVERAGE
 } from "./sync/fyers-master";
 export type { ProviderImportResult } from "./sync/upstox-master";
-export type { FyersImportOptions, FyersMasterFiles, FyersMasterSegment } from "./sync/fyers-master";
-export type { UpstoxImportOptions } from "./sync/upstox-master";
+export type { FyersImportOptions, FyersMasterFiles, FyersMasterSegment, FyersAccumulatorOptions } from "./sync/fyers-master";
+export type { UpstoxImportOptions, UpstoxAccumulatorOptions } from "./sync/upstox-master";
 export {
   validateCompleteImportReport, REQUIRED_UPSTOX_SEGMENTS, REQUIRED_FYERS_SEGMENTS
 } from "./sync/import-report";
 export type { ProviderImportReport, CompleteImportValidation } from "./sync/import-report";
+export {
+  buildTaxonomyEvidence, parseFyersIndexSymTicker, emptyTaxonomyCounters
+} from "./sync/taxonomy-evidence";
+export type {
+  TaxonomyEvidenceCounters, TaxonomyObservationWithCanonical, TaxonomyForcedUnmatched,
+  BuildTaxonomyEvidenceParams, BuildTaxonomyEvidenceResult
+} from "./sync/taxonomy-evidence";
 export { CatalogMasterRefresh } from "./sync/refresh";
 export type {
   CatalogMasterRefreshOptions, CatalogRefreshEvent, MasterFetch,
-  TxnSettledOutcome, PipelineSettledOutcome
+  TxnSettledOutcome, PipelineSettledOutcome, ProviderPipelineOptions, ProviderPipelineOutcome
 } from "./sync/refresh";

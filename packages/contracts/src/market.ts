@@ -21,6 +21,23 @@ export const instrumentCategorySchema = z.enum([
 ]);
 export type InstrumentCategory = z.infer<typeof instrumentCategorySchema>;
 
+/**
+ * Official NSE index family label (WP4 Stage 5). The five stored families
+ * mirror the `index_taxonomy.family` CHECK; `UNKNOWN` is search-only and
+ * means "no reliable taxonomy match" (`index_taxonomy_id IS NULL`) — it is
+ * never a stored taxonomy record. The internal `index_taxonomy_id` is never
+ * part of this contract; only this joined label is exposed.
+ */
+export const indexFamilySchema = z.enum([
+  "BROAD_MARKET",
+  "SECTORAL",
+  "THEMATIC",
+  "STRATEGY",
+  "FIXED_INCOME",
+  "UNKNOWN"
+]);
+export type IndexFamily = z.infer<typeof indexFamilySchema>;
+
 export const tradingStatusSchema = z.enum(["ACTIVE", "INACTIVE", "SUSPENDED", "EXPIRED", "UNKNOWN"]);
 export type TradingStatus = z.infer<typeof tradingStatusSchema>;
 
@@ -122,6 +139,9 @@ export const canonicalInstrumentSchema = z.object({
   instrumentCategory: instrumentCategorySchema,
   canonicalSymbol: z.string().min(1),
   displayName: z.string().min(1),
+  // Joined family label only (Stage 5 search); absent/null on instruments
+  // that did not come through catalogue search. Never the taxonomy id.
+  indexFamily: indexFamilySchema.nullable().optional(),
   stableIdentifier: z.string().min(1).optional(), // exchange-recognized stable code/id when applicable
   underlyingCanonicalId: z.string().min(1).optional(),
   isin: z.string().min(1).optional(),
@@ -289,6 +309,109 @@ export const catalogSyncScopeSchema = z.object({
 });
 export type CatalogSyncScope = z.infer<typeof catalogSyncScopeSchema>;
 
+// --- Index taxonomy match evidence (WP4 Stage 3) ---
+// Per-field evidence emitted by a provider refresh for imported NSE INDEX
+// rows. Stored outcomes are only MATCHED / UNMATCHED / AMBIGUOUS;
+// FIELD_CONFLICT is derived across fields at apply/derivation time and is
+// never stored per field. Evidence scope encodings differ from alias scope
+// encodings by design (FYERS evidence is NSE/NSE_CM, its aliases are 10/10);
+// resolver code maps between them explicitly.
+export const taxonomySourceFieldSchema = z.enum(["trading_symbol", "name", "symTicker", "exSymName"]);
+export type TaxonomySourceField = z.infer<typeof taxonomySourceFieldSchema>;
+
+export const taxonomyEvidenceOutcomeSchema = z.enum(["MATCHED", "UNMATCHED", "AMBIGUOUS"]);
+export type TaxonomyEvidenceOutcome = z.infer<typeof taxonomyEvidenceOutcomeSchema>;
+
+export const taxonomyMatchEvidenceSchema = z.object({
+  // Incoming canonical id as emitted by the importer; apply remaps it to the
+  // resolved canonical id inside the transaction before inserting evidence.
+  canonicalId: z.string().min(1),
+  provider: providerSchema,
+  nativeId: z.string().min(1),
+  providerInstrumentId: z.string().min(1),
+  sourceField: taxonomySourceFieldSchema,
+  rawValue: z.string().optional(),
+  normalizedValue: z.string().regex(/^[A-Z0-9]*$/).optional(),
+  exchange: z.string().min(1),
+  segment: z.string().min(1),
+  outcome: taxonomyEvidenceOutcomeSchema,
+  outcomeReason: z.string().optional(),
+  taxonomyId: z.string().min(1).optional(),
+  candidates: z.array(z.string().min(1)).optional(),
+  providerSourceVersion: z.string().optional(),
+  snapshotHash: z.string().min(1),
+  observedAt: z.string().datetime()
+}).superRefine((val, ctx) => {
+  const approvedFields: Record<string, readonly string[]> = {
+    UPSTOX: ["trading_symbol", "name"],
+    FYERS: ["symTicker", "exSymName"]
+  };
+  if (!approvedFields[val.provider]?.includes(val.sourceField)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: `sourceField ${val.sourceField} is not approved for provider ${val.provider}`, path: ["sourceField"] });
+  }
+  const approvedScope = val.provider === "UPSTOX"
+    ? val.exchange === "NSE" && val.segment === "NSE_INDEX"
+    : val.exchange === "NSE" && val.segment === "NSE_CM";
+  if (!approvedScope) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: `evidence scope (${val.exchange}, ${val.segment}) is not approved for provider ${val.provider}`, path: ["segment"] });
+  }
+  if (val.outcome === "MATCHED") {
+    if (!val.taxonomyId) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "MATCHED evidence requires taxonomyId", path: ["taxonomyId"] });
+    if (val.candidates !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "MATCHED evidence must not carry candidates", path: ["candidates"] });
+  } else if (val.outcome === "AMBIGUOUS") {
+    if (val.taxonomyId !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "AMBIGUOUS evidence must not carry taxonomyId", path: ["taxonomyId"] });
+    if (!val.candidates || val.candidates.length < 2) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "AMBIGUOUS evidence requires at least two candidates", path: ["candidates"] });
+    } else {
+      const sorted = [...val.candidates].sort();
+      if (sorted.some((c, i) => c !== val.candidates![i]) || new Set(val.candidates).size !== val.candidates.length) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "AMBIGUOUS candidates must be unique and sorted lexicographically", path: ["candidates"] });
+      }
+    }
+  } else if (val.taxonomyId !== undefined || val.candidates !== undefined) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: "UNMATCHED evidence must carry neither taxonomyId nor candidates", path: ["taxonomyId"] });
+  }
+});
+export type TaxonomyMatchEvidence = z.infer<typeof taxonomyMatchEvidenceSchema>;
+
+/**
+ * Batch-level taxonomy evidence envelope. Eligibility and snapshot hash travel
+ * in the sync batch and are persisted on the sync run by `prepareRun`:
+ * eligible runs carry a hash and may carry rows; ineligible runs (no resolver,
+ * snapshot load failure, in-process path) carry neither hash nor rows and
+ * never replace the last valid taxonomy evidence snapshot.
+ */
+export const taxonomyEvidenceBatchSchema = z.object({
+  eligible: z.boolean(),
+  snapshotHash: z.string().min(1).optional(),
+  rows: z.array(taxonomyMatchEvidenceSchema).default([])
+}).superRefine((val, ctx) => {
+  if (val.eligible) {
+    if (!val.snapshotHash) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "eligible taxonomy evidence requires snapshotHash", path: ["snapshotHash"] });
+    } else if (val.rows.some((r) => r.snapshotHash !== val.snapshotHash)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "every taxonomy evidence row snapshotHash must equal the batch snapshotHash", path: ["rows"] });
+    }
+  } else {
+    if (val.snapshotHash !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "ineligible taxonomy evidence must not carry snapshotHash", path: ["snapshotHash"] });
+    }
+    if (val.rows.length > 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "ineligible taxonomy evidence must not carry rows", path: ["rows"] });
+    }
+  }
+  const seen = new Set<string>();
+  for (const row of val.rows) {
+    const key = `${row.provider}\u0000${row.nativeId}\u0000${row.sourceField}`;
+    if (seen.has(key)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `duplicate taxonomy evidence key (${row.provider}, ${row.nativeId}, ${row.sourceField})`, path: ["rows"] });
+      break;
+    }
+    seen.add(key);
+  }
+});
+export type TaxonomyEvidenceBatch = z.infer<typeof taxonomyEvidenceBatchSchema>;
+
 export const catalogSyncBatchSchema = z.object({
   source: z.string().min(1),
   provider: providerSchema.optional(),
@@ -300,6 +423,7 @@ export const catalogSyncBatchSchema = z.object({
   mappings: z.array(providerInstrumentMappingSchema).default([]),
   aliases: z.array(instrumentAliasSchema).default([]),
   identifiers: z.array(instrumentIdentifierSchema).default([]),
+  taxonomyEvidence: taxonomyEvidenceBatchSchema.optional(),
   metadata: z.record(z.string(), z.unknown()).optional()
 });
 export type CatalogSyncBatch = z.infer<typeof catalogSyncBatchSchema>;
