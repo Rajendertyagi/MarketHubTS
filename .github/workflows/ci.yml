@@ -27,5 +27,7 @@ jobs:
         run: bun run typecheck
       - name: Typecheck tests
         run: bun run typecheck:tests
+      - name: Build WebUI
+        run: bun run build:web
       - name: Test
         run: bun test --timeout 20000

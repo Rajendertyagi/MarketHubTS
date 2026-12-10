@@ -21,7 +21,7 @@ import {
   type StreamingDriver
 } from "../../apps/api/src/stream-supervisor";
 import { SubscriptionCoordinator } from "../../apps/api/src/subscription-coordinator";
-import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
+import { closeDatabaseHandle, removeTempDirAsync } from "../helpers/fs-cleanup";
 
 const A = "v1|NSE|INDEX|INDEX|CODE:NIFTY50";
 const B = "v1|NSE|INDEX|INDEX|CODE:NIFTYBANK";
@@ -127,7 +127,7 @@ function harness(maxInstruments = 10) {
 
   return {
     dir, db, service, subscriptions, catalog, coordinator, upstox, fyers, upstoxDriver, fyersDriver, seed,
-    cleanup: () => { coordinator.stop(); closeDatabaseHandle(db); removeTempDir(dir); }
+    cleanup: async () => { coordinator.stop(); closeDatabaseHandle(db); await removeTempDirAsync(dir); }
   };
 }
 
@@ -155,7 +155,7 @@ describe("SubscriptionCoordinator ownership", () => {
       expect(h.upstox.getView().runtime.generation).toBe(1);
       expect(h.fyers.getView().runtime.generation).toBe(1);
     } finally {
-      h.cleanup();
+      await h.cleanup();
     }
   });
 
@@ -172,7 +172,7 @@ describe("SubscriptionCoordinator ownership", () => {
       await h.coordinator.replaceSubscriptions([]);
       expect(h.service.getItem(A)).toBeUndefined();
     } finally {
-      h.cleanup();
+      await h.cleanup();
     }
   });
 
@@ -191,7 +191,7 @@ describe("SubscriptionCoordinator ownership", () => {
       expect(h.fyersDriver.starts.length).toBe(1);
       expect(h.fyers.getView().runtime.connectionState).toBe("CONNECTING");
     } finally {
-      h.cleanup();
+      await h.cleanup();
     }
   });
 
@@ -220,7 +220,7 @@ describe("SubscriptionCoordinator ownership", () => {
       expect(upView.runtime.generation).toBe(1);
       expect(h.upstoxDriver.starts).toHaveLength(1);
     } finally {
-      h.cleanup();
+      await h.cleanup();
     }
   });
 
@@ -241,7 +241,7 @@ describe("SubscriptionCoordinator ownership", () => {
       expect(fyResolution?.reason).not.toContain("UPSTOX");
       expect(h.service.getItem(A)).toBeDefined();
     } finally {
-      h.cleanup();
+      await h.cleanup();
     }
   });
 
@@ -267,7 +267,7 @@ describe("SubscriptionCoordinator ownership", () => {
       expect(h.upstoxDriver.starts).toHaveLength(0);
       expect(h.fyersDriver.starts).toHaveLength(0);
     } finally {
-      h.cleanup();
+      await h.cleanup();
     }
   });
 
@@ -276,7 +276,7 @@ describe("SubscriptionCoordinator ownership", () => {
     try {
       await expect(h.upstox.replaceSubscriptions([{ canonicalId: A, enabled: true }])).rejects.toThrow();
     } finally {
-      h.cleanup();
+      await h.cleanup();
     }
   });
 });
