@@ -210,4 +210,35 @@ describe("index taxonomy schema (0010)", () => {
       removeTempDir(dir);
     }
   }, 20_000);
+
+  test("database trigger rejects taxonomy links on non-index instruments", () => {
+    const { dir, handle, sql } = freshDb();
+    try {
+      insertTaxonomy(sql, "idx-t1");
+      insertInstrument(sql, "cat-index");
+      sql
+        .query(
+          "INSERT INTO canonical_instruments (canonical_id, identity_key, exchange, segment, market_type, instrument_category, canonical_symbol, display_name, trading_status, lifecycle_status, created_at, updated_at) VALUES ('cat-eq', 'v1|NSE|CASH|EQUITY|CODE:EQX', 'NSE', 'CASH', 'CASH', 'EQUITY', 'EQX', 'Equity X', 'ACTIVE', 'ACTIVE', ?, ?)"
+        )
+        .run(NOW, NOW);
+      // A valid link on an index instrument is allowed.
+      sql.query("UPDATE canonical_instruments SET index_taxonomy_id = 'idx-t1' WHERE canonical_id = 'cat-index'").run();
+      // Direct SQL cannot link a non-index instrument...
+      expect(() => sql.query("UPDATE canonical_instruments SET index_taxonomy_id = 'idx-t1' WHERE canonical_id = 'cat-eq'").run()).toThrow(/TAXONOMY_LINK_REQUIRES_INDEX_CATEGORY/);
+      // ...nor demote a linked index, nor insert a linked non-index row.
+      expect(() => sql.query("UPDATE canonical_instruments SET instrument_category = 'EQUITY' WHERE canonical_id = 'cat-index'").run()).toThrow(/TAXONOMY_LINK_REQUIRES_INDEX_CATEGORY/);
+      expect(() =>
+        sql
+          .query(
+            "INSERT INTO canonical_instruments (canonical_id, identity_key, exchange, segment, market_type, instrument_category, canonical_symbol, display_name, trading_status, lifecycle_status, index_taxonomy_id, created_at, updated_at) VALUES ('cat-eq2', 'v1|NSE|CASH|EQUITY|CODE:EQ2', 'NSE', 'CASH', 'CASH', 'EQUITY', 'EQ2', 'Equity 2', 'ACTIVE', 'ACTIVE', 'idx-t1', ?, ?)"
+          )
+          .run(NOW, NOW)
+      ).toThrow(/TAXONOMY_LINK_REQUIRES_INDEX_CATEGORY/);
+      // Clearing is always allowed.
+      sql.query("UPDATE canonical_instruments SET index_taxonomy_id = NULL WHERE canonical_id = 'cat-index'").run();
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
 });
