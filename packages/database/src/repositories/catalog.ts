@@ -547,6 +547,12 @@ class TxRepo implements CatalogRepositoryTx {
     if (!existing) {
       throw new Error(`TAXONOMY_LINK_UNKNOWN_CANONICAL: ${canonicalId}`);
     }
+    // Taxonomy links belong to index instruments only. Importers already filter,
+    // but the persistence boundary must not accept a link on anything else.
+    // Clearing (null) is always allowed.
+    if (taxonomyId !== null && existing.instrumentCategory !== "INDEX") {
+      throw new Error(`TAXONOMY_LINK_REQUIRES_INDEX_CATEGORY: ${canonicalId} is ${existing.instrumentCategory}`);
+    }
     this.db
       .update(canonicalInstruments)
       .set({ indexTaxonomyId: taxonomyId })

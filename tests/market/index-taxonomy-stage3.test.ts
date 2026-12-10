@@ -640,6 +640,19 @@ describe("evidence persistence (temp DB)", () => {
       await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-link", null));
       expect(linkOf()).toBeNull();
 
+      // A taxonomy link is refused on a non-index instrument; clearing stays allowed.
+      sql.query(
+        `INSERT INTO canonical_instruments
+         (canonical_id, identity_key, identity_version, exchange, segment, market_type, instrument_category,
+          canonical_symbol, display_name, trading_status, lifecycle_status, created_at, updated_at)
+         VALUES ('cat-equity', 'v1|NSE|CASH|EQUITY|CODE:EQ:cat-equity', 1, 'NSE', 'CASH', 'CASH', 'EQUITY', 'EQX', 'Equity X', 'ACTIVE', 'ACTIVE', ?, ?)`
+      ).run(NOW, NOW);
+      await expect(repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-equity", "idx-alpha"))).rejects.toThrow(
+        "TAXONOMY_LINK_REQUIRES_INDEX_CATEGORY"
+      );
+      expect((sql.query("SELECT index_taxonomy_id AS id FROM canonical_instruments WHERE canonical_id = 'cat-equity'").get() as { id: string | null }).id).toBeNull();
+      await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-equity", null));
+
       let caught: unknown;
       try {
         await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-missing", "idx-alpha"));
