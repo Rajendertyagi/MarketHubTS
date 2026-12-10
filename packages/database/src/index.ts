@@ -438,6 +438,7 @@ export {
   SUPPORTED_TAXONOMY_SEED_VERSION,
   TAXONOMY_SEED_META_KEYS,
   TaxonomySeedError,
+  assertSchemaCurrent,
   computeTaxonomySeedChecksum,
   importTaxonomySeed,
   importTaxonomySeedFromFile,

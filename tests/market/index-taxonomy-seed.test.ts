@@ -16,6 +16,7 @@ import {
   DEFAULT_TAXONOMY_SEED_PATH,
   TAXONOMY_SEED_META_KEYS,
   TaxonomySeedError,
+  assertSchemaCurrent,
   defaultMigrationsFolder,
   importTaxonomySeedFromFile,
   openDatabase,
@@ -292,11 +293,11 @@ describe("index taxonomy seed import (Stage 2)", () => {
     }
   });
 
-  test("unsupported version is rejected (checksum recomputed to isolate the check)", () => {
+  test("invalid version is rejected (checksum recomputed to isolate the check)", () => {
     const { dir, handle, sql } = freshDb();
     try {
       const payload = syntheticPayload();
-      payload.version = 2;
+      payload.version = 0;
       const path = writeSeed(dir, payload);
       let caught: unknown;
       try {
@@ -520,4 +521,48 @@ describe("index taxonomy seed import (Stage 2)", () => {
     expect(() => parseTaxonomySeed("{not json")).toThrow(/not valid JSON/);
     expect(() => parseTaxonomySeed(JSON.stringify({ version: 1, entries: [], aliases: [], counts: { entries: 0, aliases: 0 } }))).toThrow(/checksum/);
   });
+});
+
+test("seed command requires a current schema and never applies migrations", () => {
+  const dir = mkdtempSync(join(tmpdir(), "taxonomy-schema-gate-"));
+  const handle = openDatabase({ dbPath: join(dir, "test.sqlite") });
+  try {
+    expect(() => assertSchemaCurrent(handle.sqlite, defaultMigrationsFolder)).toThrow(/not current/);
+    runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
+    expect(() => assertSchemaCurrent(handle.sqlite, defaultMigrationsFolder)).not.toThrow();
+  } finally {
+    closeDatabaseHandle(handle);
+    removeTempDir(dir);
+  }
+});
+
+test("version-gated corrections: newer seed updates and prunes, older seed is refused", () => {
+  const { dir, handle, sql } = freshDb();
+  try {
+    const v1 = syntheticPayload();
+    importTaxonomySeedFromFile(handle, writeSeed(dir, v1, "v1.json"), { now: NOW });
+    const v2 = JSON.parse(JSON.stringify(v1)) as any;
+    v2.version = 2;
+    v2.entries[1].family = "THEMATIC";
+    v2.aliases[0].sourceUrl = "https://example.test/upstox-v2";
+    v2.aliases = [v2.aliases[0]];
+    v2.counts = { entries: 2, aliases: 1 };
+    const res = importTaxonomySeedFromFile(handle, writeSeed(dir, v2, "v2.json"), { now: LATER });
+    expect(res.entriesUpdated).toBe(1);
+    expect(res.aliasesUpdated).toBe(1);
+    expect(res.aliasesPruned).toBe(1);
+    expect(metaValue(sql, TAXONOMY_SEED_META_KEYS.version)).toBe("2");
+    expect((sql.query("SELECT family FROM index_taxonomy WHERE taxonomy_id = 'idx-beta'").get() as any).family).toBe("THEMATIC");
+    expect(count(sql, "index_taxonomy_alias")).toBe(1);
+
+    // Importing an older seed over a newer one is refused.
+    expect(() => importTaxonomySeedFromFile(handle, writeSeed(dir, v1, "v1-again.json"), { now: LATER })).toThrow(/older than/);
+    // The same version cannot change content.
+    const v2b = JSON.parse(JSON.stringify(v2)) as any;
+    v2b.entries[0].family = "STRATEGY";
+    expect(() => importTaxonomySeedFromFile(handle, writeSeed(dir, v2b, "v2b.json"), { now: LATER })).toThrow(TaxonomySeedError);
+  } finally {
+    closeDatabaseHandle(handle);
+    removeTempDir(dir);
+  }
 });

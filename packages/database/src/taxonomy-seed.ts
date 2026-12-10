@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { eq } from "drizzle-orm";
 import { normIndexCode } from "@markethub/market-core";
@@ -75,8 +76,11 @@ export interface TaxonomySeedImportResult {
   checksum: string;
   entriesInserted: number;
   entriesExisting: number;
+  entriesUpdated: number;
   aliasesInserted: number;
   aliasesExisting: number;
+  aliasesUpdated: number;
+  aliasesPruned: number;
   entriesTotal: number;
   aliasesTotal: number;
   importedAt: string;
@@ -150,10 +154,13 @@ export function parseTaxonomySeed(raw: string): TaxonomySeedFile {
     fail("CHECKSUM_MISMATCH", `Seed checksum mismatch: file declares ${checksum}, computed ${computed}`);
   }
 
-  if (parsed.version !== SUPPORTED_TAXONOMY_SEED_VERSION) {
+  // `version` is a seed revision (corrections bump it), not a format schema;
+  // the structure below is validated independently of the revision.
+  const version = parsed.version;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
     fail(
       "UNSUPPORTED_VERSION",
-      `Unsupported taxonomy seed version: ${JSON.stringify(parsed.version)} (supported: ${SUPPORTED_TAXONOMY_SEED_VERSION})`
+      `Invalid taxonomy seed version: ${JSON.stringify(parsed.version)} (expected a positive integer revision)`
     );
   }
 
@@ -282,7 +289,7 @@ export function parseTaxonomySeed(raw: string): TaxonomySeedFile {
   });
 
   return {
-    version: SUPPORTED_TAXONOMY_SEED_VERSION,
+    version,
     checksum,
     ...(generatedAt !== undefined ? { generatedAt } : {}),
     ...(sources !== undefined ? { sources } : {}),
@@ -301,6 +308,26 @@ export function loadTaxonomySeedFile(seedPath: string): TaxonomySeedFile {
     fail("INVALID_SEED", `Cannot read taxonomy seed file "${seedPath}": ${error instanceof Error ? error.message : String(error)}`);
   }
   return parseTaxonomySeed(raw);
+}
+
+/**
+ * Fails when the database has pending migrations. The seed command never
+ * applies migrations itself - migration authorization is a separate step.
+ */
+export function assertSchemaCurrent(sqlite: Database, migrationsFolder: string): void {
+  const journal = JSON.parse(readFileSync(join(migrationsFolder, "meta", "_journal.json"), "utf8")) as { entries: unknown[] };
+  let applied = 0;
+  try {
+    applied = (sqlite.query("SELECT count(*) AS n FROM __drizzle_migrations").get() as { n: number }).n;
+  } catch {
+    applied = 0;
+  }
+  if (applied < journal.entries.length) {
+    fail(
+      "MIGRATIONS_PENDING",
+      `Database schema is not current (${applied}/${journal.entries.length} migrations applied). Run "bun run db:migrate" first - the taxonomy seed command never applies migrations.`
+    );
+  }
 }
 
 function parseOfficialAliasesJson(json: string | null): string[] | null {
@@ -335,8 +362,19 @@ export function importTaxonomySeed(
 
   let entriesInserted = 0;
   let entriesExisting = 0;
+  let entriesUpdated = 0;
   let aliasesInserted = 0;
   let aliasesExisting = 0;
+  let aliasesUpdated = 0;
+  let aliasesPruned = 0;
+
+  const storedVersionRow = db.select().from(appMeta).where(eq(appMeta.key, TAXONOMY_SEED_META_KEYS.version)).get();
+  const storedVersion = storedVersionRow ? Number(storedVersionRow.value) : null;
+  if (storedVersion !== null && seed.version < storedVersion) {
+    fail("SEED_DOWNGRADE", `Seed version ${seed.version} is older than the already imported version ${storedVersion}`);
+  }
+  // Corrections are only allowed from a strictly newer seed version.
+  const canUpdate = storedVersion !== null && seed.version > storedVersion;
 
   sqlite.exec("BEGIN IMMEDIATE");
   try {
@@ -360,7 +398,22 @@ export function importTaxonomySeed(
           existing.sourceUrl === entry.sourceUrl &&
           existing.verifiedAt === entry.verifiedAt;
         if (!identical) {
-          fail("COLLISION", `taxonomyId "${entry.taxonomyId}" already exists with different content`);
+          if (!canUpdate) {
+            fail("COLLISION", `taxonomyId "${entry.taxonomyId}" already exists with different content`);
+          }
+          db.update(indexTaxonomy)
+            .set({
+              officialName: entry.officialName,
+              officialAliasesJson: entry.officialAliases.length > 0 ? JSON.stringify(entry.officialAliases) : null,
+              family: entry.family,
+              assetScope: entry.assetScope,
+              sourceUrl: entry.sourceUrl,
+              verifiedAt: entry.verifiedAt
+            })
+            .where(eq(indexTaxonomy.taxonomyId, entry.taxonomyId))
+            .run();
+          entriesUpdated++;
+          continue;
         }
         entriesExisting++;
         continue;
@@ -392,11 +445,19 @@ export function importTaxonomySeed(
           existing.sourceUrl === alias.sourceUrl &&
           existing.verifiedAt === alias.verifiedAt;
         if (!identical) {
-          fail(
-            "COLLISION",
-            `Alias tuple (${alias.provider}, ${alias.sourceField}, ${alias.exchange}, ${alias.providerSegment}, ${alias.normalizedAlias}) ` +
-              `already exists with different content (taxonomyId "${existing.taxonomyId}", seed wants "${alias.taxonomyId}")`
-          );
+          if (!canUpdate) {
+            fail(
+              "COLLISION",
+              `Alias tuple (${alias.provider}, ${alias.sourceField}, ${alias.exchange}, ${alias.providerSegment}, ${alias.normalizedAlias}) ` +
+                `already exists with different content (taxonomyId "${existing.taxonomyId}", seed wants "${alias.taxonomyId}")`
+            );
+          }
+          db.update(indexTaxonomyAlias)
+            .set({ taxonomyId: alias.taxonomyId, alias: alias.alias, sourceUrl: alias.sourceUrl, verifiedAt: alias.verifiedAt })
+            .where(eq(indexTaxonomyAlias.id, existing.id))
+            .run();
+          aliasesUpdated++;
+          continue;
         }
         aliasesExisting++;
         continue;
@@ -415,6 +476,23 @@ export function importTaxonomySeed(
       aliasesInserted++;
     }
 
+    // A newer seed version is authoritative for the taxonomy entries it
+    // contains: aliases of those entries that it no longer lists are removed.
+    if (canUpdate) {
+      const entryIds = new Set(seed.entries.map((e) => e.taxonomyId));
+      const seededTuples = new Set(
+        seed.aliases.map((a) => `${a.provider}|${a.sourceField}|${a.exchange}|${a.providerSegment}|${a.normalizedAlias}`)
+      );
+      for (const row of db.select().from(indexTaxonomyAlias).all()) {
+        if (!entryIds.has(row.taxonomyId)) continue;
+        const tuple = `${row.provider}|${row.sourceField}|${row.exchange}|${row.providerSegment}|${row.normalizedAlias}`;
+        if (!seededTuples.has(tuple)) {
+          db.delete(indexTaxonomyAlias).where(eq(indexTaxonomyAlias.id, row.id)).run();
+          aliasesPruned++;
+        }
+      }
+    }
+
     const verifiedCandidates = [...seed.entries.map((e) => e.verifiedAt), ...seed.aliases.map((a) => a.verifiedAt)];
     const verifiedAt = verifiedCandidates.length > 0
       ? verifiedCandidates.reduce((max, v) => (v > max ? v : max))
@@ -425,8 +503,11 @@ export function importTaxonomySeed(
       checksum: seed.checksum,
       entriesInserted,
       entriesExisting,
+      entriesUpdated,
       aliasesInserted,
       aliasesExisting,
+      aliasesUpdated,
+      aliasesPruned,
       entriesTotal: seed.entries.length,
       aliasesTotal: seed.aliases.length,
       importedAt
