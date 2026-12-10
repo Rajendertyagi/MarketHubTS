@@ -527,9 +527,12 @@ test("seed command requires a current schema and never applies migrations", () =
   const dir = mkdtempSync(join(tmpdir(), "taxonomy-schema-gate-"));
   const handle = openDatabase({ dbPath: join(dir, "test.sqlite") });
   try {
-    expect(() => assertSchemaCurrent(handle.sqlite, defaultMigrationsFolder)).toThrow(/not current/);
+    expect(() => assertSchemaCurrent(handle.sqlite, defaultMigrationsFolder)).toThrow(/not the exact expected migration history/);
     runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite });
     expect(() => assertSchemaCurrent(handle.sqlite, defaultMigrationsFolder)).not.toThrow();
+    // Exact history, not a count: removing any applied migration must fail.
+    handle.sqlite.query("DELETE FROM __drizzle_migrations WHERE rowid = (SELECT min(rowid) FROM __drizzle_migrations)").run();
+    expect(() => assertSchemaCurrent(handle.sqlite, defaultMigrationsFolder)).toThrow(/not the exact expected migration history/);
   } finally {
     closeDatabaseHandle(handle);
     removeTempDir(dir);

@@ -311,21 +311,28 @@ export function loadTaxonomySeedFile(seedPath: string): TaxonomySeedFile {
 }
 
 /**
- * Fails when the database has pending migrations. The seed command never
+ * Fails when the database migration history is not exactly the expected one.
+ * Compares the applied migration hashes (drizzle stores the SHA-256 of each
+ * migration file) with the journal's entries in order - a count comparison
+ * alone would accept extra or substituted migrations. The seed command never
  * applies migrations itself - migration authorization is a separate step.
  */
 export function assertSchemaCurrent(sqlite: Database, migrationsFolder: string): void {
-  const journal = JSON.parse(readFileSync(join(migrationsFolder, "meta", "_journal.json"), "utf8")) as { entries: unknown[] };
-  let applied = 0;
+  const journal = JSON.parse(readFileSync(join(migrationsFolder, "meta", "_journal.json"), "utf8")) as { entries: Array<{ tag: string }> };
+  const expected = journal.entries.map((e) =>
+    createHash("sha256").update(readFileSync(join(migrationsFolder, `${e.tag}.sql`), "utf8")).digest("hex")
+  );
+  let applied: string[] = [];
   try {
-    applied = (sqlite.query("SELECT count(*) AS n FROM __drizzle_migrations").get() as { n: number }).n;
+    applied = (sqlite.query("SELECT hash FROM __drizzle_migrations ORDER BY created_at ASC, rowid ASC").all() as Array<{ hash: string }>).map((r) => r.hash);
   } catch {
-    applied = 0;
+    applied = [];
   }
-  if (applied < journal.entries.length) {
+  const exact = applied.length === expected.length && applied.every((hash, i) => hash === expected[i]);
+  if (!exact) {
     fail(
       "MIGRATIONS_PENDING",
-      `Database schema is not current (${applied}/${journal.entries.length} migrations applied). Run "bun run db:migrate" first - the taxonomy seed command never applies migrations.`
+      `Database schema is not the exact expected migration history (${applied.length}/${expected.length} migrations applied). Run "bun run db:migrate" first - the taxonomy seed command never applies migrations.`
     );
   }
 }
@@ -368,16 +375,17 @@ export function importTaxonomySeed(
   let aliasesUpdated = 0;
   let aliasesPruned = 0;
 
-  const storedVersionRow = db.select().from(appMeta).where(eq(appMeta.key, TAXONOMY_SEED_META_KEYS.version)).get();
-  const storedVersion = storedVersionRow ? Number(storedVersionRow.value) : null;
-  if (storedVersion !== null && seed.version < storedVersion) {
-    fail("SEED_DOWNGRADE", `Seed version ${seed.version} is older than the already imported version ${storedVersion}`);
-  }
-  // Corrections are only allowed from a strictly newer seed version.
-  const canUpdate = storedVersion !== null && seed.version > storedVersion;
-
   sqlite.exec("BEGIN IMMEDIATE");
   try {
+    // Read the stored revision inside the write transaction so two concurrent
+    // imports cannot both pass the version check with a stale value.
+    const storedVersionRow = db.select().from(appMeta).where(eq(appMeta.key, TAXONOMY_SEED_META_KEYS.version)).get();
+    const storedVersion = storedVersionRow ? Number(storedVersionRow.value) : null;
+    if (storedVersion !== null && seed.version < storedVersion) {
+      fail("SEED_DOWNGRADE", `Seed version ${seed.version} is older than the already imported version ${storedVersion}`);
+    }
+    // Corrections are only allowed from a strictly newer seed version.
+    const canUpdate = storedVersion !== null && seed.version > storedVersion;
     for (const entry of seed.entries) {
       const byName = db.select().from(indexTaxonomy).where(eq(indexTaxonomy.officialName, entry.officialName)).get();
       if (byName && byName.taxonomyId !== entry.taxonomyId) {
