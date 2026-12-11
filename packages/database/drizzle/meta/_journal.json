@@ -85,6 +85,13 @@
       "when": 1796929811865,
       "tag": "0011_taxonomy_link_index_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797100000000,
+      "tag": "0012_fyers_index_repair",
+      "breakpoints": true
     }
   ]
 }
