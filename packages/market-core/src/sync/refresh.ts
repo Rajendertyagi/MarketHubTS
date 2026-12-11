@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { istDateString, type CatalogSyncResult, type ProviderId } from "@markethub/contracts";
+import { istDateString, type AuthorizedMappingTransition, type CatalogSyncResult, type ProviderId } from "@markethub/contracts";
 import type { CatalogRepository } from "../types";
 import type { TaxonomyResolver } from "../taxonomy";
 import { CatalogSyncService } from "./apply";
@@ -9,6 +9,7 @@ import {
 import { validateCompleteImportReport, type ProviderImportReport } from "./import-report";
 import type { TaxonomyEvidenceCounters } from "./taxonomy-evidence";
 import { UpstoxImportAccumulator, UPSTOX_MASTER_URL, UPSTOX_SOURCE } from "./upstox-master";
+import type { ExpiryRetirementDescriptor } from "./expiry-retirements";
 
 const FETCH_TIMEOUT_MS = 20_000;
 const PROVIDERS: ProviderId[] = ["UPSTOX", "FYERS"];
@@ -135,6 +136,25 @@ export interface ProviderPipelineOptions {
    * from it. Absent means no resolver, no evidence, ineligible run.
    */
   taxonomyResolver?: TaxonomyResolver;
+  /**
+   * WP3: reviewed pending mapping transitions loaded by the caller (the
+   * refresh child) from `provider_mapping_transitions` — only rows whose
+   * native identifier currently maps to the transition's old canonical.
+   * Attached to the reconciliation descriptor for this provider; the apply
+   * path re-validates each target against the master-derived canonical and
+   * fails closed on any mismatch. Absent means no transitions are supplied
+   * (pre-WP3 behaviour); transitions are never inferred here.
+   */
+  transitions?: readonly AuthorizedMappingTransition[];
+  /**
+   * @deprecated Legacy bootstrap descriptor (WP2). The apply path no
+   * longer depends on a descriptor: deterministic expiry retirement
+   * (plan §9) uses the verified complete-master evidence the pipeline
+   * itself attests after download/decompress/parse + importer
+   * validation. This option is accepted for caller compatibility and
+   * ignored.
+   */
+  expiryRetirements?: ExpiryRetirementDescriptor;
 }
 
 /**
@@ -518,14 +538,17 @@ export class CatalogMasterRefresh {
    * process boundary (which caller invokes them) moved.
    */
   async runPipelineCore(options: ProviderPipelineOptions): Promise<ProviderPipelineOutcome> {
-    const { provider, nowIso, fetchFn, sync, signal, runId, onProgress, beforeApply, taxonomyResolver } = options;
+    const { provider, nowIso, fetchFn, sync, signal, runId, onProgress, beforeApply, taxonomyResolver, transitions } = options;
+    // WP3: only transitions for this pipeline's provider may be attached;
+    // foreign-provider rows are ignored here and never reach apply.
+    const pendingTransitions = transitions?.filter((t) => t.provider === provider);
     if (signal?.aborted) return { status: "CANCELLED", counts: {}, cancelled: true, applyAttempted: false, committed: false, txnSettledOutcome: "NOT_ATTEMPTED", pipelineSettledOutcome: "CANCELLED_BEFORE_APPLY" };
     let applyAttempted = false;
     try {
       if (provider === "UPSTOX") {
         onProgress?.("DOWNLOAD");
         const accumulator = new UpstoxImportAccumulator(taxonomyResolver ? { taxonomyResolver } : {});
-        const { sourceVersion, lastModified } = await this.streamUpstoxInto(
+        const { sourceVersion, lastModified, masterSha256 } = await this.streamUpstoxInto(
           accumulator, UPSTOX_MASTER_URL, signal, fetchFn
         );
         if (signal?.aborted) {
@@ -533,13 +556,33 @@ export class CatalogMasterRefresh {
           return { status: applyAttempted ? "FAILED" : "CANCELLED", counts: {}, cancelled: pipelineSettledOutcome === "CANCELLED_BEFORE_APPLY", applyAttempted, committed: false, txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED", pipelineSettledOutcome };
         }
         onProgress?.("PARSE");
+        // Snapshot date must be verified from the master itself (a valid
+        // Last-Modified header), never the run date. Without it there is no
+        // verified snapshot date and no completeness attestation below.
+        const verifiedSnapshotDate = lastModified
+          ? istDateString(Date.parse(lastModified))
+          : undefined;
         const { batch, reconciliation, report, taxonomyCounters } = accumulator.finish({
           now: nowIso,
           sourceVersion,
+          masterSha256,
           ...(lastModified ? { sourceObservedAt: lastModified } : {})
         });
         onProgress?.("VALIDATE");
         this.assertValidCompleteImport(report, "UPSTOX");
+        // Completeness may be attested only when verified from the master:
+        // the importer-produced attestation (which itself requires a
+        // source-observed date from Last-Modified) wins; otherwise a valid
+        // Last-Modified-derived date plus the validation just passed may
+        // attest. With neither, no attestation is made and the retirement
+        // rule keeps the conflict (KEEP_CONFLICT).
+        const importerVerified = reconciliation.verifiedCompleteMaster;
+        const verifiedCompleteMaster = importerVerified && importerVerified.complete === true && importerVerified.snapshotDate
+          ? importerVerified
+          : !importerVerified && verifiedSnapshotDate
+            ? { masterSha256, snapshotDate: verifiedSnapshotDate, complete: true, rowsSeen: report.rowsSeen }
+            : undefined;
+        const snapshotDate = verifiedCompleteMaster?.snapshotDate;
         if (signal?.aborted) {
           const pipelineSettledOutcome = applyAttempted ? "ROLLED_BACK" : "CANCELLED_BEFORE_APPLY";
           return { status: applyAttempted ? "FAILED" : "CANCELLED", counts: {}, cancelled: pipelineSettledOutcome === "CANCELLED_BEFORE_APPLY", applyAttempted, committed: false, txnSettledOutcome: applyAttempted ? "ROLLED_BACK" : "NOT_ATTEMPTED", pipelineSettledOutcome };
@@ -548,7 +591,24 @@ export class CatalogMasterRefresh {
         onProgress?.("TXN");
         // B2.3: applyAttempted means the apply TRANSACTION began. A pre-tx
         // validation/scope failure must stay NOT_ATTEMPTED/FAILED_PRE_APPLY.
-        const result = await sync.applyCompleteProviderSnapshot(batch, reconciliation, runId, {
+        const result = await sync.applyCompleteProviderSnapshot(batch, {
+          ...reconciliation,
+          ...(pendingTransitions && pendingTransitions.length > 0 ? { transitions: pendingTransitions } : {}),
+          // Deterministic expiry retirement (plan §9, UPSTOX only):
+          // completeness is established only now — the master was fully
+          // downloaded (raw-bytes SHA-256 above), decompressed and parsed
+          // to the end of the JSON array by the streaming pipeline, and
+          // `assertValidCompleteImport` has just passed. A downloaded
+          // file alone never attests completeness. The snapshot date is
+          // the master's actual verified date (Last-Modified IST date),
+          // never the run date: without a valid Last-Modified (and no
+          // importer-produced attestation) neither `snapshotDate` nor
+          // `verifiedCompleteMaster` is supplied, so no retirement is
+          // evaluated and the conflict is kept.
+          masterSha256,
+          ...(snapshotDate ? { snapshotDate } : {}),
+          ...(verifiedCompleteMaster ? { verifiedCompleteMaster } : {})
+        }, runId, {
           onTransactionBegin: () => { applyAttempted = true; }
         });
         onProgress?.("SETTLED");
@@ -578,7 +638,10 @@ export class CatalogMasterRefresh {
       if (beforeApply) { onProgress?.("AWAIT_TXN_GRANT"); await beforeApply(); }
       onProgress?.("TXN");
       // B2.3: applyAttempted means the apply TRANSACTION began (see Upstox branch).
-      const result = await sync.applyCompleteProviderSnapshot(batch, reconciliation, runId, {
+      const result = await sync.applyCompleteProviderSnapshot(batch, {
+        ...reconciliation,
+        ...(pendingTransitions && pendingTransitions.length > 0 ? { transitions: pendingTransitions } : {})
+      }, runId, {
         onTransactionBegin: () => { applyAttempted = true; }
       });
       onProgress?.("SETTLED");
@@ -660,7 +723,7 @@ export class CatalogMasterRefresh {
     url: string,
     signal: AbortSignal | undefined,
     fetchFn: MasterFetch = this.fetchFn
-  ): Promise<{ sourceVersion: string; lastModified?: string }> {
+  ): Promise<{ sourceVersion: string; lastModified?: string; masterSha256: string }> {
     const response = await fetchFn(url, {
       signal: combinedFetchSignal(signal)
     });
@@ -684,14 +747,23 @@ export class CatalogMasterRefresh {
     const isGzip = first.value[0] === 0x1f && first.value[1] === 0x8b;
     const firstChunk = first.value;
 
+    // Deterministic expiry-retirement pin (plan §9): SHA-256 over the raw
+    // received bytes (the master file digest), hashed as chunks are pulled
+    // so no extra buffering is introduced. Distinct from `sourceVersion`
+    // below, which remains the decompressed-bytes digest contract. The
+    // digest alone does not attest completeness — see runPipelineCore.
+    const rawHasher = new IncrementalSha256();
+
     // Replay the already-read first chunk, then the remainder of the body.
     // `pull`-driven construction preserves fetch backpressure: no chunk is
     // buffered ahead of the consumer.
     async function* rawChunks(): AsyncGenerator<Uint8Array<ArrayBuffer>> {
+      rawHasher.update(firstChunk);
       yield firstChunk;
       while (true) {
         const r = await reader.read();
         if (r.done) return;
+        rawHasher.update(r.value);
         yield r.value;
       }
     }
@@ -742,7 +814,7 @@ export class CatalogMasterRefresh {
       try { reader.releaseLock(); } catch { /* best effort */ }
     }
 
-    return { sourceVersion: hasher.digest(), ...(lastModified ? { lastModified } : {}) };
+    return { sourceVersion: hasher.digest(), ...(lastModified ? { lastModified } : {}), masterSha256: rawHasher.digest() };
   }
 
   /**

@@ -1,14 +1,22 @@
-import type {
-  CanonicalInstrument,
-  CatalogSyncBatch,
-  Exchange,
-  InstrumentCategory,
-  ProviderInstrumentMapping
+import {
+  istDateString,
+  type CanonicalInstrument,
+  type CatalogSyncBatch,
+  type Exchange,
+  type InstrumentCategory,
+  type ProviderInstrumentMapping
 } from "@markethub/contracts";
-import { computeIdentityKey, normIndexCode } from "../identity";
+import { computeIdentityKey, normIndexCode, normalizeStrike } from "../identity";
 import type { TaxonomyResolver } from "../taxonomy";
 import type { ProviderCoverageTuple, ProviderReconciliationDescriptor } from "../types";
-import { canonicalIdFromIdentity, emptyImportReport, type ProviderImportReport } from "./import-report";
+import {
+  masterContractIdentityKey,
+  normalizeMasterSha256,
+  rawMasterContractIdentityKey,
+  type PinnedMasterRow,
+  type VerifiedCompleteMasterSnapshot
+} from "./expiry-retirements";
+import { canonicalIdFromIdentity, emptyImportReport, validateCompleteImportReport, type ProviderImportReport } from "./import-report";
 import {
   buildTaxonomyEvidence,
   type TaxonomyEvidenceCounters,
@@ -108,6 +116,13 @@ export interface UpstoxImportOptions {
   now: string;
   sourceVersion?: string;
   sourceObservedAt?: string;
+  /**
+   * Raw received-bytes SHA-256 of the master being imported. When supplied
+   * together with a derivable snapshot date and a passing complete-import
+   * validation, `finish()` attests a verified complete master snapshot
+   * for deterministic expiry retirement (plan §9 condition 3).
+   */
+  masterSha256?: string;
   /** Stage 3 types-only plumbing; Stage 4 emits taxonomy evidence from it. */
   taxonomyResolver?: TaxonomyResolver;
 }
@@ -122,6 +137,15 @@ export interface ProviderImportResult {
   report: ProviderImportReport;
   /** Stage 4 taxonomy counters (always present; ineligible=1 with no resolver). */
   taxonomyCounters?: TaxonomyEvidenceCounters;
+  /**
+   * Deterministic expiry-retirement evidence retained from ALL raw rows
+   * of the complete parsed master (plan §9 conditions 5–7). Populated by
+   * the Upstox importer only; absent for FYERS (retirement is UPSTOX-only).
+   */
+  masterContractIdentityKeys?: ReadonlySet<string>;
+  masterRawContractIdentityKeys?: ReadonlySet<string>;
+  pinnedMasterRowsByNativeIdentifier?: ReadonlyMap<string, PinnedMasterRow>;
+  verifiedCompleteMaster?: VerifiedCompleteMasterSnapshot;
 }
 
 type Row = Record<string, unknown>;
@@ -151,6 +175,23 @@ interface FutureCandidate {
   instrumentKey: string;
   instrumentType: string;
   category: InstrumentCategory;
+}
+
+/**
+ * Raw FO row retained for deterministic expiry retirement (plan §9):
+ * captured for every FO option/future row with an exchange and instrument
+ * key, BEFORE product-scope filtering, so absence can be evaluated
+ * against the complete parsed master rather than the filtered batch.
+ */
+interface RawDerivativeCandidate {
+  segment: string;
+  exchange: Exchange;
+  instrumentKey: string;
+  exchangeToken: string | null;
+  underlyingKey: string | undefined;
+  expiryRaw: unknown;
+  strikeRaw: unknown;
+  optionType: "CE" | "PE" | null;
 }
 
 function str(value: unknown): string | undefined {
@@ -203,6 +244,7 @@ export class UpstoxImportAccumulator {
   private readonly cashCandidates: CashCandidate[] = [];
   private readonly optionCandidates: OptionCandidate[] = [];
   private readonly futureCandidates: FutureCandidate[] = [];
+  private readonly rawDerivativeCandidates: RawDerivativeCandidate[] = [];
   /** Honest, bounded coverage diagnostics for the futures slice (WP5I §7.9). */
   private readonly futuresSkippedByReason: Record<string, number> = {};
   /** Honest, bounded coverage diagnostics for the options slice (product-scope gate). */
@@ -308,6 +350,20 @@ export class UpstoxImportAccumulator {
         this.report.invalidRows++;
         if (futureCategory) this.noteFutureSkip("MISSING_EXCHANGE_OR_KEY");
         return;
+      }
+      // Retain the raw row for deterministic expiry retirement before any
+      // scope/underlying filtering (plan §9 conditions 5–7).
+      if (isFoOption || futureCategory) {
+        this.rawDerivativeCandidates.push({
+          segment: segment!,
+          exchange,
+          instrumentKey,
+          exchangeToken: str(row.exchange_token) ?? null,
+          underlyingKey: str(row.underlying_key),
+          expiryRaw: row.expiry,
+          strikeRaw: row.strike_price,
+          optionType: isFoOption ? (optionType as "CE" | "PE") : null
+        });
       }
       if (futureCategory) {
         this.futureCandidates.push({
@@ -714,6 +770,72 @@ export class UpstoxImportAccumulator {
       report.inScopeBySegment[segment] = (report.inScopeBySegment[segment] ?? 0) + 1;
     }
 
+    // Deterministic expiry-retirement evidence (plan §9 conditions 5–7):
+    // exact contract identities and pinned raw rows for ALL raw FO rows,
+    // resolved through every cash row in the complete parsed master —
+    // including rows the product-scope filter excluded from the batch.
+    // Absence is therefore decided on the complete master, never on the
+    // filtered in-scope batch and never on canonical ID strings.
+    const allUnderlyingIdByInstrumentKey = new Map<string, string>();
+    for (const c of this.cashCandidates) {
+      if (allUnderlyingIdByInstrumentKey.has(c.instrumentKey) || !c.canonicalSymbol) continue;
+      const category = CASH_SEGMENTS[c.segment]!;
+      try {
+        const identityKey = computeIdentityKey({
+          exchange: c.exchange,
+          segment: category === "EQUITY" ? "CASH" : "INDEX",
+          instrumentCategory: category,
+          canonicalSymbol: c.canonicalSymbol,
+          isin: str(c.row.isin),
+          exchangeSecurityId: str(c.row.exchange_token),
+          stableIdentifier: category === "INDEX" ? c.canonicalSymbol : c.instrumentKey
+        });
+        allUnderlyingIdByInstrumentKey.set(c.instrumentKey, canonicalIdFromIdentity(identityKey));
+      } catch {
+        continue;
+      }
+    }
+    const masterContractIdentityKeys = new Set<string>();
+    const masterRawContractIdentityKeys = new Set<string>();
+    const pinnedMasterRowsByNativeIdentifier = new Map<string, PinnedMasterRow>();
+    for (const rc of this.rawDerivativeCandidates) {
+      const expiry = parseIndiaExpiry(rc.expiryRaw);
+      let strikeNormalized: string | null = null;
+      let strikeOk = true;
+      if (rc.optionType) {
+        const s = num(rc.strikeRaw);
+        if (s === undefined || s <= 0) strikeOk = false;
+        else {
+          try { strikeNormalized = normalizeStrike(s); } catch { strikeOk = false; }
+        }
+      }
+      const underlyingCanonicalId = rc.underlyingKey
+        ? allUnderlyingIdByInstrumentKey.get(rc.underlyingKey)
+        : undefined;
+      const contractIdentity = expiry.ok && strikeOk && underlyingCanonicalId
+        ? { underlyingCanonicalId, expiryDate: expiry.date, strikeNormalized, optionType: rc.optionType }
+        : null;
+      const contractIdentityKey = contractIdentity ? masterContractIdentityKey(contractIdentity) : null;
+      if (contractIdentityKey) masterContractIdentityKeys.add(contractIdentityKey);
+      const rawContractIdentityKey = expiry.ok && strikeOk && rc.underlyingKey
+        ? rawMasterContractIdentityKey(rc.underlyingKey, expiry.date, strikeNormalized, rc.optionType)
+        : null;
+      if (rawContractIdentityKey) masterRawContractIdentityKeys.add(rawContractIdentityKey);
+      if (!pinnedMasterRowsByNativeIdentifier.has(rc.instrumentKey)) {
+        pinnedMasterRowsByNativeIdentifier.set(rc.instrumentKey, {
+          nativeIdentifier: rc.instrumentKey,
+          instrumentKey: rc.instrumentKey,
+          exchangeToken: rc.exchangeToken,
+          exchange: rc.exchange,
+          segment: rc.segment,
+          underlyingKey: rc.underlyingKey ?? null,
+          contractIdentity,
+          contractIdentityKey,
+          rawContractIdentityKey
+        });
+      }
+    }
+
     // Honest gaps: declared FO futures segment/category pairs with no imported
     // future. Driven by declared coverage so out-of-scope pairs (e.g. BSE
     // STOCK_FUTURE, excluded by PRODUCT_REQUIREMENTS.md §4.2) are not reported
@@ -788,15 +910,39 @@ export class UpstoxImportAccumulator {
         taxonomyEvidenceCounters: { ...taxonomyCounters }
       }
     };
+    // Verified-complete attestation (plan §9 condition 3): only when the
+    // raw master digest and snapshot date are known AND the importer
+    // validation passes. The streaming pipeline additionally asserts the
+    // same validation before apply; a downloaded file alone never attests.
+    const snapshotDate = observedAt ? istDateString(Date.parse(observedAt)) : undefined;
+    const masterSha256 = options.masterSha256
+      ? normalizeMasterSha256(options.masterSha256) ?? undefined
+      : undefined;
+    const verifiedCompleteMaster: VerifiedCompleteMasterSnapshot | undefined =
+      masterSha256 && snapshotDate && validateCompleteImportReport(report, "UPSTOX").ok
+        ? { masterSha256, snapshotDate, complete: true, rowsSeen: report.rowsSeen }
+        : undefined;
     const reconciliation: ProviderReconciliationDescriptor = {
       provider: "UPSTOX",
       coverage: UPSTOX_COVERAGE,
       activeNativeIdentifiers,
       ...(options.sourceVersion ? { sourceVersion: options.sourceVersion } : {}),
       ...(observedAt ? { sourceObservedAt: observedAt } : {}),
-      now: options.now
+      now: options.now,
+      masterContractIdentityKeys,
+      masterRawContractIdentityKeys,
+      pinnedMasterRowsByNativeIdentifier,
+      ...(masterSha256 ? { masterSha256 } : {}),
+      ...(snapshotDate ? { snapshotDate } : {}),
+      ...(verifiedCompleteMaster ? { verifiedCompleteMaster } : {})
     };
-    return { batch, reconciliation, report, taxonomyCounters };
+    return {
+      batch, reconciliation, report, taxonomyCounters,
+      masterContractIdentityKeys,
+      masterRawContractIdentityKeys,
+      pinnedMasterRowsByNativeIdentifier,
+      ...(verifiedCompleteMaster ? { verifiedCompleteMaster } : {})
+    };
   }
 }
 

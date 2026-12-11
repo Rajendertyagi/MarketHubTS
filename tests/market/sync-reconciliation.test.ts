@@ -155,8 +155,9 @@ describe("WP4A shared-field coverage (all plan-enumerated fields)", () => {
     { field: "lotSize", raw: 260, providerValue: 260, canonicalValue: 250 },
     { field: "tickSize", raw: 0.1, providerValue: 0.1, canonicalValue: 0.05 },
     { field: "quantityFreeze", raw: 12000, providerValue: 12000, canonicalValue: 10000 },
-    { field: "contractSource", raw: undefined, providerValue: "FYERS_SYMBOL_MASTER", canonicalValue: "UPSTOX_BOD_MASTER" },
-    { field: "contractObservedAt", raw: "2026-11-22", providerValue: "2026-11-22T00:00:00.000Z", canonicalValue: "2026-11-24T06:00:00.000Z" }
+    { field: "contractSource", raw: undefined, providerValue: "FYERS_SYMBOL_MASTER", canonicalValue: "UPSTOX_BOD_MASTER" }
+    // contractObservedAt is excluded here: WP4 gives it newest-wins/no-warning
+    // semantics (covered by dedicated tests in mapping-transitions.test.ts).
   ] as const;
 
   for (const c of cases) {

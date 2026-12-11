@@ -50,6 +50,18 @@ export interface AnalyzeSharedFieldsArgs {
  * is always retained in `derivativeAttributes` for the mapping's sourceMeta.
  * Re-importing an unchanged provider value does not repeat a warning; a changed
  * value emits one new warning.
+ *
+ * Exception — `contractObservedAt` (WP4 of the Upstox mapping-transition
+ * plan, decided with evidence from the real master on a DB copy: 43,450 of
+ * 65,537 warnings were this field): it is an observation timestamp (the
+ * provider master's observed-at time), not a contract term and not identity.
+ * Every refresh legitimately produces a newer value, so preserve-first would
+ * warn on ~every derivative every refresh while the canonical value stayed
+ * stale forever. The canonical value therefore advances to the newest
+ * observation (max of canonical and provider) and never warns; an older
+ * provider observation never moves it backwards. The provider-reported value
+ * is still retained per-mapping in `derivativeAttributes`. All other shared
+ * fields keep preserve-first-and-warn semantics unchanged.
  */
 export function analyzeSharedDerivativeFields(args: AnalyzeSharedFieldsArgs): SharedFieldAnalysis {
   // Start from the incoming derivative (a valid DerivativeSpec) and restore any
@@ -78,6 +90,18 @@ export function analyzeSharedDerivativeFields(args: AnalyzeSharedFieldsArgs): Sh
     if (canonicalStable === undefined) {
       (canonicalDerivative as Record<string, unknown>)[field] = incomingValue;
       continue;
+    }
+
+    // contractObservedAt: newest observation wins, never a warning (see header).
+    if (field === "contractObservedAt") {
+      const canonicalMs = Date.parse(String(canonicalValue));
+      const incomingMs = Date.parse(String(incomingValue));
+      if (Number.isFinite(canonicalMs) && Number.isFinite(incomingMs)) {
+        (canonicalDerivative as Record<string, unknown>)[field] =
+          incomingMs > canonicalMs ? incomingValue : canonicalValue;
+        continue;
+      }
+      // Unparseable timestamps fall through to the generic preserve-and-warn path.
     }
 
     // Both populated: preserve the existing canonical value (no last-provider-wins).

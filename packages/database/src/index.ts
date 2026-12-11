@@ -453,3 +453,21 @@ export type {
   TaxonomySeedImportResult
 } from "./taxonomy-seed";
 export { loadTaxonomySnapshot, computeTaxonomySnapshotHash } from "./taxonomy-snapshot";
+export {
+  MAPPING_TRANSITION_META_KEYS,
+  MappingTransitionApplyError,
+  loadPendingMappingTransitions,
+  applyMappingTransitionDescriptor,
+  assertMappingTransitionTablesPresent,
+  loadUpstoxMasterRows,
+  generateMappingTransitionDescriptorFromMaster
+} from "./mapping-transitions";
+export type {
+  MappingTransitionApplyResult,
+  MappingTransitionApplyOptions
+} from "./mapping-transitions";
+export {
+  ExpiryRetirementGenerationError,
+  assertExpiryRetirementTablesPresent,
+  generateExpiryRetirementDescriptorFromMaster
+} from "./expiry-retirements";

@@ -17,8 +17,10 @@ import type {
   CatalogSyncRunRecord,
   MappingWriteContext,
   PreparedMappingWrite,
-  ProviderReconciliationDescriptor
+  ProviderReconciliationDescriptor,
+  RetireMappingInput
 } from "../types";
+import { evaluateExpiryRetirementRule } from "./expiry-retirements";
 import {
   deriveIdentifiers, makeRunId, mergeInstrument, normalizeAlias, normalizeIdentifier,
   normalizeInstrument, normalizeMapping, nowIso
@@ -66,6 +68,7 @@ interface AppliedBatch {
   counts: CatalogSyncResult["counts"];
   finishedAt: string;
   transitionedNativeIdentifiers: Set<string>;
+  retiredNativeIdentifiers: Set<string>;
 }
 
 interface PreparedRun {
@@ -136,7 +139,9 @@ export class CatalogSyncService {
             ...(reconciliation.sourceVersion !== undefined ? { sourceVersion: reconciliation.sourceVersion } : {}),
             ...(reconciliation.sourceObservedAt !== undefined ? { sourceObservedAt: reconciliation.sourceObservedAt } : {}),
             now: reconciliation.now,
-            ...(result.transitionedNativeIdentifiers.size > 0 ? { excludeNativeIdentifiers: result.transitionedNativeIdentifiers } : {}),
+            ...(result.transitionedNativeIdentifiers.size + result.retiredNativeIdentifiers.size > 0
+              ? { excludeNativeIdentifiers: new Set([...result.transitionedNativeIdentifiers, ...result.retiredNativeIdentifiers]) }
+              : {}),
             ...(reconciliation.transitions ? { transitions: reconciliation.transitions } : {})
           });
           await tx.updateSyncRun(runRecord.runId, {
@@ -428,6 +433,17 @@ export class CatalogSyncService {
       }
     }
     const transitionedKeys = new Set<string>();
+    const retiredKeys = new Set<string>();
+    // Deterministic expiry retirement (plan §9): the snapshot date is the
+    // actual verified date of the master being applied, taken only from
+    // the verified-complete attestation object. There is deliberately no
+    // fallback to the flat reconciliation snapshot date, the
+    // source-observed date, or the run start time: without a verified
+    // attestation snapshot date, prepareRetirement returns null
+    // (KEEP_CONFLICT) for every candidate.
+    const runSnapshotDate = reconciliation?.verifiedCompleteMaster?.snapshotDate
+      ?? reconciliation?.expiryRetirementMaster?.verifiedCompleteMaster?.snapshotDate
+      ?? null;
 
     const mergedInstruments: CanonicalInstrument[] = [];
     // Persist cash underlyings before derivatives so derivative_contracts FK references resolve
@@ -624,6 +640,14 @@ export class CatalogSyncService {
       }
 
       if (currentMap && currentMap.canonicalId !== targetCanonicalId) {
+        // Deterministic expiry retirement (plan §9): evaluated before
+        // emitting AMBIGUOUS_MAPPING. Only the single eight-condition
+        // rule retires; anything else keeps the ordinary conflict.
+        const retireInput = await this.prepareRetirement(tx, reconciliation, runSnapshotDate, startedAt, nm, targetCanonicalId, currentMap, patch);
+        if (retireInput) {
+          preparedMappingOps.push({ kind: "retire", input: retireInput });
+          continue;
+        }
         preparedMappingOps.push({ kind: "conflict", conflict: { type: "AMBIGUOUS_MAPPING", severity: "ERROR", message: `Provider native identifier already mapped to different canonical instrument`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: targetCanonicalId, details: { existingCanonicalId: currentMap.canonicalId } } });
         continue;
       }
@@ -663,6 +687,23 @@ export class CatalogSyncService {
             : msg.includes("TRANSITION_NOT_REQUIRED") ? "TRANSITION_NOT_REQUIRED"
             : "MAPPING_TRANSITION_FAILED";
           conflicts.push({ type, severity: "ERROR", message: msg, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: nm.canonicalId });
+        }
+        continue;
+      }
+
+      if (op.kind === "retire") {
+        const input = op.input;
+        const nm = input.incomingMapping;
+        const key = `${nm.provider}\u0000${nm.nativeIdentifier}`;
+        try {
+          const rRes = await tx.retireMapping!(input);
+          retiredKeys.add(nm.nativeIdentifier);
+          mappingsUpserted++;
+          currentMappingsByKey.set(key, rRes.mapping);
+          latestMappingsByKey.set(key, rRes.mapping);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          conflicts.push({ type: "AMBIGUOUS_MAPPING", severity: "ERROR", message: `Provider native identifier already mapped to different canonical instrument`, provider: nm.provider, nativeIdentifier: nm.nativeIdentifier, canonicalId: nm.canonicalId, details: { existingCanonicalId: currentMappingsByKey.get(key)?.canonicalId, retirementRejected: msg } });
         }
         continue;
       }
@@ -836,7 +877,110 @@ export class CatalogSyncService {
       countsJson: JSON.stringify(counts),
       conflictsJson: JSON.stringify(conflicts)
     });
-    return { conflicts, counts, finishedAt, transitionedNativeIdentifiers: transitionedKeys };
+    return { conflicts, counts, finishedAt, transitionedNativeIdentifiers: transitionedKeys, retiredNativeIdentifiers: retiredKeys };
+  }
+
+  /**
+   * Deterministic expiry-retirement evaluation for one mapping collision
+   * (plan §9). Gathers the stored mapping id, old/incoming
+   * derivative-contract evidence and the run's verified complete-master
+   * evidence inside the apply transaction and runs the pure rule matcher.
+   * The descriptor is never consulted. Returns null (keep the ordinary
+   * AMBIGUOUS_MAPPING conflict) unless all eight conditions hold; never
+   * throws for a non-match.
+   */
+  private async prepareRetirement(
+    tx: CatalogRepositoryTx,
+    reconciliation: ProviderReconciliationDescriptor | undefined,
+    runSnapshotDate: string | null,
+    startedAt: string,
+    nm: ProviderInstrumentMapping,
+    targetCanonicalId: string,
+    currentMap: ProviderInstrumentMapping,
+    patch: Record<string, unknown> | undefined
+  ): Promise<RetireMappingInput | null> {
+    if (!reconciliation || typeof tx.retireMapping !== "function") return null;
+    const nested = reconciliation.expiryRetirementMaster;
+    const verifiedCompleteMaster = reconciliation.verifiedCompleteMaster
+      ?? nested?.verifiedCompleteMaster ?? null;
+    const masterContractIdentityKeys = reconciliation.masterContractIdentityKeys
+      ?? nested?.masterContractIdentityKeys ?? null;
+    const masterRawContractIdentityKeys = reconciliation.masterRawContractIdentityKeys
+      ?? nested?.masterRawContractIdentityKeys ?? null;
+    const pinnedMasterRowsByNativeIdentifier = reconciliation.pinnedMasterRowsByNativeIdentifier
+      ?? nested?.pinnedMasterRowsByNativeIdentifier ?? null;
+    // Defense-in-depth: retirement requires the verified attestation
+    // object itself (complete === true) with a snapshot date. The flat
+    // masterComplete/masterSha256/snapshotDate combination is ignored,
+    // and the snapshot date never falls back to startedAt/sourceObservedAt.
+    if (!verifiedCompleteMaster || verifiedCompleteMaster.complete !== true) return null;
+    if (!verifiedCompleteMaster.snapshotDate || !runSnapshotDate) return null;
+    if (!masterContractIdentityKeys || !pinnedMasterRowsByNativeIdentifier) return null;
+    const oldMappingId = typeof tx.getCurrentMappingId === "function"
+      ? await tx.getCurrentMappingId(nm.provider, nm.nativeIdentifier)
+      : null;
+    const [oldInstrument, newInstrument] = await Promise.all([
+      tx.getInstrumentByCanonicalId(currentMap.canonicalId),
+      tx.getInstrumentByCanonicalId(targetCanonicalId)
+    ]);
+    const metaString = (mapping: ProviderInstrumentMapping, key: string): string | null => {
+      const value = mapping.sourceMeta?.[key];
+      return typeof value === "string" && value.length > 0 ? value : null;
+    };
+    const oldUnderlyingKey = metaString(currentMap, "underlying_key");
+    // Raw-underlying absence check is mandatory when the old contract's
+    // underlying key is known: an absent raw identity set keeps the
+    // conflict (KEEP_CONFLICT) instead of silently skipping the check.
+    // The pure rule rejects the same case (RAW_CONTRACT_IDENTITY_KEYS_MISSING).
+    if (oldUnderlyingKey && !masterRawContractIdentityKeys) return null;
+    const contractEvidence = (instrument: CanonicalInstrument | null) =>
+      instrument?.derivative
+        ? {
+            expiryDate: instrument.derivative.expiryDate,
+            contractSource: instrument.derivative.contractSource ?? null,
+            contractObservedAt: instrument.derivative.contractObservedAt ?? null,
+            underlyingCanonicalId: instrument.derivative.underlyingCanonicalId,
+            strike: instrument.derivative.strike ?? null,
+            strikeNormalized: instrument.derivative.strikeNormalized ?? null,
+            optionType: instrument.derivative.optionType ?? null
+          }
+        : null;
+    const evaluation = evaluateExpiryRetirementRule({
+      candidate: {
+        provider: nm.provider,
+        nativeIdentifier: nm.nativeIdentifier,
+        segment: nm.segment,
+        currentSegment: currentMap.segment,
+        oldCanonicalId: currentMap.canonicalId,
+        newCanonicalId: targetCanonicalId,
+        oldMappingId,
+        oldValidFrom: currentMap.validFrom ?? currentMap.createdAt,
+        incomingValidFrom: nm.validFrom,
+        storedNativeExchangeToken: currentMap.nativeExchangeToken ?? null,
+        incomingNativeExchangeToken: nm.nativeExchangeToken ?? null,
+        storedInstrumentKey: metaString(currentMap, "instrument_key"),
+        incomingInstrumentKey: metaString(nm, "instrument_key")
+      },
+      evidence: {
+        verifiedCompleteMaster,
+        contractIdentityKeys: masterContractIdentityKeys,
+        rawContractIdentityKeys: masterRawContractIdentityKeys,
+        pinnedMasterRowsByNativeIdentifier,
+        oldContract: contractEvidence(oldInstrument),
+        newContract: contractEvidence(newInstrument),
+        oldUnderlyingKey
+      }
+    });
+    if (!evaluation.applies) return null;
+    return {
+      retirement: evaluation.retirement,
+      masterSha256: evaluation.retirement.masterSha256,
+      snapshotDate: evaluation.retirement.snapshotDate,
+      incomingMapping: nm,
+      boundary: nm.validFrom,
+      now: startedAt,
+      ...(patch ? { sourceMetaPatch: patch } : {})
+    };
   }
 
   private successResult(batch: CatalogSyncBatch, runRecord: CatalogSyncRunRecord, applied: AppliedBatch): CatalogSyncResult {

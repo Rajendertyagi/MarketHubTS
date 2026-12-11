@@ -312,23 +312,23 @@ export function loadTaxonomySeedFile(seedPath: string): TaxonomySeedFile {
 
 /**
  * Fails when the database migration history is not exactly the expected one.
- * Compares the applied migration hashes (drizzle stores the SHA-256 of each
- * migration file) with the journal's entries in order - a count comparison
- * alone would accept extra or substituted migrations. The seed command never
- * applies migrations itself - migration authorization is a separate step.
+ * Compares the applied migration timestamps (drizzle stores each journal
+ * entry's `when`) with the journal in order - a count comparison alone would
+ * accept extra or substituted migrations, while content hashes are brittle
+ * because line-ending changes alter the file hash of an already-applied
+ * migration. The seed command never applies migrations itself - migration
+ * authorization is a separate step.
  */
 export function assertSchemaCurrent(sqlite: Database, migrationsFolder: string): void {
-  const journal = JSON.parse(readFileSync(join(migrationsFolder, "meta", "_journal.json"), "utf8")) as { entries: Array<{ tag: string }> };
-  const expected = journal.entries.map((e) =>
-    createHash("sha256").update(readFileSync(join(migrationsFolder, `${e.tag}.sql`), "utf8")).digest("hex")
-  );
-  let applied: string[] = [];
+  const journal = JSON.parse(readFileSync(join(migrationsFolder, "meta", "_journal.json"), "utf8")) as { entries: Array<{ when: number }> };
+  const expected = journal.entries.map((e) => Number(e.when));
+  let applied: number[] = [];
   try {
-    applied = (sqlite.query("SELECT hash FROM __drizzle_migrations ORDER BY created_at ASC, rowid ASC").all() as Array<{ hash: string }>).map((r) => r.hash);
+    applied = (sqlite.query("SELECT created_at FROM __drizzle_migrations ORDER BY created_at ASC").all() as Array<{ created_at: number }>).map((r) => Number(r.created_at));
   } catch {
     applied = [];
   }
-  const exact = applied.length === expected.length && applied.every((hash, i) => hash === expected[i]);
+  const exact = applied.length === expected.length && applied.every((when, i) => when === expected[i]);
   if (!exact) {
     fail(
       "MIGRATIONS_PENDING",

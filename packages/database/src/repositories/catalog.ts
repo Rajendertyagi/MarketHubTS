@@ -13,7 +13,7 @@ import type {
   SyncCompleteness,
   SyncRunStatus
 } from "@markethub/contracts";
-import { normalizeAliasValue, normalizeScope } from "@markethub/market-core";
+import { EXPIRY_RETIREMENT_REASON, normalizeAliasValue, normalizeScope } from "@markethub/market-core";
 import type {
   CatalogRepository,
   CatalogRepositoryTx,
@@ -23,6 +23,8 @@ import type {
   MappingWriteContext,
   ProviderMappingReconciliationInput,
   ProviderMappingReconciliationResult,
+  RetireMappingInput,
+  RetireMappingResult,
   TaxonomyMatchEvidenceRecord,
   TransitionMappingInput,
   TransitionMappingResult,
@@ -399,6 +401,111 @@ class TxRepo implements CatalogRepositoryTx {
       }).run();
     }
     return closedPrevious ? { action: "transitioned", mapping: next, closedPrevious } : { action: "transitioned", mapping: next };
+  }
+
+  async getCurrentMappingId(provider: string, nativeIdentifier: string): Promise<number | null> {
+    const row = this.db
+      .select({ id: providerInstrumentMappings.id })
+      .from(providerInstrumentMappings)
+      .where(and(eq(providerInstrumentMappings.provider, provider), eq(providerInstrumentMappings.nativeIdentifier, nativeIdentifier), isNull(providerInstrumentMappings.validTo)))
+      .get();
+    return row?.id ?? null;
+  }
+
+  /**
+   * Deterministic expiry retirement (plan §9): atomically closes the
+   * stored current mapping (valid_to = boundary, retirement reason
+   * recorded in source_meta_json) and inserts the incoming mapping for
+   * the reused identifier. Identity (provider, native identifier,
+   * old/new canonicals, allowlisted segment, and the database row id
+   * when supplied) is re-verified against the live row inside this
+   * transaction; any mismatch throws before any write. Runs inside the
+   * caller's transaction, so a later failure rolls back both the close
+   * and the insert.
+   */
+  async retireMapping(input: RetireMappingInput): Promise<RetireMappingResult> {
+    this.guard?.assertWritable("I");
+    const row = input.retirement;
+    if (input.incomingMapping.provider !== row.provider || input.incomingMapping.nativeIdentifier !== row.nativeIdentifier) {
+      throw new Error("EXPIRY_RETIREMENT_INVALID: retirement/mapping identity mismatch");
+    }
+    if (input.incomingMapping.canonicalId !== row.newCanonicalId) {
+      throw new Error("EXPIRY_RETIREMENT_INVALID: incoming mapping canonical mismatch");
+    }
+    if (row.oldCanonicalId === row.newCanonicalId) {
+      throw new Error("EXPIRY_RETIREMENT_INVALID: old and new canonical must differ");
+    }
+    const currentRow = this.db
+      .select()
+      .from(providerInstrumentMappings)
+      .where(and(eq(providerInstrumentMappings.provider, row.provider), eq(providerInstrumentMappings.nativeIdentifier, row.nativeIdentifier), isNull(providerInstrumentMappings.validTo)))
+      .get();
+    if (!currentRow) {
+      throw new Error(`EXPIRY_RETIREMENT_CONFLICT: no current mapping for ${row.provider}:${row.nativeIdentifier}`);
+    }
+    if (row.oldMappingId != null && currentRow.id !== row.oldMappingId) {
+      throw new Error(`EXPIRY_RETIREMENT_CONFLICT: current mapping id ${currentRow.id} does not match retirement oldMappingId ${row.oldMappingId} for ${row.provider}:${row.nativeIdentifier}`);
+    }
+    if (currentRow.canonicalId !== row.oldCanonicalId) {
+      throw new Error(`EXPIRY_RETIREMENT_CONFLICT: expected old canonical ${row.oldCanonicalId} but current is ${currentRow.canonicalId}`);
+    }
+    if (
+      row.provider !== "UPSTOX" || currentRow.segment !== "NSE_FO" ||
+      input.incomingMapping.segment !== "NSE_FO"
+    ) {
+      throw new Error(`EXPIRY_RETIREMENT_INVALID: provider/segment not allowlisted for ${row.provider}:${row.nativeIdentifier}`);
+    }
+    const current = rowToMapping(currentRow);
+    const currentValidFrom = current.validFrom ?? current.createdAt ?? input.now;
+    if (input.boundary <= currentValidFrom) {
+      throw new Error(`MAPPING_INTERVAL_INVALID: retirement boundary ${input.boundary} must be > current valid_from ${currentValidFrom}`);
+    }
+    const retirementMeta = {
+      reason: EXPIRY_RETIREMENT_REASON,
+      oldExpiry: row.oldExpiry,
+      snapshotDate: input.snapshotDate,
+      ...(input.descriptorChecksum ? { descriptorId: input.descriptorChecksum } : {}),
+      masterSha256: input.masterSha256,
+      oldMappingId: currentRow.id,
+      oldCanonicalId: row.oldCanonicalId,
+      newCanonicalId: row.newCanonicalId,
+      contractIdentityKey: row.contractIdentityKey,
+      retiredAt: input.now
+    };
+    const closed: ProviderInstrumentMapping = {
+      ...current,
+      validTo: input.boundary,
+      updatedAt: input.now,
+      sourceMeta: { ...(current.sourceMeta ?? {}), retirement: retirementMeta }
+    };
+    this.db
+      .update(providerInstrumentMappings)
+      .set(mappingToRow(closed))
+      .where(and(eq(providerInstrumentMappings.id, currentRow.id), isNull(providerInstrumentMappings.validTo)))
+      .run();
+    const closedRow = this.db
+      .select()
+      .from(providerInstrumentMappings)
+      .where(eq(providerInstrumentMappings.id, currentRow.id))
+      .get();
+    if (!closedRow || closedRow.validTo !== input.boundary) {
+      throw new Error(`EXPIRY_RETIREMENT_CONFLICT: failed to close mapping ${currentRow.id} for ${row.provider}:${row.nativeIdentifier}`);
+    }
+    const next: ProviderInstrumentMapping = {
+      ...input.incomingMapping,
+      canonicalId: row.newCanonicalId,
+      validFrom: input.boundary,
+      validTo: undefined,
+      createdAt: input.now,
+      updatedAt: input.now,
+      sourceMeta: mergeSourceMeta(undefined, input.incomingMapping.sourceMeta, { ...(input.sourceMetaPatch ?? {}), retirement: retirementMeta }),
+      provenance: mergeProvenance(undefined, input.incomingMapping.provenance, {
+        notes: [input.incomingMapping.provenance?.notes, `expiry-retirement:${EXPIRY_RETIREMENT_REASON}`].filter(Boolean).join("; ") || undefined
+      })
+    };
+    assertBoundary(next.validFrom!, next.validTo);
+    this.db.insert(providerInstrumentMappings).values(mappingToRow(next)).run();
+    return { action: "retired", mapping: next, closedPrevious: closed };
   }
 
   async upsertAlias(alias: InstrumentAlias): Promise<{ created: boolean }> {

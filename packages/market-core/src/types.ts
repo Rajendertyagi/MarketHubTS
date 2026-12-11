@@ -16,6 +16,12 @@ import type {
   SyncRunStatus,
   TaxonomyMatchEvidence
 } from "@markethub/contracts";
+import type {
+  ExpiryRetirementDescriptor,
+  ExpiryRetirementRecord,
+  PinnedMasterRow,
+  VerifiedCompleteMasterSnapshot
+} from "./sync/expiry-retirements";
 
 export interface DerivativeContractRecord {
   canonicalId: string;
@@ -66,9 +72,35 @@ export type TransitionMappingResult =
   | { action: "transitioned"; mapping: ProviderInstrumentMapping; closedPrevious?: ProviderInstrumentMapping }
   | { action: "already_applied"; mapping: ProviderInstrumentMapping; transitionId: string };
 
+/**
+ * Expiry-retirement write (EXPIRY_MAPPING_RETIREMENT_PLAN §9): atomically
+ * closes the stored current mapping (valid_to = boundary, retirement reason
+ * recorded in source_meta_json) and inserts the incoming mapping for the
+ * reused identifier. The pure deterministic matcher
+ * (`evaluateExpiryRetirementRule`) has already verified all eight rule
+ * conditions; the repository re-verifies mapping identity inside the same
+ * transaction before writing. `descriptorChecksum` is legacy bootstrap
+ * provenance only and is never required by the apply path.
+ */
+export interface RetireMappingInput {
+  retirement: ExpiryRetirementRecord;
+  descriptorChecksum?: string;
+  masterSha256: string;
+  snapshotDate: string;
+  incomingMapping: ProviderInstrumentMapping;
+  /** Deterministic boundary: old valid_to and new valid_from (must be > old valid_from). */
+  boundary: string;
+  now: string;
+  sourceMetaPatch?: Record<string, unknown>;
+}
+
+export type RetireMappingResult =
+  | { action: "retired"; mapping: ProviderInstrumentMapping; closedPrevious: ProviderInstrumentMapping };
+
 export type PreparedMappingWrite =
   | { kind: "upsert"; mapping: ProviderInstrumentMapping; ctx: MappingWriteContext }
   | { kind: "transition"; input: TransitionMappingInput }
+  | { kind: "retire"; input: RetireMappingInput }
   | { kind: "conflict"; conflict: SyncConflict };
 
 export interface CatalogRepository {
@@ -153,6 +185,43 @@ export interface ProviderMappingReconciliationInput {
   now: string;
   excludeNativeIdentifiers?: ReadonlySet<string>;
   transitions?: readonly AuthorizedMappingTransition[];
+  /**
+   * Legacy bootstrap/oracle descriptor (WP2). Retained for the descriptor
+   * CLI/matcher only: the apply path never depends on it. Retirement is
+   * governed solely by the deterministic rule (§9) using the verified
+   * complete-master evidence below.
+   */
+  expiryRetirements?: ExpiryRetirementDescriptor;
+  /** Run's master snapshot digest (bare hex or `sha256:<hex>`). Informational only: retirement ignores this flat field and requires `verifiedCompleteMaster`. */
+  masterSha256?: string;
+  /** Run's actual verified snapshot date (YYYY-MM-DD). Informational only: retirement ignores this flat field and requires `verifiedCompleteMaster.snapshotDate`. */
+  snapshotDate?: string;
+  /**
+   * Deterministic expiry-retirement evidence (plan §9): attestation that
+   * this run's master was fully downloaded/decompressed/parsed and passed
+   * importer validation, with its actual SHA-256 and snapshot date.
+   * Absent, incomplete (`complete !== true`), or missing a snapshot date
+   * means no retirement is ever evaluated (KEEP_CONFLICT).
+   */
+  verifiedCompleteMaster?: VerifiedCompleteMasterSnapshot;
+  /**
+   * Exact contract identity keys (underlying, expiry, strike, option type)
+   * for ALL derivative rows in the complete parsed master, retained from
+   * the raw rows before product-scope filtering. Absence of the old
+   * contract is decided against this set, never the filtered batch.
+   */
+  masterContractIdentityKeys?: ReadonlySet<string>;
+  /** Raw-underlying variant of the exact contract identity keys. */
+  masterRawContractIdentityKeys?: ReadonlySet<string>;
+  /** Pinned raw master rows by native identifier (instrument_key/exchange_token recheck). */
+  pinnedMasterRowsByNativeIdentifier?: ReadonlyMap<string, PinnedMasterRow>;
+  /** Nested alias container for the deterministic-rule evidence above. */
+  expiryRetirementMaster?: {
+    verifiedCompleteMaster?: VerifiedCompleteMasterSnapshot;
+    masterContractIdentityKeys?: ReadonlySet<string>;
+    masterRawContractIdentityKeys?: ReadonlySet<string>;
+    pinnedMasterRowsByNativeIdentifier?: ReadonlyMap<string, PinnedMasterRow>;
+  };
 }
 
 export interface ProviderMappingReconciliationResult {
@@ -190,6 +259,17 @@ export interface CatalogRepositoryTx {
   getLatestMappingsBulk(provider: string, nativeIdentifiers: readonly string[]): Promise<Map<string, ProviderInstrumentMapping>>;
   upsertMapping(mapping: ProviderInstrumentMapping, ctx: MappingWriteContext): Promise<UpsertMappingResult>;
   transitionMapping(input: TransitionMappingInput): Promise<TransitionMappingResult>;
+  /**
+   * Database row id of the current mapping (valid_to IS NULL), or null.
+   * Optional: when available it is recorded in the retirement audit and
+   * re-verified inside the retirement transaction.
+   */
+  getCurrentMappingId?(provider: string, nativeIdentifier: string): Promise<number | null>;
+  /**
+   * Atomic expiry retirement (close old + insert new, reason recorded).
+   * Optional: absent means retirement never applies (fail closed).
+   */
+  retireMapping?(input: RetireMappingInput): Promise<RetireMappingResult>;
   upsertAlias(alias: InstrumentAlias): Promise<{ created: boolean }>;
   upsertIdentifier(identifier: InstrumentIdentifier): Promise<{ created: boolean }>;
   listIdentifiersByCanonicalId(canonicalId: string): Promise<InstrumentIdentifier[]>;

@@ -27,11 +27,15 @@
  * Spawned as: [process.execPath, <absolute path to this file>, <resolved dbPath>]
  */
 import { Database } from "bun:sqlite";
+import type { AuthorizedMappingTransition } from "@markethub/contracts";
 import {
-  loadTaxonomySnapshot, openDatabase, SqliteCatalogRepository,
+  loadPendingMappingTransitions, loadTaxonomySnapshot, openDatabase, SqliteCatalogRepository,
   type DatabaseHandle, type MarketHubDb
 } from "@markethub/database";
-import { CatalogSyncService, createTaxonomyResolver, type TaxonomyResolver, type TaxonomySnapshot } from "@markethub/market-core";
+import {
+  CatalogSyncService, createTaxonomyResolver,
+  type TaxonomyResolver, type TaxonomySnapshot
+} from "@markethub/market-core";
 import type { CatalogRepository, CatalogRepositoryTx } from "../../../packages/market-core/src/types";
 import {
   runProviderRefreshPipeline,
@@ -65,6 +69,19 @@ export interface ChildPipelineOptions {
    * refresh still succeeds).
    */
   taxonomySnapshotLoader?: (db: MarketHubDb) => TaxonomySnapshot;
+  /**
+   * WP3: pending mapping-transition loader, called read-only on the child's
+   * opened DB handle BEFORE download/parse (like the taxonomy snapshot).
+   * Production uses `loadPendingMappingTransitions`: only reviewed
+   * descriptor rows already recorded in `provider_mapping_transitions`
+   * whose native identifier currently maps to the transition's old
+   * canonical are returned. A loader failure aborts the refresh fail-closed
+   * (corrupt transition evidence is never silently ignored).
+   */
+  pendingTransitionsLoader?: (db: MarketHubDb, provider: string) => AuthorizedMappingTransition[];
+  // Deterministic expiry retirement (plan §9) needs no external file:
+  // the pipeline attests verified-complete-master evidence itself after
+  // download/decompress/parse + importer validation.
   /**
    * Test-only deterministic hook: awaited AFTER the grant is received but
    * BEFORE the atomic apply begins. Used by the fence-race test to hold an old
@@ -473,6 +490,24 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
         console.error("taxonomy snapshot load failed; refresh continues taxonomy-ineligible");
       }
 
+      // WP3 refresh consumption: load pending reviewed transitions read-only
+      // on this child's DB handle BEFORE download/parse and inject them
+      // through the pipeline. Only descriptor rows already in
+      // `provider_mapping_transitions` whose native identifier currently
+      // maps to the old canonical are supplied — never inferred. A load
+      // failure (corrupt evidence, ambiguous pending rows) aborts the
+      // refresh fail-closed via the outer catch (PIPELINE_FAILED terminal);
+      // the apply path additionally re-validates every target.
+      let pendingTransitions: AuthorizedMappingTransition[] = [];
+      try {
+        const transitionsLoader = options.pendingTransitionsLoader ??
+          ((db: MarketHubDb, provider: string) => loadPendingMappingTransitions(db, provider));
+        pendingTransitions = transitionsLoader(handle.db, message.provider);
+      } catch (error) {
+        console.error(`pending mapping-transition load failed; refresh aborted fail-closed: ${error instanceof Error ? error.message : String(error)}`);
+        throw error;
+      }
+
       const outcome: ProviderPipelineOutcome = await runProviderRefreshPipeline({
         provider: message.provider,
         nowIso: message.nowIso,
@@ -481,6 +516,7 @@ export function installChildPipeline(options: ChildPipelineOptions = {}): void {
         signal: controller.signal,
         runId: message.runId,
         ...(taxonomyResolver ? { taxonomyResolver } : {}),
+        ...(pendingTransitions.length > 0 ? { transitions: pendingTransitions } : {}),
         onProgress: (phase) => send({ type: "progress", runId: message.runId, phase }),
         beforeApply: async () => {
           await waitForGrant(message.runId);

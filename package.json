@@ -23,7 +23,10 @@
     "test": "bun test",
     "db:generate": "bun --cwd packages/database db:generate",
     "db:migrate": "bun --cwd packages/database db:migrate",
-    "db:seed-taxonomy": "bun packages/database/src/import-taxonomy-seed.ts"
+    "db:seed-taxonomy": "bun packages/database/src/import-taxonomy-seed.ts",
+    "db:apply-mapping-transitions": "bun packages/database/src/apply-mapping-transitions.ts",
+    "db:generate-mapping-transitions": "bun packages/database/src/generate-mapping-transitions.ts",
+    "db:generate-expiry-retirements": "bun packages/database/src/generate-expiry-retirements.ts"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.4.0",

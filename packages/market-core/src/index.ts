@@ -17,7 +17,16 @@ export {
   SHARED_DERIVATIVE_FIELDS, buildUpstoxImport, dryRunUpstoxMaster, UPSTOX_MASTER_URL, UPSTOX_SOURCE,
   UPSTOX_COVERAGE, buildFyersImport, dryRunFyersMaster, FYERS_MASTER_URLS, FYERS_SOURCE, FYERS_COVERAGE,
   validateCompleteImportReport, REQUIRED_UPSTOX_SEGMENTS, REQUIRED_FYERS_SEGMENTS, CatalogMasterRefresh,
-  isDerivativeUnderlyingInProductScope, buildTaxonomyEvidence, parseFyersIndexSymTicker, emptyTaxonomyCounters
+  isDerivativeUnderlyingInProductScope, buildTaxonomyEvidence, parseFyersIndexSymTicker, emptyTaxonomyCounters,
+  SUPPORTED_MAPPING_TRANSITION_DESCRIPTOR_VERSION, MappingTransitionDescriptorError,
+  computeMappingTransitionDescriptorChecksum, computeMappingTransitionId, parseMappingTransitionDescriptor,
+  buildMappingTransitionDescriptor, descriptorRowToAuthorizedTransition, normalizeEvidenceIsin,
+  expectedNewCanonicalIdFromEvidence, validateMappingTransitionDescriptorRows, generateMappingTransitionDescriptor,
+  SUPPORTED_EXPIRY_RETIREMENT_DESCRIPTOR_VERSION, EXPIRY_RETIREMENT_REASON, EXPIRY_RETIREMENT_ALLOWLIST,
+  ExpiryRetirementDescriptorError, normalizeMasterSha256, computeExpiryRetirementDescriptorChecksum,
+  parseExpiryRetirementDescriptor, buildExpiryRetirementDescriptor, evaluateExpiryRetirement,
+  generateExpiryRetirementDescriptor, masterContractIdentityKey, rawMasterContractIdentityKey,
+  contractIdentityFromDerivative, contractIdentityFromInstrument, evaluateExpiryRetirementRule
 } from "./sync";
 export type {
   SharedFieldAnalysis, SharedDerivativeField, ProviderImportResult, UpstoxImportOptions,
@@ -25,13 +34,22 @@ export type {
   CatalogMasterRefreshOptions, CatalogRefreshEvent, MasterFetch,
   TxnSettledOutcome, PipelineSettledOutcome, ProviderPipelineOptions, ProviderPipelineOutcome,
   TaxonomyEvidenceCounters, TaxonomyObservationWithCanonical, TaxonomyForcedUnmatched,
-  BuildTaxonomyEvidenceParams, BuildTaxonomyEvidenceResult
+  BuildTaxonomyEvidenceParams, BuildTaxonomyEvidenceResult,
+  MappingTransitionDescriptor, MappingTransitionDescriptorRow, MappingTransitionDescriptorEvidence,
+  StoredMappingState, MappingTransitionGenerationReport, MappingTransitionGenerationResult,
+  ExpiryRetirementDescriptor, ExpiryRetirementDescriptorRow, ExpiryRetirementCandidate,
+  ExpiryRetirementContractEvidence, ExpiryRetirementEvidence, ExpiryRetirementEvaluation,
+  StoredMappingWithId, ExpiryRetirementGenerationReport, ExpiryRetirementGenerationResult,
+  VerifiedCompleteMasterSnapshot, MasterContractIdentity, PinnedMasterRow, ExpiryRetirementRecord,
+  DerivativeIdentitySource, ExpiryRetirementRuleCandidate, ExpiryRetirementRuleContractEvidence,
+  ExpiryRetirementRuleEvidence, ExpiryRetirementRuleEvaluation
 } from "./sync";
 export type {
   CatalogRepository, CatalogRepositoryTx, CatalogSyncRunRecord, DerivativeContractRecord, SyncService,
   ProviderCoverageTuple, ProviderReconciliationDescriptor, ProviderMappingReconciliationInput,
   ProviderMappingReconciliationResult, MappingWriteContext, UpsertMappingResult, TransitionMappingInput,
-  TransitionMappingResult, PreparedMappingWrite, TaxonomyMatchEvidenceRecord, LatestEligibleTaxonomyRunQuery
+  TransitionMappingResult, RetireMappingInput, RetireMappingResult, PreparedMappingWrite,
+  TaxonomyMatchEvidenceRecord, LatestEligibleTaxonomyRunQuery
 } from "./types";
 export {
   InMemoryTaxonomyResolver, createTaxonomyResolver, createTaxonomySnapshot, computeTaxonomySnapshotHash,
