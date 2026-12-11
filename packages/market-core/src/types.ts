@@ -302,6 +302,20 @@ export interface CatalogRepositoryTx {
   reconcileProviderMappings(input: ProviderMappingReconciliationInput): Promise<ProviderMappingReconciliationResult>;
 }
 
+/**
+ * One committed expiry retirement in a sync run, recorded in the run's
+ * `metadataJson` under `retirements` (bounded and deterministically sorted
+ * by native identifier; see `apply.ts`). `reason` is
+ * `EXPIRY_RETIREMENT_REASON` (`EXPIRED_TOKEN_REUSED`).
+ */
+export interface SyncRunRetirementDetail {
+  nativeIdentifier: string;
+  oldCanonicalId: string;
+  newCanonicalId: string;
+  oldExpiry: string;
+  reason: string;
+}
+
 export interface CatalogSyncRunRecord {
   runId: string;
   source: string;

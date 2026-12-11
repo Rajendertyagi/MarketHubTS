@@ -677,6 +677,10 @@ export class CatalogMasterRefresh {
       // taxonomyIneligible=1; the refresh itself is unaffected.
       counts: {
         ...result.counts,
+        // Dedicated retirement count rides in the outcome counts so the
+        // child IPC `result.counts` carries it explicitly (0 when the
+        // result predates the field or nothing retired).
+        retirements: result.counts.retirements ?? 0,
         ...(taxonomyCounters ? {
           taxonomyMatched: taxonomyCounters.matched,
           taxonomyUnmatched: taxonomyCounters.unmatched,

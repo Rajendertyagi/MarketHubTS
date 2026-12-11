@@ -49,7 +49,7 @@ export type {
   ProviderCoverageTuple, ProviderReconciliationDescriptor, ProviderMappingReconciliationInput,
   ProviderMappingReconciliationResult, MappingWriteContext, UpsertMappingResult, TransitionMappingInput,
   TransitionMappingResult, RetireMappingInput, RetireMappingResult, PreparedMappingWrite,
-  TaxonomyMatchEvidenceRecord, LatestEligibleTaxonomyRunQuery
+  TaxonomyMatchEvidenceRecord, LatestEligibleTaxonomyRunQuery, SyncRunRetirementDetail
 } from "./types";
 export {
   InMemoryTaxonomyResolver, createTaxonomyResolver, createTaxonomySnapshot, computeTaxonomySnapshotHash,

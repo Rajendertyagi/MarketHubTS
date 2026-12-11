@@ -502,6 +502,28 @@ describe("deterministic rule apply wiring", () => {
     const result = await applyV2Rule(sync, v2);
     expect(result.status).toBe("COMPLETED");
     expect(result.conflicts.filter((c) => c.type === "AMBIGUOUS_MAPPING").length).toBe(0);
+    // Retirement audit visibility: dedicated count + per-run details.
+    expect(result.counts.retirements).toBe(44);
+    const retirementRun = await repo.getSyncRun(result.runId);
+    expect(retirementRun).not.toBeNull();
+    expect((JSON.parse(retirementRun!.countsJson) as { retirements: number }).retirements).toBe(44);
+    const retirementMeta = JSON.parse(retirementRun!.metadataJson!) as {
+      retirements: Array<{ nativeIdentifier: string; oldCanonicalId: string; newCanonicalId: string; oldExpiry: string; reason: string }>;
+    };
+    expect(retirementMeta.retirements.length).toBe(44);
+    expect(retirementMeta.retirements.map((r) => r.nativeIdentifier)).toEqual(
+      [...retirementMeta.retirements.map((r) => r.nativeIdentifier)].sort()
+    );
+    for (const detail of retirementMeta.retirements) {
+      const row = descriptor.retirements.find((r) => r.nativeIdentifier === detail.nativeIdentifier)!;
+      expect(detail).toEqual({
+        nativeIdentifier: row.nativeIdentifier,
+        oldCanonicalId: row.oldCanonicalId,
+        newCanonicalId: row.newCanonicalId,
+        oldExpiry: "2026-12-01",
+        reason: "EXPIRED_TOKEN_REUSED"
+      });
+    }
 
     for (const row of descriptor.retirements) {
       const current = await repo.getCurrentActiveMapping("UPSTOX", row.nativeIdentifier);
@@ -845,6 +867,81 @@ describe("deterministic rule apply wiring", () => {
     }
     expect(await repo.getInstrumentByCanonicalId(canon(v2.batch, "NSE_FO|47996"))).toBeNull();
     expect(await repo.getInstrumentByCanonicalId(canon(v2.batch, "NSE_FO|47997"))).toBeNull();
+  });
+});
+
+describe("retirement audit visibility (count + per-run details)", () => {
+  test("sync result and run record carry retirements count and details; 0/empty when nothing retires", async () => {
+    const { repo, sync } = setup();
+    const v1Rows = [niftyIndexRow(), niftyOptionRow(47996, 27300, "CE", OLD_EXPIRY_ISO), ...bseCanaryRows()];
+    const v1 = buildUpstoxImport(v1Rows, {
+      now: T1, sourceVersion: "v1", sourceObservedAt: T1
+    });
+    const r1 = await sync.applyCompleteProviderSnapshot(v1.batch, v1.reconciliation);
+    expect(r1.status).toBe("COMPLETED");
+    expect(r1.counts.retirements).toBe(0);
+    const run1 = await repo.getSyncRun(r1.runId);
+    expect(run1).not.toBeNull();
+    expect((JSON.parse(run1!.countsJson) as { retirements: number }).retirements).toBe(0);
+    expect((JSON.parse(run1!.metadataJson!) as { retirements: unknown[] }).retirements).toEqual([]);
+
+    const oldCanonicalId = v1.batch.mappings.find((m) => m.nativeIdentifier === NATIVE)!.canonicalId;
+    const v2 = buildV2(defaultV2Rows());
+    const newCanonicalId = v2.batch.mappings.find((m) => m.nativeIdentifier === NATIVE)!.canonicalId;
+    const r2 = await applyV2Rule(sync, v2);
+    expect(r2.status).toBe("COMPLETED");
+    expect(r2.counts.retirements).toBe(1);
+    const run2 = await repo.getSyncRun(r2.runId);
+    expect(run2).not.toBeNull();
+    expect((JSON.parse(run2!.countsJson) as { retirements: number }).retirements).toBe(1);
+    const meta2 = JSON.parse(run2!.metadataJson!) as {
+      retirements: unknown[];
+      reconciliation?: unknown;
+    };
+    expect(meta2.retirements).toEqual([{
+      nativeIdentifier: NATIVE,
+      oldCanonicalId,
+      newCanonicalId,
+      oldExpiry: "2026-12-01",
+      reason: "EXPIRED_TOKEN_REUSED"
+    }]);
+    // Reconciliation metadata survives the retirement-details merge.
+    expect(meta2.reconciliation).toBeDefined();
+
+    // A repeat run retires nothing: count 0 and empty details.
+    const r3 = await applyV2Rule(sync, v2);
+    expect(r3.status).toBe("COMPLETED");
+    expect(r3.counts.retirements).toBe(0);
+    const run3 = await repo.getSyncRun(r3.runId);
+    expect((JSON.parse(run3!.countsJson) as { retirements: number }).retirements).toBe(0);
+    expect((JSON.parse(run3!.metadataJson!) as { retirements: unknown[] }).retirements).toEqual([]);
+  });
+
+  test("pipeline outcome (child IPC counts) carries the retirement count", async () => {
+    const s = await setupSingle();
+    const gz = gzipSync(Buffer.from(JSON.stringify(defaultV2Rows()), "utf8"));
+    const outcome = await runProviderRefreshPipeline({
+      provider: "UPSTOX",
+      nowIso: T2,
+      runId: "retirement-audit-pipeline-run",
+      fetchFn: async () => new Response(gz, {
+        headers: { "content-type": "application/gzip", "last-modified": "Thu, 11 Dec 2026 00:00:00 GMT" }
+      }),
+      sync: s.sync
+    });
+    expect(outcome.status).toBe("COMPLETED");
+    expect(outcome.committed).toBe(true);
+    expect(outcome.counts.retirements).toBe(1);
+    const run = await s.repo.getSyncRun("retirement-audit-pipeline-run");
+    expect(run).not.toBeNull();
+    expect((JSON.parse(run!.countsJson) as { retirements: number }).retirements).toBe(1);
+    expect((JSON.parse(run!.metadataJson!) as { retirements: unknown[] }).retirements).toEqual([{
+      nativeIdentifier: NATIVE,
+      oldCanonicalId: s.oldCanonicalId,
+      newCanonicalId: s.newCanonicalId,
+      oldExpiry: "2026-12-01",
+      reason: "EXPIRED_TOKEN_REUSED"
+    }]);
   });
 });
 

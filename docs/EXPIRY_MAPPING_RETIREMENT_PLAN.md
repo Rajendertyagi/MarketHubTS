@@ -1,6 +1,6 @@
 # Expiry-Based Mapping Retirement Plan
 
-> **Status:** Proposed 2026-12-11 - documentation only. No implementation, no live refresh, no database change is authorized by this document.
+> **Status:** Implemented 2026-12-11 - the deterministic rule is in place and WP3 is accepted on a database copy. No live apply, API start or database change is authorized by this document.
 > **Scope:** the 44 remaining `AMBIGUOUS_MAPPING` conflicts found after the 130 reviewed Tech Mahindra transitions were supplied (reproduction on a DB copy, 2026-12-11). Provider token reuse after contract expiry.
 > **Kept separate from:** the Upstox mapping-transition work (WP2-4, uncommitted) and the index taxonomy work. Do not mix this lifecycle fix into that implementation.
 
@@ -67,7 +67,7 @@ Owner reviews the 44 rows before any implementation of the apply path.
 2. Apply-path retirement rule (allowlisted, expiry-verified, atomic, reason recorded) + tests.
 3. End-to-end acceptance on a DB copy (transitions + retirement → refresh completes), then owner-authorized live apply and independent audit.
 
-## 9. Revised retirement rule (owner-approved 2026-12-11 - design only, NOT authorized)
+## 9. Revised retirement rule (owner-approved and implemented 2026-12-11; live apply NOT authorized)
 
 The descriptor-gated approach is a bootstrap, not a permanent mechanism: one deterministic lifecycle rule inside the existing transactional mapping process replaces per-cycle descriptor files. A mapping can be retired only when **all** conditions hold; any failed or uncertain condition means `KEEP_CONFLICT`:
 
@@ -86,4 +86,4 @@ The descriptor-gated approach is a bootstrap, not a permanent mechanism: one det
 
 **Testing strategy:** the original 44 cases become permanent regression fixtures and must all qualify; the 130 Tech Mahindra cases must all remain conflicts for expiry retirement; add incomplete-master, omitted-row, expiry-day, missing-evidence, FYERS and rollback tests; the dry run reports every proposed retirement and its evidence.
 
-The descriptor-based WP2 remains unaccepted; this is the recommended forward design.
+The descriptor is now a bootstrap/oracle only; the deterministic rule is implemented, audited READY and accepted on a DB copy.

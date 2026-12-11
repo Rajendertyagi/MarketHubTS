@@ -452,6 +452,7 @@ export const catalogSyncResultSchema = z.object({
     instrumentsUpserted: z.number().int().nonnegative(),
     mappingsReceived: z.number().int().nonnegative(),
     mappingsUpserted: z.number().int().nonnegative(),
+    retirements: z.number().int().nonnegative().default(0),
     aliasesReceived: z.number().int().nonnegative(),
     aliasesUpserted: z.number().int().nonnegative(),
     identifiersReceived: z.number().int().nonnegative(),

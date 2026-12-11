@@ -18,9 +18,10 @@ import type {
   MappingWriteContext,
   PreparedMappingWrite,
   ProviderReconciliationDescriptor,
-  RetireMappingInput
+  RetireMappingInput,
+  SyncRunRetirementDetail
 } from "../types";
-import { evaluateExpiryRetirementRule } from "./expiry-retirements";
+import { evaluateExpiryRetirementRule, EXPIRY_RETIREMENT_REASON } from "./expiry-retirements";
 import {
   deriveIdentifiers, makeRunId, mergeInstrument, normalizeAlias, normalizeIdentifier,
   normalizeInstrument, normalizeMapping, nowIso
@@ -69,6 +70,51 @@ interface AppliedBatch {
   finishedAt: string;
   transitionedNativeIdentifiers: Set<string>;
   retiredNativeIdentifiers: Set<string>;
+  /** Bounded, deterministically sorted per-run retirement audit details. */
+  retirementDetails: SyncRunRetirementDetail[];
+  retirementsTruncated: boolean;
+}
+
+/**
+ * Bound for per-run retirement details recorded in `metadata_json`. The
+ * reviewed retirement set is 44 rows; 512 keeps the run record bounded
+ * while covering any plausible reviewed set. `counts.retirements` always
+ * carries the full committed count even when details are truncated.
+ */
+const MAX_SYNC_RUN_RETIREMENT_DETAILS = 512;
+
+function boundRetirementDetails(details: readonly SyncRunRetirementDetail[]): {
+  details: SyncRunRetirementDetail[];
+  truncated: boolean;
+} {
+  const sorted = [...details].sort((a, b) =>
+    a.nativeIdentifier.localeCompare(b.nativeIdentifier) ||
+    a.oldCanonicalId.localeCompare(b.oldCanonicalId) ||
+    a.newCanonicalId.localeCompare(b.newCanonicalId)
+  );
+  return {
+    details: sorted.slice(0, MAX_SYNC_RUN_RETIREMENT_DETAILS),
+    truncated: sorted.length > MAX_SYNC_RUN_RETIREMENT_DETAILS
+  };
+}
+
+/**
+ * Run-record metadata carrying the per-run retirement audit details under
+ * `retirements` (empty when nothing retired), preserving any batch
+ * metadata and any extra keys (e.g. `reconciliation`).
+ */
+function serializeRunMetadata(
+  base: Record<string, unknown> | undefined,
+  retirementDetails: readonly SyncRunRetirementDetail[],
+  truncated: boolean,
+  extra?: Record<string, unknown>
+): string {
+  return JSON.stringify({
+    ...(base ?? {}),
+    retirements: retirementDetails,
+    ...(truncated ? { retirementsTruncated: true } : {}),
+    ...(extra ?? {})
+  });
 }
 
 interface PreparedRun {
@@ -147,8 +193,7 @@ export class CatalogSyncService {
           await tx.updateSyncRun(runRecord.runId, {
             sourceVersion: reconciliation.sourceVersion ?? batch.sourceVersion,
             sourceObservedAt: reconciliation.sourceObservedAt ?? batch.sourceObservedAt,
-            metadataJson: JSON.stringify({
-              ...(batch.metadata ?? {}),
+            metadataJson: serializeRunMetadata(batch.metadata, result.retirementDetails, result.retirementsTruncated, {
               reconciliation: {
                 syncedAt: reconciliation.now,
                 coverage: reconciliation.coverage
@@ -191,7 +236,7 @@ export class CatalogSyncService {
         completeness: rawBatch?.completeness ?? "PARTIAL",
         startedAt,
         finishedAt: nowIso(),
-        counts: { instrumentsReceived: 0, instrumentsUpserted: 0, mappingsReceived: 0, mappingsUpserted: 0, aliasesReceived: 0, aliasesUpserted: 0, identifiersReceived: 0, identifiersUpserted: 0, conflicts: 1 },
+        counts: { instrumentsReceived: 0, instrumentsUpserted: 0, mappingsReceived: 0, mappingsUpserted: 0, retirements: 0, aliasesReceived: 0, aliasesUpserted: 0, identifiersReceived: 0, identifiersUpserted: 0, conflicts: 1 },
         conflicts: [{ type: "INVALID_BATCH", severity: "ERROR", message: msg }],
         error: msg
       };
@@ -205,7 +250,14 @@ export class CatalogSyncService {
         finishedAt: result.finishedAt,
         countsJson: JSON.stringify(result.counts),
         conflictsJson: JSON.stringify(result.conflicts),
-        error: result.error
+        error: result.error,
+        metadataJson: serializeRunMetadata(
+          rawBatch?.metadata && typeof rawBatch.metadata === "object" && !Array.isArray(rawBatch.metadata)
+            ? rawBatch.metadata as Record<string, unknown>
+            : undefined,
+          [],
+          false
+        )
       });
       return { errorResult: result };
     }
@@ -220,7 +272,7 @@ export class CatalogSyncService {
       startedAt,
       sourceVersion: batch.sourceVersion,
       sourceObservedAt: batch.sourceObservedAt,
-      countsJson: JSON.stringify({ instrumentsReceived: batch.instruments.length, instrumentsUpserted: 0, mappingsReceived: batch.mappings.length, mappingsUpserted: 0, aliasesReceived: batch.aliases.length, aliasesUpserted: 0, identifiersReceived: batch.identifiers.length, identifiersUpserted: 0, conflicts: 0 }),
+      countsJson: JSON.stringify({ instrumentsReceived: batch.instruments.length, instrumentsUpserted: 0, mappingsReceived: batch.mappings.length, mappingsUpserted: 0, retirements: 0, aliasesReceived: batch.aliases.length, aliasesUpserted: 0, identifiersReceived: batch.identifiers.length, identifiersUpserted: 0, conflicts: 0 }),
       conflictsJson: "[]",
       metadataJson: batch.metadata ? JSON.stringify(batch.metadata) : undefined,
       // Eligibility/hash travel in the validated batch field and are persisted
@@ -434,6 +486,7 @@ export class CatalogSyncService {
     }
     const transitionedKeys = new Set<string>();
     const retiredKeys = new Set<string>();
+    const retirementDetails: SyncRunRetirementDetail[] = [];
     // Deterministic expiry retirement (plan §9): the snapshot date is the
     // actual verified date of the master being applied, taken only from
     // the verified-complete attestation object. There is deliberately no
@@ -698,6 +751,13 @@ export class CatalogSyncService {
         try {
           const rRes = await tx.retireMapping!(input);
           retiredKeys.add(nm.nativeIdentifier);
+          retirementDetails.push({
+            nativeIdentifier: input.retirement.nativeIdentifier,
+            oldCanonicalId: input.retirement.oldCanonicalId,
+            newCanonicalId: input.retirement.newCanonicalId,
+            oldExpiry: input.retirement.oldExpiry,
+            reason: EXPIRY_RETIREMENT_REASON
+          });
           mappingsUpserted++;
           currentMappingsByKey.set(key, rRes.mapping);
           latestMappingsByKey.set(key, rRes.mapping);
@@ -860,11 +920,13 @@ export class CatalogSyncService {
     }
 
     const finishedAt = nowIso();
+    const boundedRetirements = boundRetirementDetails(retirementDetails);
     const counts = {
       instrumentsReceived: batch.instruments.length,
       instrumentsUpserted,
       mappingsReceived: batch.mappings.length,
       mappingsUpserted,
+      retirements: retiredKeys.size,
       aliasesReceived: batch.aliases.length,
       aliasesUpserted,
       identifiersReceived: batch.identifiers.length,
@@ -875,9 +937,18 @@ export class CatalogSyncService {
       status: statusFromConflicts(conflicts),
       finishedAt,
       countsJson: JSON.stringify(counts),
-      conflictsJson: JSON.stringify(conflicts)
+      conflictsJson: JSON.stringify(conflicts),
+      metadataJson: serializeRunMetadata(batch.metadata, boundedRetirements.details, boundedRetirements.truncated)
     });
-    return { conflicts, counts, finishedAt, transitionedNativeIdentifiers: transitionedKeys, retiredNativeIdentifiers: retiredKeys };
+    return {
+      conflicts,
+      counts,
+      finishedAt,
+      transitionedNativeIdentifiers: transitionedKeys,
+      retiredNativeIdentifiers: retiredKeys,
+      retirementDetails: boundedRetirements.details,
+      retirementsTruncated: boundedRetirements.truncated
+    };
   }
 
   /**
@@ -1015,6 +1086,7 @@ export class CatalogSyncService {
           instrumentsUpserted: 0,
           mappingsReceived: batch.mappings.length,
           mappingsUpserted: 0,
+          retirements: 0,
           aliasesReceived: batch.aliases.length,
           aliasesUpserted: 0,
           identifiersReceived: batch.identifiers.length,
@@ -1038,7 +1110,7 @@ export class CatalogSyncService {
         countsJson: JSON.stringify(result.counts),
         conflictsJson: JSON.stringify(result.conflicts),
         error: result.error,
-        metadataJson: batch.metadata ? JSON.stringify(batch.metadata) : undefined
+        metadataJson: serializeRunMetadata(batch.metadata, [], false)
       });
       return result;
     }
@@ -1055,6 +1127,7 @@ export class CatalogSyncService {
         instrumentsUpserted: 0,
         mappingsReceived: batch.mappings.length,
         mappingsUpserted: 0,
+        retirements: 0,
         aliasesReceived: batch.aliases.length,
         aliasesUpserted: 0,
         identifiersReceived: batch.identifiers.length,
@@ -1078,7 +1151,7 @@ export class CatalogSyncService {
       countsJson: JSON.stringify(result.counts),
       conflictsJson: JSON.stringify(result.conflicts),
       error: result.error,
-      metadataJson: batch.metadata ? JSON.stringify(batch.metadata) : undefined
+      metadataJson: serializeRunMetadata(batch.metadata, [], false)
     });
     return result;
   }
