@@ -166,11 +166,11 @@ rely on.
 
 A run's evidence is **eligible for pruning only if all** of the following hold:
 
-1. **Not the latest eligible run** for its `(provider, source, scope_json)` tuple under
-   `getLatestEligibleTaxonomyRun` semantics (`catalog.ts:721-741`: `COMPLETED` + `COMPLETE` +
+1. **Not among the latest K eligible runs** for its `(provider, source, scope_json)` tuple
+   under `getLatestEligibleTaxonomyRun` semantics (`catalog.ts:721-741`: `COMPLETED` + `COMPLETE` +
    `taxonomy_evidence_eligible=1`, ordered `finished_at DESC, started_at DESC, run_id DESC`).
-   Recommended keep-set: the latest **K=2** eligible runs per tuple (K is an owner decision, §8;
-   K=2 keeps one rollback/diagnostic generation behind the live one at negligible cost).
+   K is computed **per `(provider, source, scope_json)` tuple** (K is an owner decision, §8;
+   recommended K=2 keeps one rollback/diagnostic generation behind the live one at negligible cost).
 2. **Not referenced:** no row in `canonical_instruments` has
    `index_taxonomy_updated_by_run_id = run_id`. (This guard is independent of rule 1: untouched
    canonicals can retain older run ids indefinitely — §1.3. Referenced runs are never pruned,
@@ -207,12 +207,18 @@ command keeps the action deliberate, auditable, and repeatable. (A future settin
 ### 5.3 Transaction, marker, idempotency
 
 - **Batched deletes** following the existing bounded-cleanup pattern
-  (`candles.ts:235-248`: `DELETE … WHERE rowid IN (SELECT rowid … LIMIT ?)` loop, batch ≤ 1000),
+  (`candles.ts:235-248`: `DELETE … WHERE id IN (SELECT id … LIMIT ?)` loop, batch ≤ 1000;
+  `id` is the evidence PK — clearer than `rowid`),
   each batch in its own transaction, so a large prune never holds one unbounded transaction.
   Candidate-run selection (guards §5.1) is computed once, up front, inside a read snapshot;
-  per-batch re-check of guard 2 (referenced) is cheap insurance against a concurrent refresh —
-  the CLI should refuse to run while the API/refresh is active (documented prerequisite:
-  stop the app first, consistent with backup procedure).
+  **per-batch re-check of guard 2 is mandatory, not optional**: before each batch delete,
+  re-query the referenced-run set (`SELECT DISTINCT index_taxonomy_updated_by_run_id …`)
+  and skip any candidate run that has become referenced since selection.
+  **Concurrency refusal (concrete mechanism):** the CLI refuses to run (`--apply` and
+  dry-run alike) if either (a) a TCP connection to `127.0.0.1:7070` succeeds (API listening), or
+  (b) any `catalog_sync_runs` row has `finished_at IS NULL` with `started_at` within the
+  last 2 hours (refresh plausibly active). Documented prerequisite remains: stop the app
+  first, consistent with the backup procedure.
 - **Audit marker (recurring, not one-shot):** after a successful `--apply`, upsert
   `app_meta` key `taxonomy_evidence_retention_last_run` =
   `{at, ruleVersion:1, keepPerTuple:K, runsPruned:[…], rowsDeleted, dryRun:false}`.

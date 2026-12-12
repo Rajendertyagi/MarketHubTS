@@ -77,14 +77,17 @@ The current contract (all must hold after any FTS change, except the one flagged
    lookahead — all in `WHERE` before pagination, never post-filtered.
 6. Result shape unchanged: derivative enrichment + `indexFamily` label (`UNKNOWN` fallback).
 
-### 2.1 Known divergence: non-ASCII case folding
+### 2.1 Known divergence: non-ASCII case folding (measured)
 
 SQLite `lower()` does **not** fold non-ASCII (e.g. `É` stays `É`), so today a query `CAFÉ` does
-not match stored `café`. The FTS5 **trigram** tokenizer folds case more broadly (verified
-in-memory: `"CAFÉ"` matched `café`). Adopting trigram therefore *expands* case-insensitivity
-for non-ASCII text. Live impact today is zero (0 non-ASCII display names), and the expansion is
-arguably a fix — but it is a semantics change and needs an explicit owner decision (§10.1) plus
-a parity-matrix row (§7) documenting it, not silent acceptance.
+not match stored `café`. Measured trigram behavior on this build (in-memory probe): query
+`CAFÉ` matched stored `CAFÉ`, but did **not** match lowercased-accented `cafÃ©` nor unaccented
+`CAFE`. Trigram therefore differs from `lower()` for non-ASCII in a narrower, not fully
+characterized way — it is **not** simply "broader folding". Live impact today is zero
+(0 non-ASCII display names), but the divergence is real for hypothetical non-ASCII data:
+adopting trigram changes non-ASCII match semantics in ways the parity matrix (§7) must
+document case-by-case, and §10.1 needs an explicit owner decision on that basis — not silent
+acceptance.
 
 ## 3. Options analysis
 
@@ -97,7 +100,9 @@ CREATE VIRTUAL TABLE canonical_instruments_fts USING fts5(
 -- + AFTER INSERT / AFTER UPDATE OF <3 cols> / AFTER DELETE triggers (standard SQLite pattern)
 ```
 
-Search becomes `rowid IN (SELECT rowid FROM canonical_instruments_fts WHERE … MATCH ?)`
+Search becomes `canonical_instruments.rowid IN (SELECT rowid FROM canonical_instruments_fts WHERE … MATCH ?)`
+(qualified outer `rowid` — bare `rowid` is ambiguous across the joined tables in
+`searchInstruments`; raw SQL fragment since the Drizzle schema does not expose `rowid`)
 composed into the existing query; all other predicates unchanged (§5.3).
 
 - Trigram preserves **substring** semantics for queries ≥3 chars — the current contract.
@@ -186,6 +191,13 @@ Design notes:
   needed and none done. (If a future pass updates indexed columns via a path that bypasses
   triggers — e.g. table rebuild — the migration comment must say triggers are dropped and must
   be recreated, mirroring the `0011` NOTE.)
+- **Rowid invariants (explicit gates):** external-content FTS correctness relies on
+  `canonical_instruments.rowid` stability. (1) No code path may DELETE+INSERT a canonical
+  row (which mints a new rowid) except via a controlled rebuild that also rebuilds the FTS
+  index in the same operation; current upsert paths update in place (verified in
+  `catalog.ts` upsertInstrument). (2) No `VACUUM`/rowid-changing table rebuild may run
+  without an FTS `rebuild` immediately after. Any future table-rebuild migration must
+  drop/recreate triggers + rebuild FTS (see §5.5).
 - Trigger names are distinct from the existing `canonical_instruments_taxonomy_*_ck` guards;
   both sets coexist.
 - **Backfill:** `rebuild` in the same migration (external-content rebuild reads the content
@@ -210,13 +222,21 @@ In `catalog.ts:895-954`, replace only the text-predicate construction (`:907-912
 
 - **FTS path** when `text.length >= 3` (after existing `trim()`) **and** the FTS table exists
   (§5.4): predicate becomes
-  `rowid IN (SELECT rowid FROM canonical_instruments_fts WHERE canonical_instruments_fts MATCH ?)`
-  with the MATCH parameter built as a quoted phrase:
+  `canonical_instruments.rowid IN (SELECT rowid FROM canonical_instruments_fts WHERE canonical_instruments_fts MATCH ?)`
+  — the outer `rowid` **must be qualified** to `canonical_instruments` (bare `rowid` is
+  ambiguous across the `index_taxonomy`/`derivative_contracts` joins in the same statement),
+  expressed as a raw SQL fragment via the `sql` template (the Drizzle schema does not expose
+  `rowid` as a column). The inner subquery `rowid` is unambiguous (single FTS table).
+  MATCH parameter built as a quoted phrase:
   `'"' + text.replace(/"/g, '""') + '"'`.
   Quoting is mandatory: verified unquoted `A%B` → `fts5: syntax error near "%"`; quoted
   `"A%B"` matches literally. Double-quote doubling is the FTS5 phrase escape. No other
   escaping is needed inside a quoted phrase (`%`, `_`, `\`, `|`, `:` are literal trigram
   content — verified for `%`/`_` in-memory; `|`/`:` covered by parity tests §7).
+  Edge cases pinned in tests (§7): quote-only input, whitespace-only input (trimmed to the
+  existing empty-text gate), very long input (API bounds it; repository method stays
+  defensive), and backslash (literal inside a quoted FTS phrase, unlike the LIKE path's
+  escape handling — documented divergence, no live data contains backslashes).
 - **LIKE fallback** when `text.length < 3` (trigram minimum: verified `"RE"`/`"R"` return zero
   rows — using FTS there would silently break short-query semantics; 320 live symbols are
   <3 chars and 1–2-char queries are legitimate). Fallback is the existing predicate verbatim.
@@ -234,18 +254,26 @@ In `catalog.ts:895-954`, replace only the text-predicate construction (`:907-912
   `SELECT name FROM sqlite_master WHERE type='table' AND name='canonical_instruments_fts'`.
   Absent → LIKE path for all queries + one structured warning log. Search must never fail
   because the index is missing (this is also what makes rollback §5.5 code-safe).
-- Optional startup integrity check: `INSERT INTO canonical_instruments_fts(canonical_instruments_fts) VALUES('integrity-check')`
-  throws on corruption → log + fall back to LIKE (do not fail startup; search correctness
-  outranks index health). Cost is a full index scan at startup — measure on copy (§9); if
-  material, run it lazily on first FTS search instead.
+- **Runtime MATCH errors:** if the FTS `MATCH` execution throws (syntax/corruption/tokenizer
+  issue), catch it, fall back to the LIKE predicate for that query, and emit a rate-limited
+  warning log (once per process per error kind). Search correctness outranks index health;
+  a broken FTS index must degrade to today's behavior, never to an error response.
+- Integrity check runs **lazily on first FTS search** (not at startup — avoids startup cost):
+  `INSERT INTO canonical_instruments_fts(canonical_instruments_fts) VALUES('integrity-check')`
+  throws on corruption → log + fall back to LIKE for the process lifetime (do not fail
+  startup or searches). Measure cost on copy (§9) before enabling.
 
 ### 5.5 Migration and rollback
 
-- **Forward:** one Drizzle migration `0015` (§5.1 SQL). Applies on fresh DBs and on copies of
+- **Forward:** one Drizzle migration `0015` (§5.1 SQL), hand-written SQL (virtual table +
+  triggers + `rebuild` backfill) with `-->` statement-breakpoint formatting consistent with
+  drizzle migrations (0011 precedent); `rebuild` runs inside the migration transaction
+  context used by the runner. Applies on fresh DBs and on copies of
   the live DB (gate §9). No `schema.ts` table definition (virtual tables are migration-owned,
   `0011` precedent); add a comment in `schema.ts` near `canonicalInstruments` pointing at the
   migration so future readers find the triggers.
-- **Rollback:** `DROP TRIGGER …` (×3) + `DROP TABLE canonical_instruments_fts;` — source table
+- **Rollback:** `DROP TRIGGER …` (×3) + `DROP TABLE canonical_instruments_fts;` — dropping
+  the virtual table also removes its shadow tables; source table
   untouched, no data loss (index is derived). Code needs no change to roll back (feature
   detection falls back to LIKE), but the clean rollback is still: revert code + drop objects,
   or drop objects alone (code tolerates absence). Never `DELETE` from the content table as a
