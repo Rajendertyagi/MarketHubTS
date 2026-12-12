@@ -377,12 +377,12 @@ and Option D (keep LIKE) applies. No custom SQLite build is in scope.
 
 ## 10. Owner decisions (2026-12-12)
 
-1. **Non-ASCII folding (§2.1): RE-DECISION REQUIRED (2026-12-12).** The earlier acceptance
-   was based on an erroneous probe (trigram does fold U+00C9 ↔ U+00E9 — broader than
-   `lower()`; reproduced + SQLite source-confirmed). Decide on the corrected facts: accept
-   trigram's broader non-ASCII folding as an intentional semantics expansion (zero live
-   non-ASCII rows today), or require exact `lower()` parity for non-ASCII (which would block
-   Option A for such data)?
+1. **Non-ASCII folding (§2.1): DECIDED 2026-12-12 — REJECT broader Unicode folding for now.**
+   Preserve the existing SQLite `lower()` search contract. Trigram's broader folding
+   (U+00C9 ↔ U+00E9) is an observable semantics change, and the <3-char LIKE fallback could
+   then produce different case-matching behaviour from longer FTS queries. Reconsider only
+   with a deliberate product-level decision and broader Unicode tests. (Supersedes the
+   earlier acceptance, which was based on an erroneous probe.)
 2. **<3-char fallback: DECIDED — keep LIKE fallback** for 1–2-char queries (~40–125 ms
    accepted).
 3. **Refresh overhead budget: DECIDED — maximum 5% of baseline refresh/apply time**,
@@ -390,6 +390,12 @@ and Option D (keep LIKE) applies. No custom SQLite build is in scope.
 4. **Index size: DECIDED — defer** until the on-disk measurement (§6.1) exists; accept or
    reject then.
 5. **Ordering: DECIDED — preserve `canonical_id` order; no relevance ranking.**
+6. **Broad-query mitigation: DECIDED 2026-12-12 — DEFER FTS entirely.** Do not accept the
+   broad-query regression (Appendix B: `NSE|CASH` 190–311 ms FTS vs 22–40 ms LIKE), and do
+   not introduce an unproven count pre-pass or hybrid heuristic. Current LIKE performance
+   is acceptable. Revisit FTS only when a design preserves broad-query performance and
+   ordering. (This supersedes items 3–4 as implementation gates: with FTS deferred, the
+   5% overhead budget and index-size acceptance are moot until a future design is proposed.)
 
 Implementation remains unauthorized until separate approval; FTS must still
 pass its on-disk performance and index-size gates (§6).
