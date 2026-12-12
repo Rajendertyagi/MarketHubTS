@@ -126,3 +126,19 @@ live more than twice without re-plan.
 - Plan audit: required before execution (independent, read-only).
 - Execution: separate explicit approval after plan audit READY.
 - Standing activation decision: separate approval after verification report.
+
+## Outcome (2026-12-12)
+
+- Plan audit READY (iceman-free, corrections folded at `97830e5`).
+- Executed same day under owner approval: Gate A PASS (validate
+  AUTHENTICATED exp. 2027-10-12; MARUTI subscription STREAMING with real
+  snapshot; restart resilience; FYERS non-interference), Gate B PASS
+  (on-demand complete snapshot, zero failures), Gate C PASS (integrity ok
+  post-shutdown). Evidence: `G4_UPSTOX_EVIDENCE_2.md` (operator tmp).
+- Reverted to locked and re-verified, per plan. **Standing activation then
+  approved by owner and committed as `8d4e968`** (Upstox streaming live +
+  M5 on-demand/futures-chain reads live with `settings` =
+  SqliteProviderSettings; REST historical/option-chain registration remains
+  locked pending M5 Phase 4B). Deep audit READY; full suite 1954 pass;
+  live smoke of standing config PASS. FYERS live verification remains
+  gated on user login (daily token).
