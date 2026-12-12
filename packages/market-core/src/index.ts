@@ -32,7 +32,7 @@ export {
   contractIdentityFromDerivative, contractIdentityFromInstrument, evaluateExpiryRetirementRule
 } from "./sync";
 export type {
-  SharedFieldAnalysis, SharedDerivativeField, ProviderImportResult, UpstoxImportOptions,
+  SharedFieldAnalysis, SharedDerivativeField, ProviderImportResult, RetirementEvidenceBuildMetrics, UpstoxImportOptions,
   FyersImportOptions, FyersMasterFiles, FyersMasterSegment, ProviderImportReport, CompleteImportValidation,
   CatalogMasterRefreshOptions, CatalogRefreshEvent, MasterFetch,
   TxnSettledOutcome, PipelineSettledOutcome, ProviderPipelineOptions, ProviderPipelineOutcome,

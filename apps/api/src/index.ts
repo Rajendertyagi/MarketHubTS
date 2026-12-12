@@ -428,8 +428,11 @@ async function main() {
       }
     },
     onEvent: (event) => {
-      if (event.outcome === "FAILED") logger.warn("catalog_master_refresh_failed", { provider: event.provider, reason: event.reason ?? event.status ?? "unknown" });
-      else logger.info("catalog_master_refresh", { provider: event.provider, outcome: event.outcome, status: event.status });
+      // Counts (incl. item #6 retirement-evidence build metrics when present)
+      // ride the existing refresh event; surface them on the existing log
+      // lines only — no new log line.
+      if (event.outcome === "FAILED") logger.warn("catalog_master_refresh_failed", { provider: event.provider, reason: event.reason ?? event.status ?? "unknown", ...(event.counts ? { counts: event.counts } : {}) });
+      else logger.info("catalog_master_refresh", { provider: event.provider, outcome: event.outcome, status: event.status, ...(event.counts ? { counts: event.counts } : {}) });
     }
   });
   const subscriptions = new SqliteSubscriptionRepository(db.db, db.sqlite, writeCoordinator ?? undefined);

@@ -8,7 +8,7 @@ import {
 } from "./fyers-master";
 import { validateCompleteImportReport, type ProviderImportReport } from "./import-report";
 import type { TaxonomyEvidenceCounters } from "./taxonomy-evidence";
-import { UpstoxImportAccumulator, UPSTOX_MASTER_URL, UPSTOX_SOURCE } from "./upstox-master";
+import { UpstoxImportAccumulator, UPSTOX_MASTER_URL, UPSTOX_SOURCE, type RetirementEvidenceBuildMetrics } from "./upstox-master";
 import type { ExpiryRetirementDescriptor } from "./expiry-retirements";
 
 const FETCH_TIMEOUT_MS = 20_000;
@@ -562,7 +562,7 @@ export class CatalogMasterRefresh {
         const verifiedSnapshotDate = lastModified
           ? istDateString(Date.parse(lastModified))
           : undefined;
-        const { batch, reconciliation, report, taxonomyCounters } = accumulator.finish({
+        const { batch, reconciliation, report, taxonomyCounters, retirementEvidenceBuild } = accumulator.finish({
           now: nowIso,
           sourceVersion,
           masterSha256,
@@ -624,7 +624,7 @@ export class CatalogMasterRefresh {
         // B3: DB transaction outcome is authoritative. An abort observed after
         // applyCompleteProviderSnapshot returned must not override the actual
         // result (committed stays committed; rolled-back FAILED stays rolled back).
-        return this.outcomeFromResult(result, sourceVersion, applyAttempted, taxonomyCounters);
+        return this.outcomeFromResult(result, sourceVersion, applyAttempted, taxonomyCounters, retirementEvidenceBuild);
       }
       onProgress?.("DOWNLOAD");
       const accumulator = new FyersImportAccumulator(taxonomyResolver ? { taxonomyResolver } : {});
@@ -668,7 +668,8 @@ export class CatalogMasterRefresh {
 
   private outcomeFromResult(
     result: CatalogSyncResult, sourceVersion: string | undefined, applyAttempted: boolean,
-    taxonomyCounters?: TaxonomyEvidenceCounters
+    taxonomyCounters?: TaxonomyEvidenceCounters,
+    retirementEvidenceBuild?: RetirementEvidenceBuildMetrics
   ): ProviderPipelineOutcome {
     // B2.3: committed represents actual SQLite transaction commit outcome only.
     // applyCompleteProviderSnapshot catches in-tx failures/conflicts and returns
@@ -697,6 +698,18 @@ export class CatalogMasterRefresh {
           taxonomyFieldConflict: taxonomyCounters.fieldConflict,
           taxonomyIneligible: taxonomyCounters.ineligible,
           taxonomyResolverErrors: taxonomyCounters.resolverErrors
+        } : {}),
+        // Item #6 Option A: retirement-evidence build timing/counts ride in
+        // the outcome counts (child IPC `result.counts` and parent refresh
+        // events) alongside taxonomy counters. Upstox only; counts only.
+        ...(retirementEvidenceBuild ? {
+          retirementEvidenceBuildMs: retirementEvidenceBuild.buildMs,
+          retirementEvidenceCashCandidateCount: retirementEvidenceBuild.cashCandidateCount,
+          retirementEvidenceRawDerivativeCandidateCount: retirementEvidenceBuild.rawDerivativeCandidateCount,
+          retirementEvidenceUnderlyingIdCount: retirementEvidenceBuild.underlyingIdCount,
+          retirementEvidenceMasterContractIdentityKeyCount: retirementEvidenceBuild.masterContractIdentityKeyCount,
+          retirementEvidenceMasterRawContractIdentityKeyCount: retirementEvidenceBuild.masterRawContractIdentityKeyCount,
+          retirementEvidencePinnedMasterRowCount: retirementEvidenceBuild.pinnedMasterRowCount
         } : {})
       },
       ...(sourceVersion ? { sourceVersion } : {}),

@@ -15,7 +15,7 @@ export {
 export {
   buildFyersImport, dryRunFyersMaster, FYERS_MASTER_URLS, FYERS_SOURCE, FYERS_COVERAGE
 } from "./sync/fyers-master";
-export type { ProviderImportResult } from "./sync/upstox-master";
+export type { ProviderImportResult, RetirementEvidenceBuildMetrics } from "./sync/upstox-master";
 export type { FyersImportOptions, FyersMasterFiles, FyersMasterSegment, FyersAccumulatorOptions } from "./sync/fyers-master";
 export type { UpstoxImportOptions, UpstoxAccumulatorOptions } from "./sync/upstox-master";
 export {

@@ -138,12 +138,45 @@ export interface UpstoxAccumulatorOptions {
   onImplausibleTickSize?: (warning: TickSizeWarning) => void;
 }
 
+/**
+ * Bounded, counts-only instrumentation for the deterministic
+ * expiry-retirement evidence build in `finish()` (optimization item #6,
+ * Option A: measure first). Timing covers ONLY that evidence section —
+ * from the `allUnderlyingIdByInstrumentKey` computation through the
+ * `rawDerivativeCandidates` iteration — never parsing, `addRow`, or apply.
+ * No row data or identifiers are carried, only counts and elapsed ms.
+ * Kept on `ProviderImportResult` (like `taxonomyCounters`), not on
+ * `ProviderImportReport`, so report golden fingerprints are unchanged.
+ */
+export interface RetirementEvidenceBuildMetrics {
+  /** Evidence-build elapsed time in ms, rounded to an integer (>= 0). */
+  buildMs: number;
+  /** Cash candidates retained at `finish()` (`cashCandidates.length`). */
+  cashCandidateCount: number;
+  /** Raw FO candidates retained for evidence (`rawDerivativeCandidates.length`). */
+  rawDerivativeCandidateCount: number;
+  /** Size of the `allUnderlyingIdByInstrumentKey` map built for evidence. */
+  underlyingIdCount: number;
+  /** Size of `masterContractIdentityKeys`. */
+  masterContractIdentityKeyCount: number;
+  /** Size of `masterRawContractIdentityKeys`. */
+  masterRawContractIdentityKeyCount: number;
+  /** Size of `pinnedMasterRowsByNativeIdentifier`. */
+  pinnedMasterRowCount: number;
+}
+
 export interface ProviderImportResult {
   batch: CatalogSyncBatch;
   reconciliation: ProviderReconciliationDescriptor;
   report: ProviderImportReport;
   /** Stage 4 taxonomy counters (always present; ineligible=1 with no resolver). */
   taxonomyCounters?: TaxonomyEvidenceCounters;
+  /**
+   * Item #6 Option A instrumentation (Upstox only; absent for FYERS).
+   * Counts/timing for the retirement-evidence build only; the evidence
+   * structures themselves are unchanged.
+   */
+  retirementEvidenceBuild?: RetirementEvidenceBuildMetrics;
   /**
    * Deterministic expiry-retirement evidence retained from ALL raw rows
    * of the complete parsed master (plan §9 conditions 5–7). Populated by
@@ -868,6 +901,9 @@ export class UpstoxImportAccumulator {
     // including rows the product-scope filter excluded from the batch.
     // Absence is therefore decided on the complete master, never on the
     // filtered in-scope batch and never on canonical ID strings.
+    // Item #6 Option A: time ONLY this evidence section (measure-first,
+    // log-only; the build and its outputs are unchanged).
+    const retirementEvidenceBuildStartedAt = performance.now();
     const allUnderlyingIdByInstrumentKey = new Map<string, string>();
     for (const c of this.cashCandidates) {
       if (allUnderlyingIdByInstrumentKey.has(c.instrumentKey) || !c.canonicalSymbol) continue;
@@ -927,6 +963,15 @@ export class UpstoxImportAccumulator {
         });
       }
     }
+    const retirementEvidenceBuild: RetirementEvidenceBuildMetrics = {
+      buildMs: Math.round(performance.now() - retirementEvidenceBuildStartedAt),
+      cashCandidateCount: this.cashCandidates.length,
+      rawDerivativeCandidateCount: this.rawDerivativeCandidates.length,
+      underlyingIdCount: allUnderlyingIdByInstrumentKey.size,
+      masterContractIdentityKeyCount: masterContractIdentityKeys.size,
+      masterRawContractIdentityKeyCount: masterRawContractIdentityKeys.size,
+      pinnedMasterRowCount: pinnedMasterRowsByNativeIdentifier.size
+    };
 
     // Honest gaps: declared FO futures segment/category pairs with no imported
     // future. Driven by declared coverage so out-of-scope pairs (e.g. BSE
@@ -1029,7 +1074,7 @@ export class UpstoxImportAccumulator {
       ...(verifiedCompleteMaster ? { verifiedCompleteMaster } : {})
     };
     return {
-      batch, reconciliation, report, taxonomyCounters,
+      batch, reconciliation, report, taxonomyCounters, retirementEvidenceBuild,
       masterContractIdentityKeys,
       masterRawContractIdentityKeys,
       pinnedMasterRowsByNativeIdentifier,
