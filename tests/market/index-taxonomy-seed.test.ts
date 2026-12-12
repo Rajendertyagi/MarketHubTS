@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_TAXONOMY_SEED_PATH,
+  STALE_EMBED_CHECK_MARKER_KEY,
   SUPPORTED_TAXONOMY_SEED_VERSION,
   TAXONOMY_SEED_META_KEYS,
   TAXONOMY_SEED_PATH_ENV,
@@ -43,6 +44,12 @@ function freshDb() {
 
 function count(sql: Sql, table: string): number {
   return (sql.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+}
+
+/** app_meta rows excluding the runMigrations stale-embed cache marker
+ *  (written by freshDb's startup passes, not by the seed import). */
+function nonStaleMetaCount(sql: Sql): number {
+  return (sql.query("SELECT COUNT(*) AS n FROM app_meta WHERE key != ?").get(STALE_EMBED_CHECK_MARKER_KEY) as { n: number }).n;
 }
 
 function metaValue(sql: Sql, key: string): string | null {
@@ -331,7 +338,7 @@ describe("index taxonomy seed import (Stage 2)", () => {
       expect((caught as TaxonomySeedError).code).toBe("CHECKSUM_MISMATCH");
       expect(count(sql, "index_taxonomy")).toBe(0);
       expect(count(sql, "index_taxonomy_alias")).toBe(0);
-      expect(count(sql, "app_meta")).toBe(0);
+      expect(nonStaleMetaCount(sql)).toBe(0);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);
@@ -353,7 +360,7 @@ describe("index taxonomy seed import (Stage 2)", () => {
       expect(caught).toBeInstanceOf(TaxonomySeedError);
       expect((caught as TaxonomySeedError).code).toBe("UNSUPPORTED_VERSION");
       expect(count(sql, "index_taxonomy")).toBe(0);
-      expect(count(sql, "app_meta")).toBe(0);
+      expect(nonStaleMetaCount(sql)).toBe(0);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);
@@ -368,7 +375,7 @@ describe("index taxonomy seed import (Stage 2)", () => {
       const path = writeSeed(dir, payload);
       expect(() => importTaxonomySeedFromFile(handle, path, { now: NOW })).toThrow(/counts mismatch/i);
       expect(count(sql, "index_taxonomy")).toBe(0);
-      expect(count(sql, "app_meta")).toBe(0);
+      expect(nonStaleMetaCount(sql)).toBe(0);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);
@@ -384,7 +391,7 @@ describe("index taxonomy seed import (Stage 2)", () => {
       expect(() => importTaxonomySeedFromFile(handle, path, { now: NOW })).toThrow(/no matching entry/);
       expect(count(sql, "index_taxonomy")).toBe(0);
       expect(count(sql, "index_taxonomy_alias")).toBe(0);
-      expect(count(sql, "app_meta")).toBe(0);
+      expect(nonStaleMetaCount(sql)).toBe(0);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);
@@ -402,7 +409,7 @@ describe("index taxonomy seed import (Stage 2)", () => {
       expect(() => importTaxonomySeedFromFile(handle, path, { now: NOW })).toThrow(/duplicate alias tuple/);
       expect(count(sql, "index_taxonomy")).toBe(0);
       expect(count(sql, "index_taxonomy_alias")).toBe(0);
-      expect(count(sql, "app_meta")).toBe(0);
+      expect(nonStaleMetaCount(sql)).toBe(0);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);
@@ -456,7 +463,7 @@ describe("index taxonomy seed import (Stage 2)", () => {
         expect(() => importTaxonomySeedFromFile(handle, path, { now: NOW }), c.name).toThrow(c.pattern);
         expect(count(sql, "index_taxonomy"), c.name).toBe(0);
         expect(count(sql, "index_taxonomy_alias"), c.name).toBe(0);
-        expect(count(sql, "app_meta"), c.name).toBe(0);
+        expect(nonStaleMetaCount(sql), c.name).toBe(0);
       }
     } finally {
       closeDatabaseHandle(handle);
@@ -609,7 +616,7 @@ describe("index taxonomy seed import (Stage 2)", () => {
       importTaxonomySeedFromFile(handle, writeSeed(dir, syntheticPayload()), { now: NOW });
       for (const table of OTHER_TABLES) expect(count(sql, table), table).toBe(0);
       const keys = (sql.query("SELECT key FROM app_meta ORDER BY key").all() as { key: string }[]).map((r) => r.key);
-      expect(keys).toEqual(Object.values(TAXONOMY_SEED_META_KEYS).sort());
+      expect(keys).toEqual([...Object.values(TAXONOMY_SEED_META_KEYS), STALE_EMBED_CHECK_MARKER_KEY].sort());
       expect(count(sql, "index_taxonomy_match_evidence")).toBe(0);
     } finally {
       closeDatabaseHandle(handle);

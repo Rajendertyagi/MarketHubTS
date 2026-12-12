@@ -126,6 +126,7 @@ describe("migration journal guard (M1)", () => {
       runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite, logger });
       const repairEvents = events.filter((e) => e.msg === "repair_pass");
       expect(repairEvents.map((e) => e.meta?.pass)).toEqual([
+        "staleDerivativeEmbedCheck",
         "repair0012",
         "repairUpstoxTickSizePaise",
         "repairUpstoxMappingDaResidue",

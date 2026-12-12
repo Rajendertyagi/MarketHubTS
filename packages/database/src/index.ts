@@ -96,8 +96,9 @@ export interface RunMigrationsOptions {
   /**
    * Optional structured logger for startup repair-pass outcomes. When
    * provided, runMigrations emits one `repair_pass` info event per repair
-   * pass (0012/tick/DA-residue/F1a/F2) with skipped/reason and counts only
-   * (never row data or marker payloads). Absent = silent (library default).
+   * pass (stale-embed check/0012/tick/DA-residue/F1a/F2) with
+   * skipped/reason and counts only (never row data or marker payloads).
+   * Absent = silent (library default).
    */
   logger?: { info: (msg: string, meta?: Record<string, unknown>) => void };
   fyersMasterDir?: string;
@@ -825,6 +826,107 @@ export function hasStaleDerivativeEmbed(sqlite: Database): boolean {
        OR ci.underlying_canonical_id <> dc.underlying_canonical_id LIMIT 1
   `).get();
   return contractStale !== null && contractStale !== undefined;
+}
+
+export const STALE_EMBED_CHECK_MARKER_KEY = "stale_derivative_embed_check_v1";
+
+export interface StaleDerivativeEmbedCheckResult {
+  skipped: boolean;
+  reason: string | null;
+  stale: boolean;
+  fingerprint: string | null;
+  canonicalCount: number;
+  contractCount: number;
+}
+
+/**
+ * Fingerprint of exactly the inputs hasStaleDerivativeEmbed scans
+ * (canonical_id + underlying_canonical_id in both tables), via row
+ * counts, length sums, and MAX(updated_at) per table. The known
+ * application/repair write paths that can introduce a stale embed
+ * change this fingerprint: catalog refresh upserts bump updated_at,
+ * inserts/deletes change counts, and the in-place renames by the
+ * 0009/0012 repair passes (which do not bump updated_at) change the
+ * length sums. A fingerprint match therefore proves the previous
+ * clean full check still holds for those paths (study B.6
+ * aggregate-fingerprint bound; a same-length content mutation that
+ * preserves every aggregate is the accepted residual collision risk,
+ * characterized in stale-embed-check.test.ts).
+ */
+export function computeStaleEmbedFingerprint(sqlite: Database): string | null {
+  if (!tableExists0012(sqlite, "canonical_instruments") || !tableExists0012(sqlite, "derivative_contracts")) return null;
+  const c = sqlite.query(`
+    SELECT COUNT(*) AS n, COUNT(underlying_canonical_id) AS nu,
+           COALESCE(MAX(updated_at), '') AS mx,
+           COALESCE(SUM(LENGTH(canonical_id)), 0) AS sl,
+           COALESCE(SUM(LENGTH(COALESCE(underlying_canonical_id, ''))), 0) AS su
+    FROM canonical_instruments
+  `).get() as { n: number; nu: number; mx: string; sl: number; su: number } | null;
+  const d = sqlite.query(`
+    SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), '') AS mx,
+           COALESCE(SUM(LENGTH(canonical_id)), 0) AS sl,
+           COALESCE(SUM(LENGTH(underlying_canonical_id)), 0) AS su
+    FROM derivative_contracts
+  `).get() as { n: number; mx: string; sl: number; su: number } | null;
+  return createHash("sha256").update(JSON.stringify([c, d]), "utf8").digest("hex");
+}
+
+/**
+ * Startup stale-embed gate with fingerprint cache (study B.6): when the
+ * stored fingerprint matches the current inputs, the full scan is
+ * skipped. Otherwise the full hasStaleDerivativeEmbed check runs and
+ * the 0009 rewrite repairs as before; the marker is (re)written only
+ * after a clean full check, keyed on the post-repair fingerprint. A
+ * stale state the rewrite cannot fix (e.g. dangling contract-less
+ * rows, repaired later by repair0012) never writes a marker, so the
+ * next startup re-checks in full.
+ */
+export function runStaleDerivativeEmbedCheck(sqlite: Database, opts: { now?: string } = {}): StaleDerivativeEmbedCheckResult {
+  if (!tableExists0012(sqlite, "canonical_instruments") || !tableExists0012(sqlite, "derivative_contracts")) {
+    return { skipped: true, reason: "no-tables", stale: false, fingerprint: null, canonicalCount: 0, contractCount: 0 };
+  }
+  const hasAppMeta = tableExists0012(sqlite, "app_meta");
+  const fingerprint = computeStaleEmbedFingerprint(sqlite);
+  if (hasAppMeta && fingerprint) {
+    const row = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(STALE_EMBED_CHECK_MARKER_KEY) as { value: string } | null;
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.value) as { fingerprint?: unknown } | null;
+        if (parsed && parsed.fingerprint === fingerprint) {
+          return {
+            skipped: true, reason: "fingerprint-match", stale: false, fingerprint,
+            canonicalCount: countTable0012(sqlite, "canonical_instruments"),
+            contractCount: countTable0012(sqlite, "derivative_contracts")
+          };
+        }
+      } catch { /* malformed marker: fall through to the full check */ }
+    }
+  }
+  const writeMarker = (fp: string, canonicalCount: number, contractCount: number) => {
+    if (!hasAppMeta) return;
+    try {
+      const completedAt = opts.now ?? new Date().toISOString();
+      const updatedAtMs = opts.now ? (Number.isNaN(Date.parse(opts.now)) ? Date.now() : Date.parse(opts.now)) : Date.now();
+      const marker = { version: 1, fingerprint: fp, checkedAt: completedAt, canonicalCount, contractCount };
+      sqlite.query("INSERT INTO app_meta(key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+        .run(STALE_EMBED_CHECK_MARKER_KEY, JSON.stringify(marker), updatedAtMs);
+    } catch { /* best-effort cache: a failed marker write only costs a re-check next startup */ }
+  };
+  if (!hasStaleDerivativeEmbed(sqlite)) {
+    const canonicalCount = countTable0012(sqlite, "canonical_instruments");
+    const contractCount = countTable0012(sqlite, "derivative_contracts");
+    if (fingerprint) writeMarker(fingerprint, canonicalCount, contractCount);
+    return { skipped: false, reason: "clean", stale: false, fingerprint, canonicalCount, contractCount };
+  }
+  rewriteDerivativeIds0009(sqlite);
+  const afterFingerprint = computeStaleEmbedFingerprint(sqlite);
+  const afterCanonicalCount = countTable0012(sqlite, "canonical_instruments");
+  const afterContractCount = countTable0012(sqlite, "derivative_contracts");
+  if (!hasStaleDerivativeEmbed(sqlite)) {
+    if (afterFingerprint) writeMarker(afterFingerprint, afterCanonicalCount, afterContractCount);
+    return { skipped: false, reason: "stale-repaired", stale: true, fingerprint: afterFingerprint, canonicalCount: afterCanonicalCount, contractCount: afterContractCount };
+  }
+  return { skipped: false, reason: "stale-unrepaired", stale: true, fingerprint: afterFingerprint, canonicalCount: afterCanonicalCount, contractCount: afterContractCount };
 }
 
 const PLAIN_TABLES_0012: Array<{ table: string; keyCols: string[] }> = [
@@ -3872,7 +3974,17 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
       .query("SELECT name FROM sqlite_master WHERE type='table' AND name='canonical_instruments'")
       .get() as { name: string } | null;
     if (hasDerivs && hasInstruments) {
-      if (preflight && hasStaleDerivativeEmbed(opts.sqlite)) rewriteDerivativeIds0009(opts.sqlite);
+      // Stale-embed gate (0009 rewrite): fingerprint-cached in app_meta.
+      // A fingerprint match skips the full scan; any fingerprint change
+      // (refresh writes, inserts/deletes, repair-pass renames) re-runs
+      // the full check and the idempotent rewrite exactly as before.
+      if (preflight) {
+        const r = runStaleDerivativeEmbedCheck(opts.sqlite);
+        opts.logger?.info("repair_pass", {
+          pass: "staleDerivativeEmbedCheck", skipped: r.skipped, reason: r.reason,
+          stale: r.stale, canonicalCount: r.canonicalCount, contractCount: r.contractCount
+        });
+      }
       // 0012 companion repair: runs on EVERY startup (not gated by the
       // drizzle journal), marker-gated in app_meta, fail-closed. No-op
       // when the marker exists or no dangling contract-less rows remain.
