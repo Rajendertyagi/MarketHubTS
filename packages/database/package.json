@@ -13,6 +13,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "bun src/migrate.ts",
     "db:seed-taxonomy": "bun src/import-taxonomy-seed.ts",
+    "db:prune-taxonomy-evidence": "bun src/prune-taxonomy-evidence.ts",
     "db:apply-mapping-transitions": "bun src/apply-mapping-transitions.ts",
     "db:generate-mapping-transitions": "bun src/generate-mapping-transitions.ts",
     "db:generate-expiry-retirements": "bun src/generate-expiry-retirements.ts"

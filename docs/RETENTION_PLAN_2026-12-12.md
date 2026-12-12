@@ -154,11 +154,10 @@ nothing rewrites `conflicts_json`, nothing deletes silently at startup, and the 
 evidence — the taxonomy source of truth — can never be pruned.
 
 Note on sequencing: migration `0014` (latest-eligible index, `catalog_sync_runs_latest_eligible_idx`)
-exists in code at HEAD but is **not yet applied to the live DB** (14 journal rows vs 15 journal
-entries; index absent from `sqlite_master`; `EXPLAIN` still shows `TEMP B-TREE FOR ORDER BY`).
-The retention implementation task should first confirm `bun run db:migrate` applies `0014` cleanly
-on a DB copy — retention interacts with run-table growth, and the index is the lookup the guards
-rely on.
+was **already applied to the live DB** during the 2026-12-12 API starts (verified: 15 journal
+entries applied; `catalog_sync_runs_latest_eligible_idx` present in `sqlite_master`). The retention
+implementation task re-verified its presence before proceeding — retention interacts with run-table
+growth, and the index is the lookup the guards rely on.
 
 ## 5. Specification (Option A)
 
@@ -299,8 +298,9 @@ ineligible run, one RUNNING run, canonicals referencing the oldest eligible run:
    (recommended for v1)?
 5. **Option B trigger:** confirm the §5.5 thresholds (50k evidence rows / 1 MB single
    `conflicts_json`) as the point at which summarization (Option B) gets its own plan?
-6. **Migration 0014:** confirm applying the pending latest-eligible index to the live DB is
-   scheduled before/with retention implementation (§4)?
+6. **Migration 0014:** applying the latest-eligible index to the live DB — resolved: already
+   applied during the 2026-12-12 API starts (15 journal entries; index present), before retention
+   implementation (§4).
 
 ### Owner decisions (2026-12-12)
 
@@ -310,8 +310,9 @@ ineligible run, one RUNNING run, canonicals referencing the oldest eligible run:
 4. **Run rows: kept indefinitely** — no run-row pruning; `conflicts_json` preserved verbatim.
 5. **Review thresholds (trigger review only, never automatic deletion):** 50,000 evidence
    rows; 1 MB per single `conflicts_json`; 30 evidence runs per tuple.
-6. **Migration 0014:** applies on next API startup/migrate (already scheduled via the
-   live-refresh plan startup); retention implementation must re-verify its presence.
+6. **Migration 0014:** applied to the live DB during the 2026-12-12 API starts (journal 15
+   entries; `catalog_sync_runs_latest_eligible_idx` present); retention implementation
+   re-verified its presence before proceeding.
 
 Implementation remains unauthorized until separate approval; these decisions
 establish direction only.

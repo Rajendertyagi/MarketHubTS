@@ -4139,3 +4139,26 @@ export {
   assertExpiryRetirementTablesPresent,
   generateExpiryRetirementDescriptorFromMaster
 } from "./expiry-retirements";
+export {
+  TAXONOMY_EVIDENCE_RETENTION_BACKUP_PREREQUISITE,
+  TAXONOMY_EVIDENCE_RETENTION_BATCH_LIMIT,
+  TAXONOMY_EVIDENCE_RETENTION_KEEP_PER_TUPLE,
+  TAXONOMY_EVIDENCE_RETENTION_META_KEY,
+  TAXONOMY_EVIDENCE_RETENTION_RULE_VERSION,
+  TaxonomyEvidenceRetentionError,
+  findUnfinishedRecentRuns,
+  getReferencedCanonicalCounts,
+  getReferencedTaxonomyRunIds,
+  probeTcpListening,
+  pruneTaxonomyEvidence,
+  selectTaxonomyEvidenceRetentionCandidates
+} from "./taxonomy-evidence-retention";
+export type {
+  TaxonomyEvidenceRetentionBatchInfo,
+  TaxonomyEvidenceRetentionCandidate,
+  TaxonomyEvidenceRetentionOptions,
+  TaxonomyEvidenceRetentionReconciliationSummary,
+  TaxonomyEvidenceRetentionRefusalDetails,
+  TaxonomyEvidenceRetentionResult,
+  TaxonomyEvidenceRetentionSelection
+} from "./taxonomy-evidence-retention";
