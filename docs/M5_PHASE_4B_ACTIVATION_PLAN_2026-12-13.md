@@ -1,0 +1,156 @@
+# M5 Phase 4B Activation Plan — Provider-Backed Historical & Option-Chain Reads (2026-12-13)
+
+> **Status:** PLAN ONLY. No activation, credential use, API start, or live
+> provider call is authorized by this document. Execution requires plan-audit
+> READY plus separate explicit approval. Authority:
+> `docs/M4_STAGE_G_M5_PHASE_4B_DATA_COMPLETION_PLAN.md` (offline implementation
+> complete; remaining work is authorized real-provider verification, not
+> rebuilding), `docs/PROJECT_STATUS.md` §14.
+
+## 1. Objective
+
+Activate the already-implemented offline REST providers for historical candles
+and option-chain snapshots (WP5A–WP5D adapters, mocked-fetch tested) by
+switching the production REST registration from `locked` to `live`, then
+verify real retrieval per provider against explicit pass/fail criteria, and
+audit actual coverage/entitlement. On-demand quote/depth and futures-chain
+reads are already live (Stage G standing activation, `8d4e968`) and are out
+of scope except as regression checks.
+
+## 2. Verified current state (2026-12-13)
+
+- Stage G streaming: Upstox standing live (verified 2026-12-12, token valid
+  to 2027-10-12); FYERS streaming verified live 2026-12-12 with a fresh token
+  (daily 06:30 IST expiry — continuity requires daily re-login).
+- REST registration: `createRestProviderRegistration({ mode: "locked" })`
+  (`apps/api/src/index.ts:480`) → `historicalProviders`/`optionChainProviders`
+  empty; historical/option-chain services therefore have no live providers.
+- Live-mode factory exists and is type-enforced:
+  `createRestProviderRegistration({ mode: "live", credentials, settings })`
+  constructs `UpstoxHistoricalProvider`, `FyersHistoricalProvider`
+  (shared FYERS cooldown), `UpstoxOptionChainProvider`,
+  `FyersOptionChainProvider` (`m5-composition.ts:69-93`). No calls at
+  construction; wrappers read credentials at request time and fail closed
+  when none configured.
+- **Not yet proven by any live call:** historical-candle retrieval (live or
+  expired intervals), option-chain retrieval, account entitlements, and
+  rate-limit behavior for either provider. Catalogue-refresh success and
+  streaming verification do **not** prove REST entitlement.
+
+## 3. Change under review (single hunk, reversible)
+
+`apps/api/src/index.ts` only:
+
+```ts
+const restProviders = createRestProviderRegistration({ mode: "locked" });
+→
+const restProviders = createRestProviderRegistration({ mode: "live", credentials, settings });
+```
+
+(`credentials` = SqliteCredentialStore, `settings` = SqliteProviderSettings —
+both already constructed in the same composition root.) No other file changes.
+Revert = restore `mode: "locked"` (services return unavailable; no data loss —
+stored candles/snapshots persist).
+
+Sequencing within activation: **Upstox first** (standing long-lived token),
+verify, then **FYERS** (requires same-day fresh login; token expires 06:30 IST
+next day). Both providers are constructed by the single hunk — FYERS calls
+with a stale token must fail honestly (unavailable/error), never fabricate.
+
+## 4. Preconditions
+
+- [ ] Plan audit READY + separate execution approval.
+- [ ] Fresh verified DB backup (VACUUM INTO + integrity check).
+- [ ] API stopped; working tree clean except known untracked files.
+- [ ] Owner re-verifies the data-only app arrangement remains valid under
+      post-April-2026 SEBI retail-algo rules (per upstream plan §5.2/§11.1) —
+      recorded as an explicit checklist item, not assumed.
+- [ ] FYERS login performed same IST day as FYERS verification steps
+      (token valid until next 06:30 IST).
+- [ ] Catalog freshness: verification API starts will SKIP catalog refresh if
+      already refreshed today IST (expected; not a failure).
+
+## 5. Verification scenarios (pass/fail per provider)
+
+### Gate H — historical candles
+
+| # | Scenario | Pass criteria |
+|---|---|---|
+| H1 | Live interval fetch: liquid NSE equity (e.g. MARUTI) `1day` recent range via historical service/route | Rows returned, canonical mapping correct, provenance = provider; stored to candle cache |
+| H2 | Intraday fetch: NIFTY index `5minute` (or provider-supported interval) recent range | Rows returned or honest UNAVAILABLE with reason; no fabricated candles |
+| H3 | Expired contract history: recently expired NIFTY option contract, provider-supported expired interval (Upstox: 1/3/5/15/30min + day, Plus-gated; FYERS: columns-driven) | Rows returned **or** honest no-data/unavailable with entitlement reason recorded — either is a PASS if truthful; fabricated/partial-as-complete is FAIL |
+| H4 | Entitlement probe: one request outside documented entitlement (if safely probeable) | Honest error/unavailable surfaced; no retry storm |
+
+### Gate O — option-chain snapshots
+
+| # | Scenario | Pass criteria |
+|---|---|---|
+| O1 | NIFTY nearest-expiry option chain snapshot capture | Snapshot stored immutably with envelope provenance; strikes/OI/IV/Greeks as provider-supplied (nulls where unavailable, never fabricated) |
+| O2 | BANKNIFTY or FINNIFTY chain (second underlying) | Same honesty criteria |
+| O3 | SENSEX chain (BSE) | Same honesty criteria; BSE facts recorded with source attribution (upstream caveat: BSE site blocked independent retrieval during study — reconfirm expiry/lot from provider master at execution) |
+
+### Gate R — rate limits & failure honesty
+
+| # | Scenario | Pass criteria |
+|---|---|---|
+| R1 | FYERS pacing: burst of historical/chain requests within documented limits (5/s, 50/min, 5000/day) | Shared cooldown engages; no account block triggered by the verification itself (pace conservatively, small counts) |
+| R2 | Stale-token behavior (FYERS after expiry or Upstox with token removed in a temp composition — never by deleting live credentials) | Honest unavailable/error; no fabricated data; streaming path unaffected |
+
+### Gate C — coverage audit (after H/O pass)
+
+Produce an entitlement/coverage matrix from measured results: per provider ×
+dataset (live candles by interval class, expired candles, option chains by
+underlying incl. SENSEX, futures chain already live) → AVAILABLE / NO_DATA /
+ENTITLEMENT_DENIED / ERROR with dates. Record against documented limits;
+anything UNVERIFIED stays explicitly unverified in status docs.
+
+## 6. Evidence capture (sanitized)
+
+- Per-gate request/response summaries (counts, intervals, provenance,
+  availability reasons) — never credential values, never raw auth headers.
+- Coverage matrix (§5 Gate C) as the durable artifact (operator tmp +
+  summary in status docs).
+- API log excerpts for activation/verification windows.
+
+## 7. Risks and mitigations
+
+- **FYERS daily token:** REST calls fail after 06:30 IST without re-login —
+  honest UNAVAILABLE is the designed behavior; verification must run same-day
+  as login. Standing activation therefore has a daily operational prerequisite
+  for FYERS (owner decision §9).
+- **Rate-limit account block (FYERS):** exceeding per-minute limits >3×/day
+  blocks the account for the rest of the day (documented). Verification uses
+  minimal request counts; shared cooldown instance prevents bypass.
+- **Entitlement surprises:** documented limits are not account guarantees;
+  H4/O-gates record actuals honestly.
+- **Storage growth:** live candle/snapshot writes grow the DB; retention
+  settings already govern candles/snapshots (existing retention classes).
+  Verification fetches are small; no bulk backfill in this plan.
+- **SEBI retail-algo rules (Apr 2026):** arrangement re-verification is a
+  precondition (§4), not assumed.
+
+## 8. Rollback
+
+Restore `mode: "locked"` (single line), restart, confirm historical/
+option-chain reads return unavailable and stored data remains readable.
+Stored candles/snapshots fetched during verification persist (they are
+valid provider data with provenance); no deletion on rollback.
+
+## 9. Open owner decisions
+
+1. **FYERS daily-login cadence:** accept that FYERS REST (and streaming)
+   require a fresh login every IST day for standing operation?
+2. **Backfill scope:** on-demand/scheduled-sync only (recommended for v1 —
+   no bulk backfill in this plan), or authorize bounded historical backfill?
+3. **Rate-limit pacing budget:** conservative verification counts accepted
+   as the standing pacing posture?
+4. **Upstox-first sequencing:** activate both providers in one hunk (FYERS
+   fails honestly until login) vs Upstox-only first activation with FYERS
+   following same-day after login?
+
+## 10. Approvals
+
+- Plan audit: required before execution (independent, read-only).
+- Execution: separate explicit approval after plan audit READY.
+- Standing activation is the execution itself (revert path §8); coverage
+  audit (§5 Gate C) closes the phase.
