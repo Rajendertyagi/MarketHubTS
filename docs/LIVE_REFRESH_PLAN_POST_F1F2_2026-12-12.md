@@ -55,14 +55,20 @@ Current live state (verified 2026-12-12 post-apply, readonly):
 
 Preconditions checklist:
 
-- [ ] **Freshness gate (BLOCKING):** the latest COMPLETED UPSTOX and FYERS runs
-      are NOT from the same IST day as execution. `CatalogMasterRefresh` skips
-      a provider whose last COMPLETED run's IST date equals today
-      (`SKIPPED/ALREADY_REFRESHED_TODAY`, `refresh.ts:410-413`); there is no
-      manual-refresh bypass endpoint. Both providers COMPLETED on 2026-12-12
-      IST, so earliest execution is **2026-12-13 IST** (after 00:00 IST
-      rollover = 2026-12-12 18:30 UTC). Verify by readonly query of the latest
-      COMPLETED `started_at` per provider converted to IST before starting.
+- [ ] **Freshness gate (BLOCKING) — exact code logic:** per provider, select the
+      latest `COMPLETED` run by `started_at DESC`, then compare
+      `istDate(finished_at ?? started_at)` against today's IST date; equal ⇒
+      `SKIPPED/ALREADY_REFRESHED_TODAY` (`refresh.ts` freshness check). Both
+      providers' latest COMPLETED runs finished 2026-12-12 IST, so earliest
+      execution is **2026-12-13 IST** (after 00:00 IST rollover =
+      2026-12-12 18:30 UTC). Preflight query (readonly, per provider):
+      `SELECT started_at, finished_at FROM catalog_sync_runs WHERE provider=?
+      AND status='COMPLETED' ORDER BY started_at DESC LIMIT 1` — eligible iff
+      IST date of `finished_at ?? started_at` ≠ today IST. There is no
+      manual-refresh bypass endpoint. Note: `FRESHNESS_LOOKUP_FAILED` is
+      fail-open in code (refresh proceeds after a DIAGNOSTIC event) — if that
+      event is observed, treat the preflight as FAILED: stop and diagnose,
+      do not mistake it for a successful freshness check.
 - [ ] API not running (nothing listening on 7070).
 - [ ] Fresh backup taken (§3.1) and integrity-verified.
 - [ ] Working tree clean except known untracked files
@@ -97,7 +103,9 @@ Startup also applies pending migration `0014` (additive index) via
 `runMigrations()`. This matches how the 2026-12-12 refreshes were executed,
 except Upstox is now live-standing rather than locked.
 If `SKIPPED/ALREADY_REFRESHED_TODAY` is observed for either provider, the
-freshness precondition was violated: stop, do not retry same IST day.
+freshness precondition was violated: stop, do not retry same IST day. If
+`FRESHNESS_LOOKUP_FAILED` (DIAGNOSTIC) is observed, treat preflight as failed:
+stop and diagnose — fail-open proceed is not a successful freshness check.
 Reference durations: Upstox ≈ 2 min, FYERS ≈ 3–4 min. Budget 15 minutes total.
 
 ### 3.3 Monitor (do not kill early)
