@@ -185,3 +185,128 @@ run selects 0 (idempotent), prove restart after forced failure retries cleanly
 3. F2 cleanup pass (marker-guarded DB pass; tests first).
 Independent audit after each, per standing workflow. No live DB application or refresh
 without separate approval.
+
+---
+
+## Addendum 2026-12-12 — independent audit blockers (pre-implementation)
+
+Independent audit verdict: **HOLD** — classification accepted, but six implementation
+blockers must be addressed in design before coding. Each blocker below was verified
+against source at `38a6cf3`. No implementation or live operation is approved yet.
+The C3 predicate wording above is superseded by B5.
+
+### B1 (F1b) — Seed v2 deployment path + complete seed
+Verified: `SUPPORTED_TAXONOMY_SEED_VERSION = 1` and
+`DEFAULT_TAXONOMY_SEED_PATH = "data/index-taxonomy-seed-v1.json"`
+(`packages/database/src/taxonomy-seed.ts:24,33`). The parser accepts any positive
+integer version (`:183-188`); checksum is SHA-256 over
+`JSON.stringify(payload without checksum)` (`:140-143,171-178`).
+Complete v2 seed generated and verified (external file, per WP4 design):
+`index-taxonomy-seed-v2.json`, checksum
+`sha256:eed5363efd7efb4f81b3a880b05b8159a6eff3499bd976546492da57811e6c4a`,
+161 entries (byte-identical to v1) and 190 aliases (v1's 181 byte-identical, plus
+exactly these 9, provider-master URLs as evidence):
+
+| taxonomyId | provider/field | alias → normalized | sourceUrl |
+|---|---|---|---|
+| idx-nifty-financial-services | FYERS/symTicker | FINNIFTY → FINNIFTY | https://public.fyers.in/sym_details/NSE_CM_sym_master.json |
+| idx-nifty-financial-services | UPSTOX/trading_symbol | FINNIFTY → FINNIFTY | https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz |
+| idx-nifty-financial-services | UPSTOX/name | Nifty Fin Service → NIFTYFINSERVICE | (Upstox master URL above) |
+| idx-nifty-midcap-select | FYERS/symTicker | MIDCPNIFTY → MIDCPNIFTY | (FYERS master URL above) |
+| idx-nifty-midcap-select | UPSTOX/trading_symbol | MIDCPNIFTY → MIDCPNIFTY | (Upstox master URL above) |
+| idx-nifty-midcap-select | UPSTOX/name | NIFTY MID SELECT → NIFTYMIDSELECT | (Upstox master URL above) |
+| idx-nifty-india-fpi-150 | FYERS/symTicker | NIFTYFPI150 → NIFTYFPI150 | (FYERS master URL above) |
+| idx-nifty-india-fpi-150 | UPSTOX/trading_symbol | NIFTYFPI → NIFTYFPI | (Upstox master URL above) |
+| idx-nifty-india-fpi-150 | UPSTOX/name | Nifty FPI 150 → NIFTYFPI150 | (Upstox master URL above) |
+
+Deployment decision required at F1b implementation: bump
+`SUPPORTED_TAXONOMY_SEED_VERSION` to 2 and update the default path to
+`data/index-taxonomy-seed-v2.json` as a deliberate code change (env override
+`MARKETHUB_TAXONOMY_SEED_PATH` unchanged); file location stays external per WP4
+licensing design unless the owner directs a committed artifact (tick-resolution
+precedent). Tests required: v2 validates (checksum/counts/normalized equality/
+tuple uniqueness); v1→v2 upgrade adds exactly 9 aliases and modifies/removes
+none; same-version checksum gate and downgrade rejection intact.
+
+### B2 (F1a) — Canonical-field overwrite: provider-neutral field policy required
+Verified: `upsertInstrument()` replaces the complete canonical row
+(`packages/database/src/repositories/catalog.ts:192-200`). FYERS emits
+`canonicalSymbol=exSymbol`, `displayName=symDetails`, `stableIdentifier=fyToken`
+(`fyers-master.ts:357,392,395`); Upstox emits `canonicalSymbol=trading_symbol`,
+`displayName=name`, `stableIdentifier=instrumentKey` (`upstox-master.ts:562,563,566`).
+After the identity merge, alternating refreshes would flip these shared fields.
+Proposed policy (for approval): freeze-on-update for INDEX instruments in
+`upsertInstrument()` — `canonicalSymbol`, `displayName`, `stableIdentifier` are
+preserved from the existing row; all other fields update normally. The survivor
+keeps its Upstox-created values (`NIFTY MIDCAP 50` / `Nifty Midcap 50`). Raw
+provider values are retained per mapping: add `exSymbol` to FYERS INDEX mapping
+`sourceMeta` (currently absent) and `name` to Upstox INDEX mapping `sourceMeta`
+(`nativeSymbol` already carries Upstox `trading_symbol`); the merge pass copies
+`exSymbol` into the moved mapping's meta. Rejected alternative: deterministic
+normalized `canonicalSymbol` in both importers (broad change across all 146 INDEX
+rows and search/display behaviour) — defer as separate cleanup if ever desired.
+Tests required: alternating-provider upserts leave INDEX fields stable;
+non-INDEX upserts unchanged; raw provider symbols present in mapping meta.
+
+### B3 (F1a) — Taxonomy provenance handling on merge
+Verified: reconciliation (`catalog.ts:120-168`) requires every linked canonical to
+have MATCHED evidence with `runId = index_taxonomy_updated_by_run_id`,
+`canonicalId`, and `taxonomyId` all matching; otherwise it flags
+`no_matching_evidence`. Moving the old canonical's evidence to the survivor while
+retaining its link would fail this check. Decision: the merge transaction clears
+the old canonical's `index_taxonomy_id` **and** `index_taxonomy_updated_by_run_id`
+(both NULL — the row then exits the report's link-or-run scope). The survivor's
+link and provenance are unchanged (its Upstox run has MATCHED evidence on the
+survivor; remapped FYERS MATCHED rows also land there). Post-merge reconciliation
+must report zero issues — asserted in tests and as an ops verification step.
+
+### B4 (F1a) — Identity-merge audit record (no fabricated corporate action)
+Verified: `transitionMapping()` calls `validateTransitionEvidence()`
+(`catalog.ts:96-112,362`), which requires `corporateActionEvidence`
+(source/reference/effectiveAt) and `providerMasterEvidence` (previous/current).
+An identity merge is not a corporate action and `transitionMapping()` must not be
+used. Decision: the merge pass writes one `provider_mapping_transitions` row
+directly in its transaction — provider `FYERS`, native_identifier
+`NSE:NIFTYMIDCAP50-INDEX`, deterministic
+`transition_id = sha256("IDENTITY_MERGE|FYERS|NSE:NIFTYMIDCAP50-INDEX|<old>|<new>")`,
+old/new canonical ids, `effective_at` = merge time, and
+`evidence_json = {kind:"IDENTITY_MERGE", rule:"INDEX_CODE_VARIANT",
+variant:{from:"NIFTYMID50", to:"NIFTYMIDCAP50"},
+evidence:{fyersSymTicker, fyersExSymbol, upstoxTradingSymbol, upstoxName}, mergedAt}`.
+STOP on transition-id collision with differing evidence. No corporate-action
+evidence is fabricated.
+
+### B5 (F2) — Selection predicate must join canonicals and verify contracts
+Verified: `provider_instrument_mappings` has no `instrument_category` column
+(`packages/database/src/schema.ts:141-170`). Correct predicate: mappings
+(`provider='FYERS' AND valid_to IS NULL`) joined to `canonical_instruments`
+(`exchange='BSE' AND instrument_category='STOCK_OPTION'`). Preflight (STOP, never
+silent exclusion): every selected canonical must have a `derivative_contracts`
+row — selected-canonical count must equal matching-contract count, else abort and
+report. Re-verify the 2,390 count on a DB copy at implementation time (HOLD means
+no refresh has run since the study; counts must still be re-proven, not assumed).
+Neighbour assertions: FYERS BSE INDEX_OPTION (SENSEX) current count unchanged;
+UPSTOX rows untouched (provider predicate).
+
+### B6 (F2) — Search visibility policy for out-of-scope history
+Verified: `searchInstruments()` (`catalog.ts:868-919`) filters only by
+text/category/family/cursor — no lifecycle-status or current-mapping condition.
+Closing mappings alone leaves BSE stock options in ordinary catalog search.
+Proposed policy (for approval): default active search excludes canonicals with
+no current mapping from any provider (SQL `EXISTS` current-mapping condition,
+applied before pagination alongside the family join); an explicit
+`includeUnmapped` option restores historical browsing; detail-by-canonicalId is
+unchanged. Intentional side effects: expired contracts (2,096), BANKEX/FOCIT/
+SENSEX50 options (2,852), and the 3 unmapped BSE indices also leave default
+search — they remain accessible as history. Touchpoints to audit at
+implementation: repository search, `/api/catalog/search` parameters, MCP
+catalog-search parity, WebUI search defaults. Tests required: BSE stock option
+absent by default after cleanup and present with `includeUnmapped`; SENSEX
+options present by default; expired instruments absent by default; category/
+family filters compose with the mapping condition in SQL (no post-filter
+pagination errors).
+
+### Updated order (unchanged, still HOLD)
+F1b (seed v2 + deployment) → F1a (variant + field policy + merge pass) →
+F2 (cleanup + search policy). Each test-first, separately authorized,
+independently audited. No implementation or live operation approved yet.
