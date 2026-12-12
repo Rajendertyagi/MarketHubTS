@@ -1,0 +1,21 @@
+Post-refresh closeout addendum — read-only query results (2026-12-13)
+Source: live DB data/markethub.sqlite opened readonly; no writes performed.
+
+A. Migration 0014 proof
+- __drizzle_migrations count: 15
+- Latest journal created_at values: 1797090750508 (0014), 1796960000000 (0013), 1796940000000 (0012)
+- Index present in sqlite_master:
+  CREATE INDEX `catalog_sync_runs_latest_eligible_idx` ON `catalog_sync_runs`
+  (`provider`,`source`,`scope_json`,`status`,`completeness`,`taxonomy_evidence_eligible`,
+   "finished_at" desc,"started_at" desc,"run_id" desc)
+
+B. Retired canonical current mappings (plan requires zero)
+- cat:v1|NSE|INDEX|INDEX|CODE:NIFTYMID50: current=0, total=1 (closed F1a row)
+- cat:v1|NSE|INDEX|INDEX|CODE:NIFTY100QUALTY30: current=0, total=1 (closed F1a row)
+
+C. Identity-merge rows are pre-existing (F1a application 2026-12-12T12:05:39Z), not created by this refresh (2026-12-12T18:32Z):
+- FYERS NSE:NIFTYMIDCAP50-INDEX sha256:2faedfdd0483ccfcc374e1ad8eda8469
+  old=CODE:NIFTYMID50 new=CODE:NIFTYMIDCAP50 effective_at=created_at=2026-12-12T12:05:39.342Z
+- UPSTOX NSE_INDEX|NIFTY100 Qualty30 sha256:2050c3102e1b016b584670042392aaef
+  old=CODE:NIFTY100QUALTY30 new=CODE:NIFTYQUALITY30 effective_at=created_at=2026-12-12T12:05:39.342Z
+- provider_mapping_transitions total: 132 (130 TECHM + these 2)
