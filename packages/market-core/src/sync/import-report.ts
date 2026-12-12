@@ -1,5 +1,15 @@
 import type { ProviderId } from "@markethub/contracts";
 
+/** Bounded, non-failing sanity warning for an implausible normalized tick. */
+export interface TickSizeWarning {
+  canonicalId: string;
+  nativeIdentifier: string;
+  /** Normalized tick in rupees (the value after paise->rupees conversion). */
+  tickSize: number;
+  /** Raw provider tick value as reported (Upstox paise), when known. */
+  rawTickSize: unknown;
+}
+
 /** Dry-run/validation summary for one provider master import. No DB writes involved. */
 export interface ProviderImportReport {
   provider: ProviderId;
@@ -25,6 +35,15 @@ export interface ProviderImportReport {
   taxonomyFieldConflict?: number;
   taxonomyIneligible?: number;
   taxonomyResolverErrors?: number;
+  /**
+   * Bounded implausible-normalized-tick warnings (Upstox only). Present
+   * only when at least one warning occurred, so the silent report shape
+   * (and golden fingerprints) is unchanged. Warnings never fail the
+   * import; `tickSizeWarningCount` carries the full count when the
+   * bounded list is truncated.
+   */
+  tickSizeWarnings?: TickSizeWarning[];
+  tickSizeWarningCount?: number;
 }
 
 export function emptyImportReport(provider: ProviderId): ProviderImportReport {

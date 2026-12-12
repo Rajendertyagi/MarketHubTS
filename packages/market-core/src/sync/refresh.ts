@@ -569,6 +569,15 @@ export class CatalogMasterRefresh {
           ...(lastModified ? { sourceObservedAt: lastModified } : {})
         });
         onProgress?.("VALIDATE");
+        // Bounded, non-failing sanity warning: implausible normalized ticks
+        // usually indicate a unit error. Never fails the refresh.
+        if ((report.tickSizeWarningCount ?? 0) > 0) {
+          console.warn(
+            `[upstox-tick] ${report.tickSizeWarningCount} implausible normalized tick(s) ` +
+            `(showing ${report.tickSizeWarnings?.length ?? 0}): ` +
+            (report.tickSizeWarnings ?? []).map((w) => `${w.nativeIdentifier}=${w.tickSize}`).join(", ")
+          );
+        }
         this.assertValidCompleteImport(report, "UPSTOX");
         // Completeness may be attested only when verified from the master:
         // the importer-produced attestation (which itself requires a

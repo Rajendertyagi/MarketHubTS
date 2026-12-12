@@ -16,7 +16,7 @@ import {
   type PinnedMasterRow,
   type VerifiedCompleteMasterSnapshot
 } from "./expiry-retirements";
-import { canonicalIdFromIdentity, emptyImportReport, validateCompleteImportReport, type ProviderImportReport } from "./import-report";
+import { canonicalIdFromIdentity, emptyImportReport, validateCompleteImportReport, type ProviderImportReport, type TickSizeWarning } from "./import-report";
 import {
   buildTaxonomyEvidence,
   type TaxonomyEvidenceCounters,
@@ -117,6 +117,12 @@ export interface UpstoxImportOptions {
   sourceVersion?: string;
   sourceObservedAt?: string;
   /**
+   * Bounded, non-failing callback for implausible normalized ticks.
+   * Invoked at most UPSTOX_TICK_SIZE_WARNING_LIMIT times per import;
+   * warnings are also collected (bounded) on the import report.
+   */
+  onImplausibleTickSize?: (warning: TickSizeWarning) => void;
+  /**
    * Raw received-bytes SHA-256 of the master being imported. When supplied
    * together with a derivable snapshot date and a passing complete-import
    * validation, `finish()` attests a verified complete master snapshot
@@ -129,6 +135,7 @@ export interface UpstoxImportOptions {
 
 export interface UpstoxAccumulatorOptions {
   taxonomyResolver?: TaxonomyResolver;
+  onImplausibleTickSize?: (warning: TickSizeWarning) => void;
 }
 
 export interface ProviderImportResult {
@@ -244,6 +251,27 @@ export function upstoxTickSizeToRupees(value: unknown): number | undefined {
   return Number(`${sign}${plain}`);
 }
 
+/**
+ * Plausible normalized (rupee) tick sizes for NSE/BSE derivatives.
+ * This is a sanity set, not a validation rule: values outside it warn
+ * (bounded, non-failing) because they usually indicate a unit error
+ * (e.g. paise stored as rupees, or a fractional-paise artifact), while
+ * legitimate exchange tick sizes are drawn from this set. Null/absent
+ * ticks are silent (absence is handled by existing validation).
+ */
+export const PLAUSIBLE_NORMALIZED_TICK_SIZES: ReadonlySet<string> = new Set([
+  "0.01", "0.05", "0.1", "0.2", "0.25", "0.5", "1", "2", "5", "10", "20", "25", "50", "100"
+]);
+
+/** Maximum tick-size warnings retained/callback-invoked per import. */
+export const UPSTOX_TICK_SIZE_WARNING_LIMIT = 20;
+
+export function isPlausibleNormalizedTickSize(value: number | undefined | null): boolean {
+  if (value === undefined || value === null) return true; // null/absent is silent
+  if (!Number.isFinite(value)) return false;
+  return PLAUSIBLE_NORMALIZED_TICK_SIZES.has(String(value));
+}
+
 function isoOrUndefined(value: string | undefined): string | undefined {
   if (!value) return undefined;
   return Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : undefined;
@@ -285,8 +313,28 @@ export class UpstoxImportAccumulator {
   /** Honest, bounded coverage diagnostics for the options slice (product-scope gate). */
   private readonly optionsSkippedByReason: Record<string, number> = {};
 
+  private onImplausibleTickSize: ((warning: TickSizeWarning) => void) | undefined;
+  private tickSizeWarningCount = 0;
+
   constructor(options: UpstoxAccumulatorOptions = {}) {
     this.taxonomyResolver = options.taxonomyResolver;
+    this.onImplausibleTickSize = options.onImplausibleTickSize;
+  }
+
+  /**
+   * Bounded, non-failing sanity warning after tick normalization.
+   * Null/absent and plausible ticks are silent; implausible ticks are
+   * counted always, retained/callback-invoked only up to the limit.
+   */
+  private noteTickSizeWarning(canonicalId: string, nativeIdentifier: string, tickSize: number | undefined, rawTickSize: unknown): void {
+    if (tickSize === undefined || tickSize === null) return;
+    if (isPlausibleNormalizedTickSize(tickSize)) return;
+    this.tickSizeWarningCount += 1;
+    this.report.tickSizeWarningCount = this.tickSizeWarningCount;
+    if (this.tickSizeWarningCount > UPSTOX_TICK_SIZE_WARNING_LIMIT) return;
+    const warning: TickSizeWarning = { canonicalId, nativeIdentifier, tickSize, rawTickSize };
+    this.report.tickSizeWarnings = [...(this.report.tickSizeWarnings ?? []), warning];
+    try { this.onImplausibleTickSize?.(warning); } catch { /* warnings never fail the import */ }
   }
 
   private noteFutureSkip(reason: string): void {
@@ -420,6 +468,9 @@ export class UpstoxImportAccumulator {
   }
 
   finish(options: UpstoxImportOptions): ProviderImportResult {
+    if (!this.onImplausibleTickSize && options.onImplausibleTickSize) {
+      this.onImplausibleTickSize = options.onImplausibleTickSize;
+    }
     const report = this.report;
     const instruments: CanonicalInstrument[] = [];
     const mappings: ProviderInstrumentMapping[] = [];
@@ -652,6 +703,7 @@ export class UpstoxImportAccumulator {
         sourceMeta: { instrument_key: instrumentKey, provider_segment: segment, tick_size_raw: row.tick_size ?? null },
         provenance: { source: UPSTOX_SOURCE, provider: "UPSTOX", ...(observedAt ? { sourceObservedAt: observedAt } : {}) }
       };
+      this.noteTickSizeWarning(inst.canonicalId, instrumentKey, tickSize, row.tick_size ?? null);
       addInstrument(inst, instrumentKey);
       mappings.push({
         provider: "UPSTOX",
@@ -780,6 +832,7 @@ export class UpstoxImportAccumulator {
         },
         provenance: { source: UPSTOX_SOURCE, provider: "UPSTOX", ...(observedAt ? { sourceObservedAt: observedAt } : {}) }
       };
+      this.noteTickSizeWarning(inst.canonicalId, instrumentKey, tickSize, row.tick_size ?? null);
       addInstrument(inst, instrumentKey);
       mappings.push({
         provider: "UPSTOX",
@@ -996,7 +1049,10 @@ export class UpstoxImportAccumulator {
  */
 export function buildUpstoxImport(rows: unknown, options: UpstoxImportOptions): ProviderImportResult {
   if (!Array.isArray(rows)) throw new Error("Upstox BOD master must be a JSON array");
-  const accumulator = new UpstoxImportAccumulator(options.taxonomyResolver ? { taxonomyResolver: options.taxonomyResolver } : {});
+  const accumulator = new UpstoxImportAccumulator({
+    ...(options.taxonomyResolver ? { taxonomyResolver: options.taxonomyResolver } : {}),
+    ...(options.onImplausibleTickSize ? { onImplausibleTickSize: options.onImplausibleTickSize } : {})
+  });
   for (const row of rows) accumulator.addRow(row);
   return accumulator.finish(options);
 }

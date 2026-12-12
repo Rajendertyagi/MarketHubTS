@@ -8,7 +8,9 @@ export {
 } from "./sync/shared-fields";
 export type { SharedFieldAnalysis, SharedDerivativeField } from "./sync/shared-fields";
 export {
-  buildUpstoxImport, dryRunUpstoxMaster, UPSTOX_MASTER_URL, UPSTOX_SOURCE, UPSTOX_COVERAGE
+  buildUpstoxImport, dryRunUpstoxMaster, UPSTOX_MASTER_URL, UPSTOX_SOURCE, UPSTOX_COVERAGE,
+  upstoxTickSizeToRupees, isPlausibleNormalizedTickSize, PLAUSIBLE_NORMALIZED_TICK_SIZES,
+  UPSTOX_TICK_SIZE_WARNING_LIMIT
 } from "./sync/upstox-master";
 export {
   buildFyersImport, dryRunFyersMaster, FYERS_MASTER_URLS, FYERS_SOURCE, FYERS_COVERAGE
@@ -19,7 +21,7 @@ export type { UpstoxImportOptions, UpstoxAccumulatorOptions } from "./sync/upsto
 export {
   validateCompleteImportReport, REQUIRED_UPSTOX_SEGMENTS, REQUIRED_FYERS_SEGMENTS
 } from "./sync/import-report";
-export type { ProviderImportReport, CompleteImportValidation } from "./sync/import-report";
+export type { ProviderImportReport, CompleteImportValidation, TickSizeWarning } from "./sync/import-report";
 export {
   buildTaxonomyEvidence, parseFyersIndexSymTicker, emptyTaxonomyCounters
 } from "./sync/taxonomy-evidence";

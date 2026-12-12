@@ -1,0 +1,3413 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-11T18:37:42.626Z",
+  "basis": "owner-approved explicit resolution for 243 ambiguous Upstox tick rows (stored 1, Upstox derivativeAttributes tickSize 5 paise, FYERS derivativeAttributes tickSize 0.05); generated from a fresh read-only copy of the live DB via planUpstoxTickSizeCorrection",
+  "counts": {
+    "rows": 243
+  },
+  "rows": [
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|200|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87557"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC200PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|210|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87567"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC210PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|212.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75270"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC212.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|215|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87595"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC215PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|220|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87600"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC220CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|220|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87609"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC220PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|222.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75273"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC222.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|225|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87611"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC225CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|225|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87645"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC225PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|230|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87646"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC230CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|230|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87647"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC230PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|232.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75278"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC232.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|235|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87648"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC235CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|235|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87649"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC235PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|237.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75279"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC237.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|237.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75280"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC237.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|240|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87655"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC240CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|240|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87656"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC240PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|242.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75282"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC242.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|245|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87657"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC245CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|245|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87658"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC245PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|247.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75284"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC247.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|250|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87659"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC250CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|250|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87660"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC250PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|252.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75285"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC252.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|252.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75286"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC252.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|255|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87661"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC255CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|255|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87662"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC255PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|257.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75287"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC257.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|257.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75288"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC257.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|260|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87663"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC260CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|260|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87664"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC260PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|262.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75289"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC262.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|262.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75290"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC262.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|265|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87665"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC265CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|265|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87666"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC265PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|267.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75291"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC267.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|267.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75292"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC267.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|270|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87667"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC270CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|270|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87668"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC270PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|272.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75293"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC272.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|272.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75294"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC272.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|275|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87669"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC275CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|275|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87674"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC275PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|277.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75295"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC277.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|277.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75296"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC277.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|280|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87675"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC280CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|280|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87676"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC280PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|282.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75297"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC282.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|282.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75298"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC282.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|285|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87677"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC285CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|285|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87678"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC285PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|287.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75299"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC287.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|287.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75300"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC287.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|290|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87679"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC290CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|290|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87680"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC290PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|292.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75301"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC292.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|292.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75302"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC292.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|295|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87681"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC295CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|295|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87682"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC295PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|297.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75303"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC297.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|297.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75304"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC297.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|300|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87683"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC300CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|300|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87684"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC300PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|302.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|36773"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC302.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|305|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87685"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC305CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|305|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87686"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC305PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|307.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|36777"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC307.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|310|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87687"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC310CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|310|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87688"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC310PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|315|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|45609"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC315CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|320|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|87689"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC320CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2026-12-29|320|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|87690"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA26DEC320PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|235|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75349"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN235PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|240|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75350"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN240CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|240|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75352"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN240PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|245|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75353"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN245CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|245|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75354"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN245PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|250|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75357"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN250CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|250|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75358"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN250PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|252.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88895"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN252.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|252.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88896"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN252.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|255|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75359"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN255CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|255|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75365"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN255PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|257.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88897"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN257.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|257.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88898"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN257.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|260|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75366"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN260CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|260|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75367"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN260PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|262.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88918"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN262.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|262.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88922"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN262.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|265|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75368"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN265CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|265|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75369"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN265PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|267.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88923"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN267.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|267.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88924"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN267.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|270|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75370"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN270CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|270|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75371"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN270PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|272.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88925"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN272.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|272.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88926"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN272.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|275|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75372"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN275CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|275|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75376"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN275PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|277.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88927"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN277.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|277.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88928"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN277.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|280|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75392"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN280CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|280|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75394"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN280PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|282.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88929"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN282.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|282.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88930"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN282.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|285|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75395"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN285CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|285|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75396"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN285PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|287.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88931"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN287.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|287.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88934"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN287.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|290|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75397"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN290CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|290|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75408"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN290PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|292.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88935"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN292.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|292.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88936"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN292.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|295|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75409"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN295CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|295|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75412"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN295PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|297.5|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|88937"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN297.5CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|297.5|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|88938"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN297.5PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|300|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75413"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN300CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|300|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75414"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN300PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|305|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75415"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN305CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|305|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75439"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN305PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|310|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|75440"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN310CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-01-25|310|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|75441"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27JAN310PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|240|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89147"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB240CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|240|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89148"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB240PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|250|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89151"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB250CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|250|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89152"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB250PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|255|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89153"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB255CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|255|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89154"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB255PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|260|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89155"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB260CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|260|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89156"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB260PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|265|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89157"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB265CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|265|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89158"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB265PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|270|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89160"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB270CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|270|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89161"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB270PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|275|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89171"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB275CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|275|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89178"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB275PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|280|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89179"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB280CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|280|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89182"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB280PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|285|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89183"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB285CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|285|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89186"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB285PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|290|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89229"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB290CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|290|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89230"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB290PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|295|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89231"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB295CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|295|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89232"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB295PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|300|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89235"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB300CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|300|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89236"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB300PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|310|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|89239"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB310CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE028A01039|2027-02-23|310|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|89240"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:BANKBARODA27FEB310PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|200|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136040"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC200CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|200|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136041"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC200PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|210|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136042"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC210CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|210|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136043"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC210PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|220|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136045"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC220PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|225|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110115"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC225PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|230|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136047"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC230PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|235|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110117"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC235PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|240|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136048"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC240CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|240|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136049"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC240PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|245|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110119"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC245PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|250|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136050"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC250CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|250|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136051"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC250PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|255|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110120"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC255CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|255|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110123"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC255PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|260|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136052"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC260CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|260|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136053"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC260PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|265|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110124"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC265CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|265|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110125"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC265PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|270|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136054"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC270CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|270|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136066"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC270PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|275|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110126"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC275CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|275|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110137"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC275PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|280|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136073"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC280CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|280|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136074"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC280PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|285|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110138"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC285CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|285|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110139"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC285PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|290|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136075"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC290CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|290|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136076"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC290PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|295|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110140"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC295CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|295|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110141"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC295PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|300|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136077"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC300CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|300|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136078"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC300PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|305|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110142"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC305CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|305|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110143"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC305PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|310|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136079"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC310CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|310|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136080"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC310PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|315|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110144"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC315CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|315|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110145"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC315PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|320|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|136081"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC320CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|320|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|136082"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC320PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|325|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110146"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC325CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2026-12-29|325|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110147"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF26DEC325PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|240|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110170"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN240CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|240|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110171"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN240PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|250|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110172"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN250CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|250|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110173"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN250PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|255|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123009"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN255CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|255|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123012"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN255PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|260|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110174"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN260CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|260|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110175"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN260PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|265|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123013"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN265CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|265|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123015"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN265PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|270|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110176"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN270CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|270|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110177"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN270PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|275|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123016"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN275CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|275|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123017"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN275PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|280|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110178"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN280CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|280|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110179"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN280PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|285|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123018"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN285CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|285|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123019"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN285PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|290|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110180"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN290CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|290|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110181"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN290PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|295|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123026"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN295CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|295|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123027"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN295PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|300|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110182"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN300CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|300|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110196"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN300PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|305|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123028"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN305CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|305|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123029"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN305PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|310|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110197"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN310CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|310|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110204"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN310PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|315|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123030"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN315CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|315|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123031"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN315PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|320|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|110205"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN320CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-01-25|320|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|110206"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27JAN320PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|240|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123167"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB240CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|240|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123168"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB240PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|250|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123224"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB250CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|250|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123225"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB250PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|260|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123226"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB260CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|260|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123227"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB260PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|270|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123228"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB270CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|270|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123229"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB270PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|280|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123230"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB280CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|280|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123231"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB280PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|290|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123232"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB290CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|290|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123233"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB290PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|300|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123234"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB300CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|300|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123244"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB300PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|310|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123245"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB310CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|310|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123246"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB310PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|320|CE",
+      "nativeIdentifiers": [
+        "NSE_FO|123247"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB320CE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    },
+    {
+      "canonicalId": "cat:v1|NSE|FO|STOCK_OPTION|CAT:V1|NSE|CASH|EQUITY|ISIN:INE498L01015|2027-02-23|320|PE",
+      "nativeIdentifiers": [
+        "NSE_FO|123248"
+      ],
+      "fyersNativeIdentifiers": [
+        "NSE:LTF27FEB320PE"
+      ],
+      "storedTickSize": "1",
+      "upstoxTickSize": "5",
+      "fyersTickSize": "0.05",
+      "targetTickSize": "0.05",
+      "reason": "owner_approved_explicit_resolution: stored 1 matches neither Upstox derivativeAttributes tickSize 5 paise nor 0.05 rupees; FYERS derivativeAttributes tickSize 0.05 corroborates 5 paise = 0.05 rupees"
+    }
+  ],
+  "checksum": "sha256:30b2a26bb7a95d98e3ab418e076ad0926999a0e372566d2fa7b07ed27e4c05f0"
+}

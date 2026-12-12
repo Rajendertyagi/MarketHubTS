@@ -499,6 +499,12 @@ export interface Repair0012Options {
    */
   expectedSnapshot?: Repair0012ExpectedSnapshot;
   now?: string;
+  /**
+   * Test/ops hook invoked inside the transaction after all merge updates
+   * and before in-transaction invariants/marker insert. Throwing rolls
+   * back the whole repair (used to prove rollback on forced failure).
+   */
+  beforeCommit?: () => void;
 }
 
 export interface Repair0012Result {
@@ -516,6 +522,10 @@ export interface Repair0012Result {
   historyDeduped: number;
   aliasesMoved: number;
   aliasesDeduped: number;
+  /** Alias rows with differing data merged into the survivor (not exact duplicates). */
+  aliasesMerged: number;
+  /** Plain-text rows explicitly reconciled into the survivor before PK dedupe (streaming/historical-sync). */
+  plainTextReconciled: Record<string, number>;
   /** provider_mapping_transitions rows whose evidence_json canonical IDs were rewritten. */
   transitionEvidenceRewritten: number;
   survivorDisagreements: {
@@ -874,6 +884,8 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
     historyDeduped: 0,
     aliasesMoved: 0,
     aliasesDeduped: 0,
+    aliasesMerged: 0,
+    plainTextReconciled: {},
     transitionEvidenceRewritten: 0,
     survivorDisagreements: { byField: {}, byFieldNote: {}, rowsWithDisagreements: 0, masterMissingRows: 0 }
   });
@@ -1188,6 +1200,49 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
   const collideCount = plans.filter((p) => p.classification === "COLLIDE").length;
   const freeCount = plans.filter((p) => p.classification === "FREE").length;
 
+  // Transition-ID collision preflight (STOP, never silent recompute):
+  // a deterministic transition_id that would be recomputed from the
+  // remapped canonical pair must not collide with any other row's
+  // (provider, native_identifier, transition_id), nor with another
+  // row's recomputed id. Arbitrary (non-deterministic) labels are left
+  // untouched and cannot collide by recomputation.
+  if (tableExists0012(sqlite, "provider_mapping_transitions") && plans.length > 0) {
+    const targetByOldId = new Map(plans.map((p) => [p.oldId, p.newId]));
+    const mapId = (v: string) => targetByOldId.get(v) ?? v;
+    const transitionRows = sqlite.query(
+      "SELECT id, provider, native_identifier, transition_id, old_canonical_id, new_canonical_id FROM provider_mapping_transitions"
+    ).all() as Row0012[];
+    const existingKeys = new Map<string, number>();
+    for (const r of transitionRows) {
+      existingKeys.set(`${String(r.provider)}\x1f${String(r.native_identifier)}\x1f${String(r.transition_id)}`, Number(r.id));
+    }
+    const plannedKeys = new Map<string, number>();
+    for (const r of transitionRows) {
+      const provider = String(r.provider ?? "");
+      const native = String(r.native_identifier ?? "");
+      const oldCol = String(r.old_canonical_id ?? "");
+      const newCol = String(r.new_canonical_id ?? "");
+      const mappedOld = mapId(oldCol);
+      const mappedNew = mapId(newCol);
+      if (mappedOld === oldCol && mappedNew === newCol) continue;
+      const stored = String(r.transition_id ?? "");
+      const oldComputed = computeTransitionId0012(provider, native, oldCol, newCol);
+      if (stored !== oldComputed) continue;
+      const newComputed = computeTransitionId0012(provider, native, mappedOld, mappedNew);
+      if (newComputed === oldComputed) continue;
+      const key = `${provider}\x1f${native}\x1f${newComputed}`;
+      const existingOwner = existingKeys.get(key);
+      if (existingOwner !== undefined && existingOwner !== Number(r.id)) {
+        fail("transition_id_collision", { transitionRowId: Number(r.id), provider, nativeIdentifier: native, newTransitionId: newComputed, existingRowId: existingOwner });
+      }
+      const plannedOwner = plannedKeys.get(key);
+      if (plannedOwner !== undefined && plannedOwner !== Number(r.id)) {
+        fail("transition_id_collision", { transitionRowId: Number(r.id), provider, nativeIdentifier: native, newTransitionId: newComputed, plannedRowId: plannedOwner });
+      }
+      plannedKeys.set(key, Number(r.id));
+    }
+  }
+
   // Counts vs approved snapshot. Fail-closed by default: without an
   // explicit expectedSnapshot override, ALL counts (base canonicals/
   // contracts/mappings/history plus derived stale/collide/free) must
@@ -1232,6 +1287,8 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
   let historyDeduped = 0;
   let aliasesMoved = 0;
   let aliasesDeduped = 0;
+  let aliasesMerged = 0;
+  const plainTextReconciled: Record<string, number> = {};
   let transitionEvidenceRewritten = 0;
   const oldCodes = [...new Set(plans.map((p) => p.oldCode))];
 
@@ -1254,6 +1311,85 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
       const moved = runChanges0012(sqlite, `UPDATE ${table} SET canonical_id = ? WHERE canonical_id = ?`, [targetId, oldId]);
       plainTextDeduped[table] = (plainTextDeduped[table] ?? 0) + deduped;
       plainTextRemapped[table] = (plainTextRemapped[table] ?? 0) + moved;
+    };
+    // --- Explicit merge reconciliation (never silently drop differing state) ---
+    // JSON-object merge: survivor wins conflicting keys, stale-only keys are
+    // preserved. Null/empty takes the other side. Differing non-object JSON
+    // is a STOP (rollback), because neither side can be preserved faithfully.
+    const mergeJsonObject0012 = (survivorText: unknown, staleText: unknown, ctx: string): string | null => {
+      const s = survivorText === null || survivorText === undefined || survivorText === "" ? null : String(survivorText);
+      const o = staleText === null || staleText === undefined || staleText === "" ? null : String(staleText);
+      if (s === o) return s;
+      if (s === null) return o;
+      if (o === null) return s;
+      let sp: unknown; let op: unknown;
+      try { sp = JSON.parse(s); op = JSON.parse(o); } catch {
+        throw masterError0012("MIGRATION_0012_MERGE_CONFLICT", `${ctx}: differing non-JSON values cannot be merged`);
+      }
+      const isObj = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+      if (!isObj(sp) || !isObj(op)) {
+        throw masterError0012("MIGRATION_0012_MERGE_CONFLICT", `${ctx}: differing non-object JSON values cannot be merged`);
+      }
+      return JSON.stringify({ ...(op as Record<string, unknown>), ...(sp as Record<string, unknown>) });
+    };
+    const reconcileStreaming0012 = (oldId: string, targetId: string) => {
+      if (!tableExists0012(sqlite, "streaming_subscriptions")) return;
+      const surv = sqlite.query("SELECT * FROM streaming_subscriptions WHERE canonical_id = ?").get(targetId) as Row0012 | null;
+      const stale = sqlite.query("SELECT * FROM streaming_subscriptions WHERE canonical_id = ?").get(oldId) as Row0012 | null;
+      if (!surv || !stale) return;
+      const enabled = (Number(surv.enabled) !== 0 || Number(stale.enabled) !== 0) ? 1 : 0;
+      const createdAt = String(surv.created_at) < String(stale.created_at) ? String(surv.created_at) : String(stale.created_at);
+      const updatedAt = String(surv.updated_at) > String(stale.updated_at) ? String(surv.updated_at) : String(stale.updated_at);
+      if (enabled !== Number(surv.enabled) || createdAt !== String(surv.created_at) || updatedAt !== String(surv.updated_at)) {
+        runChanges0012(sqlite, "UPDATE streaming_subscriptions SET enabled = ?, created_at = ?, updated_at = ? WHERE canonical_id = ?", [enabled, createdAt, updatedAt, targetId]);
+        plainTextReconciled["streaming_subscriptions"] = (plainTextReconciled["streaming_subscriptions"] ?? 0) + 1;
+      }
+    };
+    const reconcileHistoricalSync0012 = (oldId: string, targetId: string) => {
+      if (!tableExists0012(sqlite, "historical_sync_configs")) return;
+      const staleRows = sqlite.query("SELECT * FROM historical_sync_configs WHERE canonical_id = ?").all(oldId) as Row0012[];
+      for (const stale of staleRows) {
+        const surv = sqlite.query("SELECT * FROM historical_sync_configs WHERE canonical_id = ? AND interval = ?").get(targetId, String(stale.interval)) as Row0012 | null;
+        if (!surv) continue;
+        const enabled = (Number(surv.enabled) !== 0 || Number(stale.enabled) !== 0) ? 1 : 0;
+        const dateRangeJson = mergeJsonObject0012(surv.date_range_json, stale.date_range_json, `historical_sync_configs.date_range_json:${String(stale.interval)}`);
+        const scheduleJson = mergeJsonObject0012(surv.schedule_json, stale.schedule_json, `historical_sync_configs.schedule_json:${String(stale.interval)}`);
+        const providerPolicyJson = mergeJsonObject0012(surv.provider_policy_json, stale.provider_policy_json, `historical_sync_configs.provider_policy_json:${String(stale.interval)}`);
+        const createdAt = String(surv.created_at) < String(stale.created_at) ? String(surv.created_at) : String(stale.created_at);
+        const updatedAt = String(surv.updated_at) > String(stale.updated_at) ? String(surv.updated_at) : String(stale.updated_at);
+        if (
+          enabled !== Number(surv.enabled) || dateRangeJson !== (surv.date_range_json ?? null) ||
+          scheduleJson !== (surv.schedule_json ?? null) || providerPolicyJson !== (surv.provider_policy_json ?? null) ||
+          createdAt !== String(surv.created_at) || updatedAt !== String(surv.updated_at)
+        ) {
+          runChanges0012(sqlite, "UPDATE historical_sync_configs SET enabled = ?, date_range_json = ?, schedule_json = ?, provider_policy_json = ?, created_at = ?, updated_at = ? WHERE id = ?",
+            [enabled, dateRangeJson, scheduleJson, providerPolicyJson, createdAt, updatedAt, surv.id]);
+          plainTextReconciled["historical_sync_configs"] = (plainTextReconciled["historical_sync_configs"] ?? 0) + 1;
+        }
+      }
+    };
+    const reconcileAliases0012 = (oldId: string, targetId: string) => {
+      if (!tableExists0012(sqlite, "instrument_aliases")) return;
+      const staleRows = sqlite.query("SELECT * FROM instrument_aliases WHERE canonical_id = ?").all(oldId) as Row0012[];
+      const exactFields = ["alias", "alias_normalized", "alias_type", "source", "exchange", "segment", "exchange_scope", "segment_scope", "status", "provenance_json"] as const;
+      for (const stale of staleRows) {
+        const surv = sqlite.query(
+          "SELECT * FROM instrument_aliases WHERE canonical_id = ? AND alias_normalized = ? AND alias_type = ? AND source = ? AND exchange_scope = ? AND segment_scope = ?"
+        ).get(targetId, String(stale.alias_normalized), String(stale.alias_type), String(stale.source), String(stale.exchange_scope), String(stale.segment_scope)) as Row0012 | null;
+        if (!surv) continue;
+        const exact = exactFields.every((f) => (surv[f] ?? null) === (stale[f] ?? null));
+        if (exact) continue; // generic dedupe below removes only exact duplicates
+        const provenanceJson = mergeJsonObject0012(surv.provenance_json, stale.provenance_json, "instrument_aliases.provenance_json");
+        const status = surv.status === "ACTIVE" ? surv.status : stale.status;
+        const exchange = surv.exchange ?? stale.exchange;
+        const segment = surv.segment ?? stale.segment;
+        const createdAt = String(surv.created_at) < String(stale.created_at) ? String(surv.created_at) : String(stale.created_at);
+        const updatedAt = String(surv.updated_at) > String(stale.updated_at) ? String(surv.updated_at) : String(stale.updated_at);
+        runChanges0012(sqlite, "UPDATE instrument_aliases SET exchange = ?, segment = ?, status = ?, provenance_json = ?, created_at = ?, updated_at = ? WHERE id = ?",
+          [exchange, segment, status, provenanceJson, createdAt, updatedAt, surv.id]);
+        runChanges0012(sqlite, "DELETE FROM instrument_aliases WHERE id = ?", [stale.id]);
+        aliasesMerged += 1;
+      }
     };
     const remapCaptureAndTransitions = (oldId: string, targetId: string) => {
       if (tableExists0012(sqlite, "option_chain_capture_configs")) {
@@ -1307,7 +1443,15 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
             const clash = sqlite.query(
               "SELECT 1 AS x FROM provider_mapping_transitions WHERE provider = ? AND native_identifier = ? AND transition_id = ? AND id <> ? LIMIT 1"
             ).get(provider, native, newTransitionId, Number(row.id)) as { x: number } | null;
-            if (!clash) targetTransitionId = newTransitionId;
+            if (clash) {
+              // STOP (fail closed, rollback): never silently keep the old
+              // id, recompute over another row, or overwrite the clash.
+              throw masterError0012(
+                "MIGRATION_0012_TRANSITION_ID_COLLISION",
+                `${provider}:${native} recomputed transition_id ${newTransitionId} collides with an existing row`
+              );
+            }
+            targetTransitionId = newTransitionId;
           }
           if (changed || targetTransitionId !== storedTransitionId) {
             runChanges0012(sqlite, "UPDATE provider_mapping_transitions SET evidence_json = ?, transition_id = ? WHERE id = ?", [newEvidence, targetTransitionId, row.id]);
@@ -1323,6 +1467,12 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
     for (const plan of plans) {
       if (plan.classification === "COLLIDE") {
         const survivorId = plan.newId;
+        // Explicitly reconcile user state into the survivor BEFORE PK
+        // dedupe deletes the stale rows (streaming enabled OR-merge,
+        // historical-sync settings merge, differing aliases merged).
+        reconcileStreaming0012(plan.oldId, survivorId);
+        reconcileHistoricalSync0012(plan.oldId, survivorId);
+        reconcileAliases0012(plan.oldId, survivorId);
         for (const { table, keyCols } of PLAIN_TABLES_0012) remapPlain(table, keyCols, plan.oldId, survivorId);
         remapCaptureAndTransitions(plan.oldId, survivorId);
         mappingsMoved += runChanges0012(sqlite, "UPDATE provider_instrument_mappings SET canonical_id = ? WHERE canonical_id = ?", [survivorId, plan.oldId]);
@@ -1344,6 +1494,9 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
         }
         runChanges0012(sqlite, "DELETE FROM canonical_instruments WHERE canonical_id = ?", [plan.oldId]);
       } else {
+        reconcileStreaming0012(plan.oldId, plan.newId);
+        reconcileHistoricalSync0012(plan.oldId, plan.newId);
+        reconcileAliases0012(plan.oldId, plan.newId);
         for (const { table, keyCols } of PLAIN_TABLES_0012) remapPlain(table, keyCols, plan.oldId, plan.newId);
         remapCaptureAndTransitions(plan.oldId, plan.newId);
         // FK ON UPDATE CASCADE carries mappings/aliases/history/evidence.
@@ -1355,6 +1508,8 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
           [c.canonical_id, c.exchange, c.segment, c.derivative_class, c.underlying_canonical_id, c.expiry_date, c.strike_normalized, c.option_type, c.strike_key, c.option_type_key, c.lot_size, c.tick_size, c.quantity_freeze, c.contract_lifecycle_status, c.contract_source, c.contract_observed_at, c.supplemental_meta_json, c.created_at, c.updated_at]);
       }
     }
+
+    opts.beforeCommit?.();
 
     // --- In-transaction invariants (rollback on any breach) ---
     const invariantFailures: string[] = [];
@@ -1397,11 +1552,13 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
       inventory,
       plainTextRemapped,
       plainTextDeduped,
+      plainTextReconciled,
       mappingsMoved,
       historyMoved,
       historyDeduped,
       aliasesMoved,
       aliasesDeduped,
+      aliasesMerged,
       transitionEvidenceRewritten,
       survivorDisagreements: {
         byField: disagreeByField,
@@ -1422,11 +1579,13 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
       masterHashes,
       plainTextRemapped,
       plainTextDeduped,
+      plainTextReconciled,
       mappingsMoved,
       historyMoved,
       historyDeduped,
       aliasesMoved,
       aliasesDeduped,
+      aliasesMerged,
       transitionEvidenceRewritten,
       survivorDisagreements: marker.survivorDisagreements
     };
@@ -1642,6 +1801,36 @@ export function paiseToRupeesDecimalString(value: unknown): string | null {
  * or any unlisted ambiguous row. Unlisted rows are never converted.
  */
 export const SUPPORTED_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_VERSION = 1;
+
+/**
+ * Canonical in-repo location of the owner-approved 243-row resolution.
+ * This file is committed (not under the gitignored `data/` directory and
+ * never a developer-machine temp path) so the correction is reproducible
+ * from a fresh checkout. Production startup must point
+ * MARKETHUB_UPSTOX_TICK_RESOLUTION_PATH at it explicitly (see
+ * .env.example / OPERATIONS_BACKUP_AND_RECOVERY.md §2.2b); there is no
+ * developer-specific default.
+ */
+export const DEFAULT_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_PATH =
+  "packages/database/resolutions/upstox-tick-ambiguous-resolution-v1.json";
+export const UPSTOX_TICK_AMBIGUOUS_RESOLUTION_PATH_ENV = "MARKETHUB_UPSTOX_TICK_RESOLUTION_PATH";
+/** Pinned internal checksum of the committed v1 artifact (243 rows). */
+export const PINNED_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_CHECKSUM =
+  "sha256:30b2a26bb7a95d98e3ab418e076ad0926999a0e372566d2fa7b07ed27e4c05f0";
+
+/** Resolves the configured resolution path: explicit argument, then env var. No temp/developer default. */
+export function resolveUpstoxTickAmbiguousResolutionPath(
+  explicit?: string,
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const chosen = explicit ?? env[UPSTOX_TICK_AMBIGUOUS_RESOLUTION_PATH_ENV];
+  if (!chosen || chosen.trim() === "") return null;
+  return isAbsolute(chosen) ? resolve(chosen) : resolve(repoRoot, chosen);
+}
+
+export function isProductionEnv(env: Record<string, string | undefined> = process.env): boolean {
+  return env.MARKETHUB_ENV === "production" || env.NODE_ENV === "production";
+}
 
 export interface UpstoxTickAmbiguousResolutionRow {
   canonicalId: string;
@@ -1872,6 +2061,24 @@ export function loadUpstoxTickAmbiguousResolutionFromFile(path: string): UpstoxT
     failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `Cannot read Upstox tick ambiguous-resolution file "${path}": ${error instanceof Error ? error.message : String(error)}`);
   }
   return parseUpstoxTickAmbiguousResolution(text!);
+}
+
+/**
+ * Loads the production resolution file and additionally verifies its
+ * internal checksum against the pinned committed-artifact checksum.
+ * A missing file, a structural/version error, an internal checksum
+ * mismatch, or a pinned-checksum mismatch all fail closed before any
+ * database work.
+ */
+export function loadPinnedUpstoxTickAmbiguousResolutionFromFile(path: string): UpstoxTickAmbiguousResolutionFile {
+  const file = loadUpstoxTickAmbiguousResolutionFromFile(path);
+  if (file.checksum !== PINNED_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_CHECKSUM) {
+    failUpstoxTickAmbiguousResolution(
+      "PINNED_CHECKSUM_MISMATCH",
+      `Upstox tick ambiguous-resolution checksum ${file.checksum} != pinned ${PINNED_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_CHECKSUM} (${path})`
+    );
+  }
+  return file;
 }
 
 /** Builds a checksummed resolution file from rows (generator output). Rows and native lists are sorted for determinism. */
@@ -2202,7 +2409,21 @@ export function repairUpstoxTickSizePaise(sqlite: Database, opts: UpstoxTickSize
     return baseResult({ skipped: true, reason: "marker-exists", marker: parsed });
   }
 
-  const plan = planUpstoxTickSizeCorrection(sqlite, opts.explicitResolution !== undefined ? { explicitResolution: opts.explicitResolution } : {});
+  // Explicit resolution resolution order: caller option, then the
+  // MARKETHUB_UPSTOX_TICK_RESOLUTION_PATH env var (pinned-checksum
+  // verified). There is no developer-machine/temp default: with neither
+  // configured, ambiguous rows fail closed below (in production with a
+  // dedicated NOT_CONFIGURED error naming the env var).
+  let effectiveResolution = opts.explicitResolution;
+  let resolutionConfigured = effectiveResolution !== undefined;
+  if (!resolutionConfigured) {
+    const envPath = resolveUpstoxTickAmbiguousResolutionPath();
+    if (envPath) {
+      effectiveResolution = loadPinnedUpstoxTickAmbiguousResolutionFromFile(envPath);
+      resolutionConfigured = true;
+    }
+  }
+  const plan = planUpstoxTickSizeCorrection(sqlite, effectiveResolution !== undefined ? { explicitResolution: effectiveResolution } : {});
   const planResult = (over: Partial<UpstoxTickSizeCorrectionResult>): UpstoxTickSizeCorrectionResult => baseResult({
     totalContracts: plan.totalContracts,
     convertible: plan.convertible.length,
@@ -2229,6 +2450,16 @@ export function repairUpstoxTickSizePaise(sqlite: Database, opts: UpstoxTickSize
     // Report the planned mapping count (not 0): dry-run writes nothing,
     // but callers must see how many mappings a real run would normalize.
     return planResult({ skipped: false, reason: "dry-run", mappingsNormalized: plan.mappingsToNormalize.length });
+  }
+
+  if (!resolutionConfigured && plan.ambiguous.length > 0 && isProductionEnv()) {
+    const err = new Error(
+      `UPSTOX_TICK_RESOLUTION_NOT_CONFIGURED: ${plan.ambiguous.length} ambiguous Upstox tick row(s) require an explicit resolution; ` +
+      `set ${UPSTOX_TICK_AMBIGUOUS_RESOLUTION_PATH_ENV} to the committed artifact (${DEFAULT_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_PATH})`
+    );
+    (err as Error & { code?: string; problems?: unknown }).code = "UPSTOX_TICK_RESOLUTION_NOT_CONFIGURED";
+    (err as Error & { code?: string; problems?: unknown }).problems = plan.problems;
+    throw err;
   }
 
   if (plan.problems.length > 0) {

@@ -270,6 +270,12 @@ export const catalogSyncRuns = sqliteTable(
     sourceVersion: text("source_version"),
     sourceObservedAt: text("source_observed_at"),
     countsJson: text("counts_json").notNull(),
+    // Historical diagnostic snapshot of the conflicts observed during THIS
+    // run, preserved verbatim forever. It may contain canonical IDs that
+    // later merges/retirements made stale (e.g. the pre-0012 FYERS runs);
+    // those IDs are historical text only — never a runtime reference, never
+    // rewritten by repair/correction passes, and never used to resolve
+    // instruments. See OPERATIONS_BACKUP_AND_RECOVERY.md §2.2b.
     conflictsJson: text("conflicts_json").notNull(),
     error: text("error"),
     metadataJson: text("metadata_json"),
