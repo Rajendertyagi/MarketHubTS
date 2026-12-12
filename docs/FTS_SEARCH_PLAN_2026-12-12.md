@@ -1,7 +1,10 @@
 # FTS Search Plan — Fast Substring Search over Canonical Instruments — 2026-12-12
 
-> **Status:** PLAN ONLY. No code, schema, or database changes are authorized by this document.
-> Implementation requires a separate authorized task and independent audit per repo protocol.
+> **Status:** PLAN ONLY — **STOP/DEFERRED** (2026-12-12 owner review). No code, schema, or
+> database changes are authorized by this document. Implementation requires a separate
+> authorized task and independent audit per repo protocol. The existing LIKE implementation
+> stays untouched. Open items before any implementation: §10.1 re-decision on corrected
+> non-ASCII facts, broad-query mitigation choice (Appendix B), and plan re-audit.
 > **Repository:** `D:\Temp\MarketHubTS`, branch `develop` @ `ac78a1f` (`ac78a1fb6b3ee8f360b8a5f9a83c268ab308f967`).
 > **Access/measurement date:** 2026-12-12. Live-DB figures were re-measured read-only
 > (`bun:sqlite` `{ readonly: true }`, `EXPLAIN QUERY PLAN` + timed SELECTs) for this plan;
@@ -77,18 +80,19 @@ The current contract (all must hold after any FTS change, except the one flagged
    lookahead — all in `WHERE` before pagination, never post-filtered.
 6. Result shape unchanged: derivative enrichment + `indexFamily` label (`UNKNOWN` fallback).
 
-### 2.1 Known divergence: non-ASCII case folding (measured)
+### 2.1 Known divergence: non-ASCII case folding (measured, corrected 2026-12-12)
 
 SQLite `lower()` does **not** fold non-ASCII (e.g. U+00C9 stays U+00C9), so today a query
 containing U+00C9 does not match stored U+00E9 text. Measured trigram behavior on this build
-(in-memory probe, stored `CAFÉ` with U+00C9): query `CAFÉ` (U+00C9) matched; query `café`
-(U+00E9, lowercased accented) did **not** match; query `CAFE` (unaccented) did not match.
-Trigram therefore differs from `lower()` for non-ASCII in a narrower, not fully
-characterized way — it is **not** simply "broader folding". Live impact today is zero
-(0 non-ASCII display names), but the divergence is real for hypothetical non-ASCII data:
-adopting trigram changes non-ASCII match semantics in ways the parity matrix (§7) must
-document case-by-case, and §10.1 needs an explicit owner decision on that basis — not silent
-acceptance.
+(reproduced 2026-12-12, in-memory probe + SQLite 3.54.1 source `fts5_tokenize.c` /
+`fts5_unicode2.c`): stored `CAFÉ` (U+00C9) is matched by query `CAFÉ` (U+00C9) **and** by
+query `café` (U+00E9) — trigram folds U+00C9 ↔ U+00E9, i.e. its folding is **broader** than
+`lower()` for non-ASCII. Unaccented `CAFE` matches neither form on either path. (Earlier
+probes in this plan's history reported the opposite for U+00E9; those probes were erroneous
+and are superseded by this reproduction + upstream source.) Live impact today is zero
+(0 non-ASCII display names), but adopting trigram expands non-ASCII case-insensitivity
+relative to `lower()` — a semantics change needing an explicit owner decision (§10.1) plus
+a parity-matrix row (§7) documenting it, not silent acceptance.
 
 ## 3. Options analysis
 
@@ -169,7 +173,11 @@ CREATE TRIGGER `canonical_instruments_fts_ai` AFTER INSERT ON `canonical_instrum
 END;
 
 CREATE TRIGGER `canonical_instruments_fts_au`
-AFTER UPDATE OF `canonical_symbol`, `display_name`, `identity_key` ON `canonical_instruments` BEGIN
+AFTER UPDATE OF `canonical_symbol`, `display_name`, `identity_key` ON `canonical_instruments`
+WHEN old.`canonical_symbol` IS NOT new.`canonical_symbol`
+  OR old.`display_name` IS NOT new.`display_name`
+  OR old.`identity_key` IS NOT new.`identity_key`
+BEGIN
   INSERT INTO `canonical_instruments_fts`(`canonical_instruments_fts`, rowid, `canonical_symbol`, `display_name`, `identity_key`)
   VALUES ('delete', old.rowid, old.`canonical_symbol`, old.`display_name`, old.`identity_key`);
   INSERT INTO `canonical_instruments_fts`(rowid, `canonical_symbol`, `display_name`, `identity_key`)
@@ -186,7 +194,14 @@ INSERT INTO `canonical_instruments_fts`(`canonical_instruments_fts`) VALUES ('re
 
 Design notes:
 
-- **`UPDATE OF` the three indexed columns only** (precedent: `0011` guard triggers). Taxonomy-link
+- **`UPDATE OF` the three indexed columns only** (precedent: `0011` guard triggers), **plus a
+  `WHEN` clause** (`old.col IS NOT new.col` for any indexed column): SQLite fires
+  `UPDATE OF` triggers whenever a listed column appears in the `SET` clause — even when the
+  value is unchanged — and `upsertInstrument()` updates the entire row via `.set(row)` on
+  every refresh upsert. Without `WHEN`, every refresh row would churn delete+insert in the
+  FTS index (measured ≈5.09 s per 90k-row refresh = 5.66% of a ~90 s apply — **fails** the
+  §10.3 5% gate). With `WHEN`, unchanged rows cost ~nothing (measured ≈0.06 s per 90k =
+  0.07% — passes by two orders of magnitude; §9 appendix). Taxonomy-link
   updates (`updateInstrumentTaxonomyLink`, `catalog.ts:743-763`) touch only
   `index_taxonomy_id`/`index_taxonomy_updated_by_run_id` and must not churn the FTS index.
   Canonical-ID renames by repair passes do not change rowid or indexed columns → no FTS work
@@ -222,7 +237,10 @@ Triggers chosen (§3 Option B rejection). Failure modes considered:
 
 In `catalog.ts:895-954`, replace only the text-predicate construction (`:907-912`):
 
-- **FTS path** when `text.length >= 3` (after existing `trim()`) **and** the FTS table exists
+- **FTS path** when the query has at least 3 **Unicode code points** (`[...text].length >= 3`
+  after existing `trim()` — NOT JavaScript UTF-16 `text.length`: supplementary-plane
+  characters are 2 UTF-16 units but 1 code point, and trigram's minimum is 3 Unicode
+  characters) **and** the FTS table exists
   (§5.4): predicate becomes
   `canonical_instruments.rowid IN (SELECT rowid FROM canonical_instruments_fts WHERE canonical_instruments_fts MATCH ?)`
   — the outer `rowid` **must be qualified** to `canonical_instruments` (bare `rowid` is
@@ -239,7 +257,8 @@ In `catalog.ts:895-954`, replace only the text-predicate construction (`:907-912
   existing empty-text gate), very long input (API bounds it; repository method stays
   defensive), and backslash (literal inside a quoted FTS phrase, unlike the LIKE path's
   escape handling — documented divergence, no live data contains backslashes).
-- **LIKE fallback** when `text.length < 3` (trigram minimum: verified `"RE"`/`"R"` return zero
+- **LIKE fallback** when the query has fewer than 3 Unicode code points (`[...text].length < 3`;
+  trigram minimum: verified `"RE"`/`"R"` return zero
   rows — using FTS there would silently break short-query semantics; 320 live symbols are
   <3 chars and 1–2-char queries are legitimate). Fallback is the existing predicate verbatim.
   Consequence: 1–2-char searches keep today's ~40–125 ms cost. Accepted explicitly (§10.2);
@@ -261,8 +280,11 @@ In `catalog.ts:895-954`, replace only the text-predicate construction (`:907-912
   warning log (once per process per error kind). Search correctness outranks index health;
   a broken FTS index must degrade to today's behavior, never to an error response.
 - Integrity check runs **lazily on first FTS search** (not at startup — avoids startup cost):
-  `INSERT INTO canonical_instruments_fts(canonical_instruments_fts) VALUES('integrity-check')`
-  throws on corruption → log + fall back to LIKE for the process lifetime (do not fail
+  `INSERT INTO canonical_instruments_fts(canonical_instruments_fts, rank) VALUES('integrity-check', 1)`
+  — the `rank=1` form is **required** for external-content tables (without it SQLite only
+  checks internal consistency and misses content/index desync; verified by deliberate-desync
+  probe 2026-12-12: no-rank check passed on a desynced index, rank=1 threw). Throws on
+  corruption → log + fall back to LIKE for the process lifetime (do not fail
   startup or searches). Measure cost on copy (§9) before enabling.
 
 ### 5.5 Migration and rollback
@@ -314,7 +336,7 @@ unchanged. Minimum corpus:
 | 3 | Literal `%` in query (`A%B`) | Literal match only; no wildcard broadening |
 | 4 | Literal `_` in query (`B_C`) | Literal match only |
 | 5 | Backslash in query | Literal match |
-| 6 | Non-ASCII measured case (stored `CAFÉ` U+00C9; queries `CAFÉ` U+00C9 / `café` U+00E9 / `CAFE`) | `CAFÉ` matches both paths; `café` (U+00E9) matches **neither** path; `CAFE` matches neither — documented §2.1 divergence, asserted explicitly |
+| 6 | Non-ASCII measured case (stored `CAFÉ` U+00C9; queries `CAFÉ` U+00C9 / `café` U+00E9 / `CAFE`) | `CAFÉ` matches both paths; `café` (U+00E9) matches **FTS only** (broader trigram folding, §2.1 divergence, asserted explicitly); `CAFE` matches neither |
 | 7 | Empty text + category | No text predicate; category results (unchanged) |
 | 8 | 1-char and 2-char queries (`R`, `RE`) | LIKE fallback; results identical to today |
 | 9 | Exactly 3 chars (`REL`) | FTS path; identical results |
@@ -355,11 +377,12 @@ and Option D (keep LIKE) applies. No custom SQLite build is in scope.
 
 ## 10. Owner decisions (2026-12-12)
 
-1. **Non-ASCII folding (§2.1): DECIDED — accept the documented, measured behavior**
-   (stored U+00C9 `CAFÉ`: U+00C9 query matches, U+00E9 query and unaccented `CAFE` do not —
-   neither broader nor narrower than `lower()` in any simple sense; zero live non-ASCII rows
-   today), documented case-by-case in the §7 parity matrix; revisit if non-ASCII data ever
-   appears.
+1. **Non-ASCII folding (§2.1): RE-DECISION REQUIRED (2026-12-12).** The earlier acceptance
+   was based on an erroneous probe (trigram does fold U+00C9 ↔ U+00E9 — broader than
+   `lower()`; reproduced + SQLite source-confirmed). Decide on the corrected facts: accept
+   trigram's broader non-ASCII folding as an intentional semantics expansion (zero live
+   non-ASCII rows today), or require exact `lower()` parity for non-ASCII (which would block
+   Option A for such data)?
 2. **<3-char fallback: DECIDED — keep LIKE fallback** for 1–2-char queries (~40–125 ms
    accepted).
 3. **Refresh overhead budget: DECIDED — maximum 5% of baseline refresh/apply time**,
@@ -380,3 +403,63 @@ data probes (non-ASCII count via `GLOB`, `%`/`_` symbol count, <3-char symbol co
 presence, existing triggers/indexes via `sqlite_master`). FTS/trigram checks and the
 insert/update/rebuild benchmark ran against `:memory:` databases with synthetic rows — priors
 for §6, not substitutes for the on-copy gate. No writes to the live DB were performed.
+
+## Appendix B — reproducible copy benchmark (2026-12-12, corrected)
+
+Method: `VACUUM INTO` copy of the live DB (99,641 canonicals); FTS table + triggers created
+on the copy only; timings are medians of 5 (search) / 3 (overhead) runs on this machine
+(Bun 1.4.5, SQLite 3.54.1). Reproduction scripts were run from the operator tmp dir
+(`fts-measure.ts`, `fts-repro.ts`, `fts-repro2.ts`, `fts-broad.ts`); key SQL:
+
+```sql
+-- LIKE baseline (production shape, F2 EXISTS composed)
+SELECT canonical_id FROM canonical_instruments
+WHERE (lower(canonical_symbol) LIKE lower(?) ESCAPE '\' OR lower(display_name) LIKE lower(?) ESCAPE '\'
+       OR lower(identity_key) LIKE lower(?) ESCAPE '\')
+  AND EXISTS (SELECT 1 FROM provider_instrument_mappings m
+              WHERE m.canonical_id = canonical_instruments.canonical_id AND m.valid_to IS NULL)
+ORDER BY canonical_id ASC LIMIT 101;
+-- EXPLAIN: SCAN canonical_instruments USING INDEX sqlite_autoindex_canonical_instruments_1
+--          SEARCH m EXISTS USING INDEX provider_mappings_canonical_idx
+
+-- FTS path (qualified rowid, quoted-phrase MATCH)
+SELECT canonical_id FROM canonical_instruments
+WHERE canonical_instruments.rowid IN
+        (SELECT rowid FROM canonical_instruments_fts WHERE canonical_instruments_fts MATCH ?)
+  AND EXISTS (SELECT 1 FROM provider_instrument_mappings m
+              WHERE m.canonical_id = canonical_instruments.canonical_id AND m.valid_to IS NULL)
+ORDER BY canonical_id ASC LIMIT 101;
+-- EXPLAIN: SEARCH canonical_instruments USING INTEGER PRIMARY KEY (rowid=?)
+--          LIST SUBQUERY 1 / SCAN canonical_instruments_fts VIRTUAL TABLE INDEX 0:M3
+--          SEARCH m EXISTS ... / USE TEMP B-TREE FOR ORDER BY
+```
+
+Measured results (medians):
+
+| Query | LIKE | FTS | Notes |
+|---|---|---|---|
+| `RELIANCE` | 53.6 ms | 3.3 ms | selective |
+| `FINNIFTY` | 34.9 ms | 5.1 ms | selective |
+| `ZZZQQQ` (no match) | 193.7 ms | 0.1 ms | selective |
+| `INE585B01010` | 149.4 ms | 2.8 ms | selective |
+| `NIFTY` (broad) | 32.3 ms | 51.8 ms | FTS slower (full match set + sort) |
+| `NSE\|CASH` (broad) | 39.7 ms | 311.4 ms (repro: 190–220 ms) | **regression**: 75,308 MATCH rows materialized + TEMP B-TREE sort before LIMIT; LIKE short-circuits on ordered scan |
+
+- Parity battery (15 queries incl. `%`, `_`, `|`, `:`, unicode): ordered result sets
+  **identical** FTS vs LIKE on every case.
+- Backfill `rebuild`: 1.6 s. Index size delta: **+48.5 MB** (dbstat: fts_data 45.4 MB +
+  docsize 1.2 MB) on a 340 MB DB (+14%).
+- Integrity-check (`rank=1`): 632 ms one-time (lazy first search).
+- Trigger overhead, **without** `WHEN` (original §5.1 design): 0.0566 ms/row →
+  **5.09 s per 90k-row refresh = 5.66% of a ~90 s apply — FAILS the §10.3 5% gate.**
+- Trigger overhead, **with** `WHEN` (corrected §5.1): 0.06 s per 90k unchanged-value
+  upserts = **0.07% — passes**; changed-value rows still pay delete+insert (bounded by
+  changed-row count, not refresh size).
+- Broad-query regression mitigation options (owner decision): accept slower broad
+  separator queries (rare user pattern; selective queries dominate), or hybrid guard
+  (e.g. FTS only when estimated matches are small — requires a count pre-pass that itself
+  scans the match set), or defer FTS (current LIKE 24–194 ms acceptable at today's scale).
+
+**Status remains STOP/DEFERRED** pending: owner re-decision on §10.1 (non-ASCII folding,
+corrected facts), broad-query mitigation choice, and re-audit of this appendix. The
+existing LIKE implementation stays untouched.
