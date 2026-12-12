@@ -200,18 +200,22 @@ describe("WP5E — locked-by-default composition seam", () => {
     expect(reads.futuresChain).not.toBeNull();
   });
 
-  test("production composition: FYERS live, Upstox locked, REST/M5 locked", () => {
+  test("production composition: Upstox live (Stage G standing activation), FYERS live, REST locked, M5 reads live", () => {
     const source = readFileSync(join(process.cwd(), "apps/api/src/index.ts"), "utf8");
-    // Upstox streaming stays locked.
-    expect(source).toContain('createUpstoxDriver({ mode: "locked" })');
-    expect(source).not.toContain('createUpstoxDriver({ mode: "live"');
+    // Upstox streaming is live under the Stage G standing activation
+    // (owner-approved 2026-12-12 after reversible verification).
+    expect(source).toContain('createUpstoxDriver({ mode: "live", credentials })');
+    expect(source).not.toContain('createUpstoxDriver({ mode: "locked" })');
     // FYERS streaming is live with the existing credentials and persisted App ID.
     expect(source).toMatch(/createFyersDriver\(\{\s*mode: "live", credentials,/);
     expect(source).toContain('providerConfig.fyersAppId ? { appId: providerConfig.fyersAppId } : {}');
     expect(source).not.toContain('createFyersDriver({ mode: "locked" })');
-    // REST provider registration and M5 read services remain locked.
+    // REST provider registration (historical/option-chain) remains locked
+    // pending M5 Phase 4B; M5 read services (on-demand + futures chain) are
+    // live under the same standing activation.
     expect(source).toContain('createRestProviderRegistration({ mode: "locked" })');
-    expect(source).toContain('createM5ReadServices({ mode: "locked", catalog })');
+    expect(source).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog })');
+    expect(source).not.toContain('createM5ReadServices({ mode: "locked", catalog })');
   });
 });
 

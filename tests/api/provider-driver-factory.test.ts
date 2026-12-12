@@ -211,18 +211,23 @@ const INDEX_FILE = join(import.meta.dir, "../../apps/api/src/index.ts");
 const indexSource = readFileSync(INDEX_FILE, "utf8");
 
 describe("production composition invariants (source-level, exact index.ts)", () => {
-  test("exactly one supervisor per provider and one coordinator; Upstox locked, FYERS live", () => {
+  test("exactly one supervisor per provider and one coordinator; Upstox live (Stage G standing activation), FYERS live", () => {
     expect(indexSource.match(/new StreamSupervisor\(/g) ?? []).toHaveLength(2);
     expect(indexSource.match(/new SubscriptionCoordinator\(/g) ?? []).toHaveLength(1);
-    // Upstox remains locked: no SDK, socket or credential read at startup.
-    expect(indexSource).toContain('createDriver: () => createUpstoxDriver({ mode: "locked" })');
+    // Upstox is live under the Stage G standing activation (owner-approved
+    // 2026-12-12 after reversible verification): real driver construction
+    // with the shared credential store.
+    expect(indexSource).toContain('createDriver: () => createUpstoxDriver({ mode: "live", credentials })');
+    expect(indexSource).not.toContain('createUpstoxDriver({ mode: "locked" })');
     // FYERS is live with the existing credential store and persisted App ID.
     expect(indexSource).toMatch(/createDriver: \(\) => createFyersDriver\(\{\s*mode: "live", credentials,/);
     expect(indexSource).toMatch(/createFyersDriver\(\{\s*mode: "live", credentials,\s*\.\.\.\(providerConfig\.fyersAppId \? \{ appId: providerConfig\.fyersAppId \} : \{\}\)/);
     expect(indexSource).not.toContain("new LockedProviderDriver(");
-    // REST and M5 read paths remain locked.
+    // REST registration (historical/option-chain) remains locked pending
+    // M5 Phase 4B; M5 read services are live under the standing activation.
     expect(indexSource).toContain('createRestProviderRegistration({ mode: "locked" })');
-    expect(indexSource).toContain('createM5ReadServices({ mode: "locked", catalog })');
+    expect(indexSource).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog })');
+    expect(indexSource).not.toContain('createM5ReadServices({ mode: "locked", catalog })');
   });
 
   test("shutdown order and G0 drain are unchanged", () => {

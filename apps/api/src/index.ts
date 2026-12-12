@@ -443,13 +443,15 @@ async function main() {
     reconnect: { maxAttempts: policy.reconnectMaxAttempts, baseDelayMs: policy.reconnectBaseDelayMs }
   };
   // G3: both runtimes obtain their driver from the explicit-mode factory.
-  // Production keeps Upstox locked (no SDK, socket, credential read or live
-  // connection) and runs FYERS live with the existing credential store and
-  // persisted App ID. REST provider registration and M5 read services remain
-  // locked. The single coordinator and the shutdown/G0 drain ordering are
-  // unchanged.
+  // Stage G standing activation (owner-approved 2026-12-12 after reversible
+  // verification): Upstox runs live with the credential store; FYERS runs
+  // live with the existing credential store and persisted App ID (its saved
+  // access token expires daily and requires periodic re-login). REST
+  // provider registration (historical/option-chain) remains locked pending
+  // M5 Phase 4B. The single coordinator and the shutdown/G0 drain ordering
+  // are unchanged.
   const upstoxRuntime = new StreamSupervisor({
-    ...runtimeOptions, provider: "UPSTOX", createDriver: () => createUpstoxDriver({ mode: "locked" })
+    ...runtimeOptions, provider: "UPSTOX", createDriver: () => createUpstoxDriver({ mode: "live", credentials })
   });
   const fyersRuntime = new StreamSupervisor({
     ...runtimeOptions, provider: "FYERS", createDriver: () => createFyersDriver({
@@ -470,15 +472,16 @@ async function main() {
 
   // M6-B2 / WP5E: construct the M5 services once and share the same instances
   // with REST routes and the MCP adapter. No second app/DB/provider/service.
-  // The REST provider registration and the dedicated read paths come from the
-  // explicit-mode seam: production is LOCKED, so no wrapper, credential read or
-  // provider-capable read service is constructed and no live call can occur.
+  // The REST provider registration remains LOCKED (historical/option-chain
+  // reads stay unavailable pending M5 Phase 4B); the dedicated M5 read
+  // services (on-demand quote/depth + futures chain) run LIVE under the
+  // Stage G standing activation with the shared credential store.
   const appSettings = new AppSettings(db.db, writeCoordinator ?? undefined);
   const candleRepo = new CandleRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const activityRepo = new McpActivityRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const restProviders = createRestProviderRegistration({ mode: "locked" });
-  const m5ReadServices = createM5ReadServices({ mode: "locked", catalog });
+  const m5ReadServices = createM5ReadServices({ mode: "live", credentials, settings, catalog });
   const { historicalService, snapshotService } = createM5Services({
     candles: candleRepo,
     snapshots: snapshotRepo,
