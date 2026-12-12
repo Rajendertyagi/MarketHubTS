@@ -119,6 +119,56 @@ describe("catalog search (M6-B1)", () => {
     expect(second.length > 2 ? page2[page2.length - 1]!.canonicalId : null).toBeNull();
   });
 
+  test("derivative fields are present for derivative instruments and absent for cash/index rows (joined path)", async () => {
+    const { repo, handle } = setup();
+    const underlying = instrument("id-1", "NIFTY50", "Nifty 50 Index");
+    const derivativeInst = {
+      canonicalId: "id-deriv",
+      identityKey: "v1|NSE|FO|INDEX_OPTION|CODE:NIFTYOPT:25000:CE:2026-12-29",
+      identityVersion: 1,
+      exchange: "NSE",
+      segment: "FO",
+      marketType: "DERIVATIVE",
+      instrumentCategory: "INDEX_OPTION",
+      canonicalSymbol: "NIFTYOPT",
+      displayName: "Nifty Option",
+      underlyingCanonicalId: "id-1",
+      tradingStatus: "ACTIVE",
+      lifecycleStatus: "ACTIVE",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      derivative: {
+        underlyingCanonicalId: "id-1",
+        expiryDate: "2026-12-29",
+        strike: 25000,
+        optionType: "CE",
+        lotSize: 50
+      }
+    } as unknown as CanonicalInstrument;
+    await seed(repo, [underlying, derivativeInst], handle.sqlite);
+
+    const byDerivative = await repo.searchInstruments({ text: "NIFTYOPT", limit: 25 });
+    expect(byDerivative.map((i) => i.canonicalId)).toEqual(["id-deriv"]);
+    expect(byDerivative[0]!.derivative).toBeDefined();
+    expect(byDerivative[0]!.derivative!.underlyingCanonicalId).toBe("id-1");
+    expect(byDerivative[0]!.derivative!.expiryDate).toBe("2026-12-29");
+    expect(byDerivative[0]!.derivative!.optionType).toBe("CE");
+    expect(byDerivative[0]!.derivative!.lotSize).toBe(50);
+    expect(Number(byDerivative[0]!.derivative!.strike)).toBe(25000);
+
+    const byIndex = await repo.searchInstruments({ text: "NIFTY50", limit: 25 });
+    expect(byIndex.map((i) => i.canonicalId)).toEqual(["id-1"]);
+    expect(byIndex[0]!.derivative).toBeUndefined();
+
+    // listInstruments uses the same joined enrichment path.
+    const listed = await repo.listInstruments();
+    const listedDeriv = listed.find((i) => i.canonicalId === "id-deriv");
+    const listedIndex = listed.find((i) => i.canonicalId === "id-1");
+    expect(listedDeriv!.derivative!.expiryDate).toBe("2026-12-29");
+    expect(listedDeriv!.derivative!.optionType).toBe("CE");
+    expect(listedIndex!.derivative).toBeUndefined();
+  });
+
   test("page-size bounds are enforced by the repository", async () => {
     const { repo, handle } = setup();
     await seed(repo, [instrument("id-1", "AAA1", "Alpha 1"), instrument("id-2", "AAA2", "Alpha 2")], handle.sqlite);

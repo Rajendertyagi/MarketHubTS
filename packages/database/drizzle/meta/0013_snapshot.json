@@ -369,8 +369,7 @@
           "columns": [
             "index_taxonomy_updated_by_run_id"
           ],
-          "isUnique": false,
-          "concurrently": false
+          "isUnique": false
         }
       },
       "foreignKeys": {

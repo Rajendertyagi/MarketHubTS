@@ -117,6 +117,33 @@ describe("migration journal guard (M1)", () => {
     }
   }, 20_000);
 
+  test("runMigrations emits one repair_pass info event per repair pass when a logger is supplied", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-journal-logger-"));
+    const handle = await freshHandle(dir);
+    try {
+      const events: Array<{ msg: string; meta?: Record<string, unknown> }> = [];
+      const logger = { info: (msg: string, meta?: Record<string, unknown>) => { events.push({ msg, meta }); } };
+      runMigrations(handle.db, { migrationsFolder: defaultMigrationsFolder, sqlite: handle.sqlite, logger });
+      const repairEvents = events.filter((e) => e.msg === "repair_pass");
+      expect(repairEvents.map((e) => e.meta?.pass)).toEqual([
+        "repair0012",
+        "repairUpstoxTickSizePaise",
+        "repairUpstoxMappingDaResidue",
+        "repairIndexIdentityMerge",
+        "repairBseStockOptionCleanup"
+      ]);
+      for (const e of repairEvents) {
+        expect(typeof e.meta?.skipped).toBe("boolean");
+        expect("reason" in (e.meta ?? {})).toBe(true);
+        // Counts only: no marker payloads or row data are logged.
+        expect(e.meta).not.toHaveProperty("marker");
+      }
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  }, 20_000);
+
   test("assertMigrationJournalValid rejects idx mismatch and future entries directly", () => {
     const base = { entries: [{ idx: 0, when: 1000, tag: "0000_x" }, { idx: 1, when: 2000, tag: "0001_y" }] };
     expect(() => assertMigrationJournalValid(base, 3000)).not.toThrow();

@@ -29,6 +29,7 @@ export interface OpenDatabaseOptions {
   repairUpstoxMappingDaResidue?: UpstoxMappingDaResidueCleanupOptions | false;
   repairIndexIdentityMerge?: IndexIdentityMergeOptions | false;
   repairBseStockOptionCleanup?: BseStockOptionCleanupOptions | false;
+  logger?: { info: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
@@ -70,7 +71,8 @@ export function openDatabase(options: OpenDatabaseOptions | string = {}): Databa
       ...(opts.repairUpstoxTickSize !== undefined ? { repairUpstoxTickSize: opts.repairUpstoxTickSize } : {}),
       ...(opts.repairUpstoxMappingDaResidue !== undefined ? { repairUpstoxMappingDaResidue: opts.repairUpstoxMappingDaResidue } : {}),
       ...(opts.repairIndexIdentityMerge !== undefined ? { repairIndexIdentityMerge: opts.repairIndexIdentityMerge } : {}),
-      ...(opts.repairBseStockOptionCleanup !== undefined ? { repairBseStockOptionCleanup: opts.repairBseStockOptionCleanup } : {})
+      ...(opts.repairBseStockOptionCleanup !== undefined ? { repairBseStockOptionCleanup: opts.repairBseStockOptionCleanup } : {}),
+      ...(opts.logger !== undefined ? { logger: opts.logger } : {})
     });
   }
 
@@ -91,6 +93,13 @@ export interface RunMigrationsOptions {
   migrationsFolder?: string;
   sqlite?: Database;
   preflight?: boolean;
+  /**
+   * Optional structured logger for startup repair-pass outcomes. When
+   * provided, runMigrations emits one `repair_pass` info event per repair
+   * pass (0012/tick/DA-residue/F1a/F2) with skipped/reason and counts only
+   * (never row data or marker payloads). Absent = silent (library default).
+   */
+  logger?: { info: (msg: string, meta?: Record<string, unknown>) => void };
   fyersMasterDir?: string;
   fyersMasters?: Partial<Record<FyersMasterKey, unknown>>;
   fyersMasterExpectedHashes?: Partial<Record<FyersMasterKey, string>>;
@@ -3868,11 +3877,18 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
       // drizzle journal), marker-gated in app_meta, fail-closed. No-op
       // when the marker exists or no dangling contract-less rows remain.
       if (opts.repair0012 !== false) {
-        repair0012(opts.sqlite, {
+        const r = repair0012(opts.sqlite, {
           ...(opts.repair0012 ?? {}),
           ...(opts.fyersMasterDir !== undefined ? { fyersMasterDir: opts.fyersMasterDir } : {}),
           ...(opts.fyersMasters !== undefined ? { fyersMasters: opts.fyersMasters } : {}),
           ...(opts.fyersMasterExpectedHashes !== undefined ? { fyersMasterExpectedHashes: opts.fyersMasterExpectedHashes } : {})
+        });
+        opts.logger?.info("repair_pass", {
+          pass: "repair0012", skipped: r.skipped, reason: r.reason,
+          stale: r.stale, collide: r.collide, free: r.free,
+          mappingsMoved: r.mappingsMoved, historyMoved: r.historyMoved, historyDeduped: r.historyDeduped,
+          aliasesMoved: r.aliasesMoved, aliasesDeduped: r.aliasesDeduped, aliasesMerged: r.aliasesMerged,
+          transitionEvidenceRewritten: r.transitionEvidenceRewritten
         });
       }
       // Upstox tick-size paise->rupees correction: runs on EVERY startup
@@ -3881,13 +3897,24 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
       // or no provably-paise rows remain. Runs after repair0012 so any
       // contracts it creates/merges are classified in their final state.
       if (opts.repairUpstoxTickSize !== false) {
-        repairUpstoxTickSizePaise(opts.sqlite, opts.repairUpstoxTickSize ?? {});
+        const r = repairUpstoxTickSizePaise(opts.sqlite, opts.repairUpstoxTickSize ?? {});
+        opts.logger?.info("repair_pass", {
+          pass: "repairUpstoxTickSizePaise", skipped: r.skipped, reason: r.reason, dryRun: r.dryRun,
+          totalContracts: r.totalContracts, convertible: r.convertible, alreadyCorrect: r.alreadyCorrect,
+          mappingsNormalized: r.mappingsNormalized, ambiguous: r.ambiguous.length, noEvidence: r.noEvidence.length,
+          problems: r.problems.length
+        });
       }
       // Upstox mapping DA residue cleanup: separate marker-gated pass
       // after the contract correction (contracts are rupee-valued by
       // then). Ambiguous residue is reported, never STOPs startup.
       if (opts.repairUpstoxMappingDaResidue !== false) {
-        repairUpstoxMappingDaResidue(opts.sqlite, opts.repairUpstoxMappingDaResidue ?? {});
+        const r = repairUpstoxMappingDaResidue(opts.sqlite, opts.repairUpstoxMappingDaResidue ?? {});
+        opts.logger?.info("repair_pass", {
+          pass: "repairUpstoxMappingDaResidue", skipped: r.skipped, reason: r.reason, dryRun: r.dryRun,
+          totalUpstoxMappings: r.totalUpstoxMappings, convertible: r.convertible, alreadyCorrect: r.alreadyCorrect,
+          mappingsNormalized: r.mappingsNormalized, ambiguous: r.ambiguous.length, problems: r.problems.length
+        });
       }
       // F1a index-identity variant merge: runs on EVERY startup (not gated
       // by the drizzle journal), marker-gated in app_meta, fail-closed on
@@ -3896,7 +3923,15 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
       // split pair is a no-op WITHOUT a marker (absent-pair convention), so
       // a later pre-merge restore is still repaired on a subsequent startup.
       if (opts.repairIndexIdentityMerge !== false) {
-        repairIndexIdentityMerge(opts.sqlite, opts.repairIndexIdentityMerge ?? {});
+        const r = repairIndexIdentityMerge(opts.sqlite, opts.repairIndexIdentityMerge ?? {});
+        opts.logger?.info("repair_pass", {
+          pass: "repairIndexIdentityMerge", skipped: r.skipped, reason: r.reason,
+          pairs: r.pairs.map((p) => ({
+            pair: p.pair, status: p.status,
+            identifiersRemapped: p.identifiersRemapped, evidenceRemapped: p.evidenceRemapped,
+            mappingsClosed: p.mappingsClosed, mappingsInserted: p.mappingsInserted, transitionsInserted: p.transitionsInserted
+          }))
+        });
       }
       // F2 BSE stock-option cleanup: runs on EVERY startup (not gated by
       // the drizzle journal), marker-gated in app_meta, fail-closed on
@@ -3906,7 +3941,11 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
       // (absent-target convention, mirroring F1a), so a later pre-cleanup
       // restore is still cleaned on a subsequent startup.
       if (opts.repairBseStockOptionCleanup !== false) {
-        repairBseStockOptionCleanup(opts.sqlite, opts.repairBseStockOptionCleanup ?? {});
+        const r = repairBseStockOptionCleanup(opts.sqlite, opts.repairBseStockOptionCleanup ?? {});
+        opts.logger?.info("repair_pass", {
+          pass: "repairBseStockOptionCleanup", skipped: r.skipped, reason: r.reason,
+          selected: r.selected, distinctCanonicals: r.distinctCanonicals, distinctUnderlyings: r.distinctUnderlyings
+        });
       }
     }
   }

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Database } from "bun:sqlite";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { normIndexCode } from "@markethub/market-core";
 import type { MarketHubDb } from "./index";
 import { appMeta, indexTaxonomy, indexTaxonomyAlias } from "./schema";
@@ -471,13 +471,13 @@ export function importTaxonomySeed(
     }
 
     for (const alias of seed.aliases) {
-      const existing = db.select().from(indexTaxonomyAlias).where(eq(indexTaxonomyAlias.normalizedAlias, alias.normalizedAlias)).all()
-        .find((r) =>
-          r.provider === alias.provider &&
-          r.sourceField === alias.sourceField &&
-          r.exchange === alias.exchange &&
-          r.providerSegment === alias.providerSegment
-        );
+      const existing = db.select().from(indexTaxonomyAlias).where(and(
+        eq(indexTaxonomyAlias.provider, alias.provider),
+        eq(indexTaxonomyAlias.sourceField, alias.sourceField),
+        eq(indexTaxonomyAlias.exchange, alias.exchange),
+        eq(indexTaxonomyAlias.providerSegment, alias.providerSegment),
+        eq(indexTaxonomyAlias.normalizedAlias, alias.normalizedAlias)
+      )).get();
       if (existing) {
         const identical =
           existing.taxonomyId === alias.taxonomyId &&

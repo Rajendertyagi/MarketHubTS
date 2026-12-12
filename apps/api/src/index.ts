@@ -265,7 +265,7 @@ async function main() {
 
   try {
     db = openDatabase({ dbPath: config.dbPath });
-    runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
+    runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite, logger });
     logger.info("database_ready", { path: db.path });
     // G0-D: the durable ownership token and monotonic generation are read from
     // app_meta here (after migrations). Startup recovery runs before any child

@@ -547,6 +547,61 @@ describe("index taxonomy seed import (Stage 2)", () => {
     }
   });
 
+  test("same normalized alias under different provider/field tuples resolves by full tuple (#4)", () => {
+    const { dir, handle, sql } = freshDb();
+    try {
+      const payload = syntheticPayload() as Record<string, any>;
+      // Same normalizedAlias "SHARED" under two different full tuples,
+      // pointing at different taxonomy entries: both must insert, and a
+      // re-import must match each by its full tuple (not by normalized alone).
+      payload.aliases = [
+        {
+          taxonomyId: "idx-alpha",
+          provider: "UPSTOX",
+          sourceField: "trading_symbol",
+          exchange: "NSE",
+          providerSegment: "NSE_INDEX",
+          alias: "SHARED",
+          normalizedAlias: "SHARED",
+          sourceUrl: "https://example.test/upstox",
+          verifiedAt: "2026-12-09"
+        },
+        {
+          taxonomyId: "idx-beta",
+          provider: "FYERS",
+          sourceField: "symTicker",
+          exchange: "10",
+          providerSegment: "10",
+          alias: "SHARED",
+          normalizedAlias: "SHARED",
+          sourceUrl: "https://example.test/fyers",
+          verifiedAt: "2026-12-08"
+        }
+      ];
+      payload.counts = { entries: 2, aliases: 2 };
+      const path = writeSeed(dir, payload);
+      const first = importTaxonomySeedFromFile(handle, path, { now: NOW });
+      expect(first.aliasesInserted).toBe(2);
+      expect(count(sql, "index_taxonomy_alias")).toBe(2);
+      const rows = sql.query(
+        "SELECT provider, taxonomy_id FROM index_taxonomy_alias WHERE normalized_alias = 'SHARED' ORDER BY provider"
+      ).all() as Array<{ provider: string; taxonomy_id: string }>;
+      expect(rows).toEqual([
+        { provider: "FYERS", taxonomy_id: "idx-beta" },
+        { provider: "UPSTOX", taxonomy_id: "idx-alpha" }
+      ]);
+
+      // Identical re-import matches both rows as existing (full-tuple lookup).
+      const second = importTaxonomySeedFromFile(handle, path, { now: LATER });
+      expect(second.aliasesInserted).toBe(0);
+      expect(second.aliasesExisting).toBe(2);
+      expect(count(sql, "index_taxonomy_alias")).toBe(2);
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
   test("writes nothing outside the taxonomy tables and app_meta", () => {
     const { dir, handle, sql } = freshDb();
     try {

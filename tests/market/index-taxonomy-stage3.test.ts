@@ -614,6 +614,37 @@ describe("evidence persistence (temp DB)", () => {
     }
   });
 
+  test("latest eligible run query uses the composite index (EXPLAIN QUERY PLAN, #2b)", async () => {
+    const { dir, handle, sql, repo } = freshDb();
+    try {
+      const scopeJson = serializeProviderCoverageScope(UPSTOX_COVERAGE);
+      insertRun(sql, { runId: "eligible-old", scopeJson, eligible: 1, hash: HASH, finishedAt: "2026-12-08T01:00:00.000Z" });
+      insertRun(sql, { runId: "eligible-new", scopeJson, eligible: 1, hash: HASH, finishedAt: "2026-12-10T01:00:00.000Z" });
+      insertRun(sql, { runId: "ineligible-newest", scopeJson, eligible: 0, hash: null, finishedAt: "2026-12-11T01:00:00.000Z" });
+      insertRun(sql, { runId: "failed-newer", scopeJson, eligible: 1, hash: HASH, status: "FAILED", finishedAt: "2026-12-10T12:00:00.000Z" });
+      insertRun(sql, { runId: "wrong-scope", scopeJson: "{}", eligible: 1, hash: HASH, finishedAt: "2026-12-12T01:00:00.000Z" });
+
+      // Result correctness is unchanged by the index.
+      const found = await repo.transaction((tx) => tx.getLatestEligibleTaxonomyRun({ provider: "UPSTOX", source: "UPSTOX_BOD_MASTER", scopeJson }));
+      expect(found?.runId).toBe("eligible-new");
+
+      // The exact WHERE/ORDER BY/LIMIT shape of getLatestEligibleTaxonomyRun
+      // must be served by the composite index with no TEMP B-TREE sort.
+      const plan = sql.query(
+        `EXPLAIN QUERY PLAN SELECT * FROM catalog_sync_runs
+         WHERE provider = ? AND source = ? AND scope_json = ? AND status = 'COMPLETED'
+           AND completeness = 'COMPLETE' AND taxonomy_evidence_eligible = 1
+         ORDER BY finished_at DESC, started_at DESC, run_id DESC LIMIT 1`
+      ).all("UPSTOX", "UPSTOX_BOD_MASTER", scopeJson) as Array<{ detail: string }>;
+      const details = plan.map((r) => r.detail).join("\n");
+      expect(details).toContain("catalog_sync_runs_latest_eligible_idx");
+      expect(details).not.toContain("TEMP B-TREE");
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
   test("taxonomy-link update sets, preserves across instrument upsert, clears, and rejects unknown canonical", async () => {
     const { dir, handle, sql, repo } = freshDb();
     try {

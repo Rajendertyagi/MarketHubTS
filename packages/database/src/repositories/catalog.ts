@@ -885,11 +885,12 @@ export class SqliteCatalogRepository implements CatalogRepository {
     return rowToInstrument(row, deriv ?? null);
   }
   async listInstruments(): Promise<CanonicalInstrument[]> {
-    const rows = this.db.select().from(canonicalInstruments).all();
-    return rows.map((r) => {
-      const d = this.db.select().from(derivativeContracts).where(eq(derivativeContracts.canonicalId, r.canonicalId)).get();
-      return rowToInstrument(r, d ?? null);
-    });
+    const rows = this.db
+      .select({ instrument: canonicalInstruments, derivative: derivativeContracts })
+      .from(canonicalInstruments)
+      .leftJoin(derivativeContracts, eq(derivativeContracts.canonicalId, canonicalInstruments.canonicalId))
+      .all();
+    return rows.map((r) => rowToInstrument(r.instrument, r.derivative ?? null));
   }
   async searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string; indexFamily?: IndexFamily; includeUnmapped?: boolean }): Promise<CanonicalInstrument[]> {
     const text = query.text.trim();
@@ -936,16 +937,16 @@ export class SqliteCatalogRepository implements CatalogRepository {
     // The LEFT JOIN exposes only the family label; the internal
     // index_taxonomy_id is never selected into the result shape.
     const rows = this.db
-      .select({ instrument: canonicalInstruments, indexFamily: indexTaxonomy.family })
+      .select({ instrument: canonicalInstruments, derivative: derivativeContracts, indexFamily: indexTaxonomy.family })
       .from(canonicalInstruments)
       .leftJoin(indexTaxonomy, eq(canonicalInstruments.indexTaxonomyId, indexTaxonomy.taxonomyId))
+      .leftJoin(derivativeContracts, eq(derivativeContracts.canonicalId, canonicalInstruments.canonicalId))
       .where(and(...conds))
       .orderBy(asc(canonicalInstruments.canonicalId))
       .limit(Math.max(1, query.limit) + 1)
       .all();
     return rows.map((r) => {
-      const d = this.db.select().from(derivativeContracts).where(eq(derivativeContracts.canonicalId, r.instrument.canonicalId)).get();
-      const instrument = rowToInstrument(r.instrument, d ?? null);
+      const instrument = rowToInstrument(r.instrument, r.derivative ?? null);
       // Family label for every search result: joined family, or UNKNOWN when
       // there is no taxonomy link. rowToInstrument never carries the id.
       return { ...instrument, indexFamily: (r.indexFamily ?? "UNKNOWN") as CanonicalInstrument["indexFamily"] };

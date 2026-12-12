@@ -1,0 +1,1 @@
+CREATE INDEX `catalog_sync_runs_latest_eligible_idx` ON `catalog_sync_runs` (`provider`,`source`,`scope_json`,`status`,`completeness`,`taxonomy_evidence_eligible`,"finished_at" desc,"started_at" desc,"run_id" desc);

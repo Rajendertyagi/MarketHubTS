@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { desc, sql } from "drizzle-orm";
 import { check, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const appMeta = sqliteTable("app_meta", {
@@ -288,6 +288,20 @@ export const catalogSyncRuns = sqliteTable(
     index("catalog_sync_runs_source_idx").on(t.source),
     index("catalog_sync_runs_status_idx").on(t.status),
     index("catalog_sync_runs_started_idx").on(t.startedAt),
+    // Latest-eligible taxonomy run lookup (getLatestEligibleTaxonomyRun):
+    // equality on provider/source/scope_json/status/completeness/
+    // taxonomy_evidence_eligible, then finished_at/started_at/run_id DESC.
+    index("catalog_sync_runs_latest_eligible_idx").on(
+      t.provider,
+      t.source,
+      t.scopeJson,
+      t.status,
+      t.completeness,
+      t.taxonomyEvidenceEligible,
+      desc(t.finishedAt),
+      desc(t.startedAt),
+      desc(t.runId)
+    ),
     check(
       "catalog_sync_runs_taxonomy_ck",
       sql`(${t.taxonomyEvidenceEligible} = 1 AND ${t.taxonomySnapshotHash} IS NOT NULL) OR (${t.taxonomyEvidenceEligible} = 0 AND ${t.taxonomySnapshotHash} IS NULL)`
