@@ -79,10 +79,11 @@ The current contract (all must hold after any FTS change, except the one flagged
 
 ### 2.1 Known divergence: non-ASCII case folding (measured)
 
-SQLite `lower()` does **not** fold non-ASCII (e.g. `É` stays `É`), so today a query `CAFÉ` does
-not match stored `café`. Measured trigram behavior on this build (in-memory probe): query
-`CAFÉ` matched stored `CAFÉ`, but did **not** match lowercased-accented `cafÃ©` nor unaccented
-`CAFE`. Trigram therefore differs from `lower()` for non-ASCII in a narrower, not fully
+SQLite `lower()` does **not** fold non-ASCII (e.g. U+00C9 stays U+00C9), so today a query
+containing U+00C9 does not match stored U+00E9 text. Measured trigram behavior on this build
+(in-memory probe, stored `CAFÉ` with U+00C9): query `CAFÉ` (U+00C9) matched; query `café`
+(U+00E9, lowercased accented) did **not** match; query `CAFE` (unaccented) did not match.
+Trigram therefore differs from `lower()` for non-ASCII in a narrower, not fully
 characterized way — it is **not** simply "broader folding". Live impact today is zero
 (0 non-ASCII display names), but the divergence is real for hypothetical non-ASCII data:
 adopting trigram changes non-ASCII match semantics in ways the parity matrix (§7) must
@@ -107,7 +108,8 @@ composed into the existing query; all other predicates unchanged (§5.3).
 
 - Trigram preserves **substring** semantics for queries ≥3 chars — the current contract.
   Verified in-memory on this build (§8): substring, case, `%`/`_` literal (inside quoted
-  phrases), and unicode all behave as required; <3-char phrases return no rows (hence the
+  phrases); ASCII case/punctuation behave as required; non-ASCII is the documented §2.1
+  divergence (zero live rows today); <3-char phrases return no rows (hence the
   LIKE fallback in §5.3).
 - External content: the FTS index stores only trigrams + rowids; source columns stay in
   `canonical_instruments`. Backfill is one `rebuild` (measured 394 ms in-memory for 99,641
@@ -312,7 +314,7 @@ unchanged. Minimum corpus:
 | 3 | Literal `%` in query (`A%B`) | Literal match only; no wildcard broadening |
 | 4 | Literal `_` in query (`B_C`) | Literal match only |
 | 5 | Backslash in query | Literal match |
-| 6 | Unicode (`café` stored; query `café`, `CAFÉ`) | `café` matches both; `CAFÉ` matches **FTS only** — documented §2.1 divergence, asserted explicitly |
+| 6 | Non-ASCII measured case (stored `CAFÉ` U+00C9; queries `CAFÉ` U+00C9 / `café` U+00E9 / `CAFE`) | `CAFÉ` matches both paths; `café` (U+00E9) matches **neither** path; `CAFE` matches neither — documented §2.1 divergence, asserted explicitly |
 | 7 | Empty text + category | No text predicate; category results (unchanged) |
 | 8 | 1-char and 2-char queries (`R`, `RE`) | LIKE fallback; results identical to today |
 | 9 | Exactly 3 chars (`REL`) | FTS path; identical results |
@@ -353,9 +355,12 @@ and Option D (keep LIKE) applies. No custom SQLite build is in scope.
 
 ## 10. Open owner decisions
 
-1. **Non-ASCII folding (§2.1):** accept trigram's broader case folding (`CAFÉ` matches `café`)
-   as an intentional semantics expansion, or require exact `lower()` parity (which would block
-   Option A)? Recommended: accept — zero live non-ASCII rows today, strictly more forgiving.
+1. **Non-ASCII folding (§2.1):** accept the measured trigram divergence for non-ASCII text
+   (stored U+00C9 `CAFÉ`: U+00C9 query matches, U+00E9 query and unaccented `CAFE` do not —
+   neither broader nor narrower than `lower()` in any simple sense; zero live non-ASCII rows
+   today), or require exact `lower()` parity for non-ASCII (which would block Option A for
+   such data)? Recommended: accept with the §7 parity matrix documenting the measured
+   behavior case-by-case; revisit if non-ASCII data ever appears.
 2. **<3-char fallback:** accept that 1–2-char queries keep LIKE performance (~40–125 ms)?
    Recommended: yes.
 3. **Refresh overhead budget:** accept up to ~3 s additional per refresh (to be confirmed
