@@ -48,14 +48,20 @@ const restProviders = createRestProviderRegistration({ mode: "live", credentials
 ```
 
 (`credentials` = SqliteCredentialStore, `settings` = SqliteProviderSettings —
-both already constructed in the same composition root.) No other file changes.
-Revert = restore `mode: "locked"` (services return unavailable; no data loss —
-stored candles/snapshots persist).
+both already constructed in the same composition root.) The activation change
+also updates two stale route comments that claim no live providers are wired
+(`apps/api/src/historical-routes.ts`, `apps/api/src/snapshot-routes.ts`) —
+comment-only, no behavior change. Revert = restore `mode: "locked"` (historical
+fetch returns 200 with `providersTried: []`; snapshot capture returns 422
+`capture_unavailable`; stored candles/snapshots persist and remain readable).
 
-Sequencing within activation: **Upstox first** (standing long-lived token),
-verify, then **FYERS** (requires same-day fresh login; token expires 06:30 IST
-next day). Both providers are constructed by the single hunk — FYERS calls
-with a stale token must fail honestly (unavailable/error), never fabricate.
+Sequencing within activation: the single hunk wires **both** providers at
+once — code sequencing cannot be Upstox-only. Only *verification* is
+Upstox-first (standing long-lived token), then FYERS (requires same-day fresh
+login; token expires 06:30 IST next day). FYERS REST calls with a stale token
+fail closed per call (`FYERS_TOKEN_EXPIRED`/auth-required) while Upstox works —
+that is the expected pre-login state, not an activation failure; FYERS calls
+must never fabricate data.
 
 ## 4. Preconditions
 
@@ -67,6 +73,14 @@ with a stale token must fail honestly (unavailable/error), never fabricate.
       recorded as an explicit checklist item, not assumed.
 - [ ] FYERS login performed same IST day as FYERS verification steps
       (token valid until next 06:30 IST).
+- [ ] ACTIVE catalog mappings confirmed (readonly) for every verification
+      symbol/provider pair (historical service requires an ACTIVE mapping per
+      provider or returns REQUEST_ERROR; snapshot capture resolves/validates
+      mappings fail-closed) — MARUTI/NIFTY/BANKNIFTY/FINNIFTY/SENSEX targets
+      must resolve before any live fetch.
+- [ ] Upstox token still valid (validate endpoint or expiry setting check).
+- [ ] API restarted after the activation code change (clean start; watch-mode
+      hot-reload alone is not the proof).
 - [ ] Catalog freshness: verification API starts will SKIP catalog refresh if
       already refreshed today IST (expected; not a failure).
 
@@ -120,7 +134,10 @@ anything UNVERIFIED stays explicitly unverified in status docs.
   for FYERS (owner decision §9).
 - **Rate-limit account block (FYERS):** exceeding per-minute limits >3×/day
   blocks the account for the rest of the day (documented). Verification uses
-  minimal request counts; shared cooldown instance prevents bypass.
+  minimal request counts; the shared cooldown instance throttles 429/503 with
+  Retry-After, but there is **no automatic breach counter** in code
+  (`markFyersAccountBlock` is manual/explicit) — account-block avoidance
+  depends on conservative operator pacing, not enforcement.
 - **Entitlement surprises:** documented limits are not account guarantees;
   H4/O-gates record actuals honestly.
 - **Storage growth:** live candle/snapshot writes grow the DB; retention
@@ -131,9 +148,12 @@ anything UNVERIFIED stays explicitly unverified in status docs.
 
 ## 8. Rollback
 
-Restore `mode: "locked"` (single line), restart, confirm historical/
-option-chain reads return unavailable and stored data remains readable.
-Stored candles/snapshots fetched during verification persist (they are
+Restore `mode: "locked"` (single line), restart, and confirm the exact
+post-rollback response shapes: historical fetch returns 200 with
+`providersTried: []` and empty candles/gaps (no provider attempted);
+snapshot capture returns 422 `capture_unavailable` ("no provider available");
+stored candles/snapshots remain readable via the provider-independent read
+paths. Stored candles/snapshots fetched during verification persist (they are
 valid provider data with provenance); no deletion on rollback.
 
 ## 9. Open owner decisions
@@ -144,9 +164,10 @@ valid provider data with provenance); no deletion on rollback.
    no bulk backfill in this plan), or authorize bounded historical backfill?
 3. **Rate-limit pacing budget:** conservative verification counts accepted
    as the standing pacing posture?
-4. **Upstox-first sequencing:** activate both providers in one hunk (FYERS
-   fails honestly until login) vs Upstox-only first activation with FYERS
-   following same-day after login?
+4. **Activation timing vs FYERS login:** the single hunk wires both providers
+   at once (Upstox-only code sequencing is not possible). Activate on a day
+   when FYERS login is fresh and verify Upstox first, or activate any day
+   accepting FYERS REST fails closed until the next login?
 
 ## 10. Approvals
 
