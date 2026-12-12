@@ -51,9 +51,8 @@ for 3 of the 6 approved F&O underlyings).
    `cat:v1|NSE|INDEX|INDEX|CODE:NIFTYMID50` with `valid_to = effectiveAt`, insert a
    new current mapping on `cat:v1|NSE|INDEX|INDEX|CODE:NIFTYMIDCAP50` with
    `validFrom = effectiveAt`, and record one `IDENTITY_MERGE`
-   `provider_mapping_transitions` row in the same transaction (full procedure and
-   rationale in Addendum 2, A2.1/A2.4 — this step is superseded there if any
-   wording differs). Old canonical retained historical with taxonomy link +
+   `provider_mapping_transitions` row in the same transaction (normative
+   procedure: Addendum 2, A2.1/A2.4). Old canonical retained historical with taxonomy link +
    provenance cleared (B3); survivor link unchanged.
 3. Regression tests: FYERS `NIFTYMID50` exSymbol row + Upstox `NIFTY MIDCAP 50` row →
    one canonical; BANKNIFTY/NIFTY/NIFTYFPI pairs still merge; merge pass idempotent +
@@ -240,18 +239,21 @@ Verified: `upsertInstrument()` replaces the complete canonical row
 (`fyers-master.ts:357,392,395`); Upstox emits `canonicalSymbol=trading_symbol`,
 `displayName=name`, `stableIdentifier=instrumentKey` (`upstox-master.ts:562,563,566`).
 After the identity merge, alternating refreshes would flip these shared fields.
-Proposed policy (for approval): freeze-on-update for INDEX instruments in
-`upsertInstrument()` — `canonicalSymbol`, `displayName`, `stableIdentifier` are
-preserved from the existing row; all other fields update normally. The survivor
-keeps its Upstox-created values (`NIFTY MIDCAP 50` / `Nifty Midcap 50`). Raw
-provider values are retained per mapping: add `exSymbol` to FYERS INDEX mapping
-`sourceMeta` (currently absent) and `name` to Upstox INDEX mapping `sourceMeta`
-(`nativeSymbol` already carries Upstox `trading_symbol`); the merge pass copies
-`exSymbol` into the moved mapping's meta. Rejected alternative: deterministic
-normalized `canonicalSymbol` in both importers (broad change across all 146 INDEX
-rows and search/display behaviour) — defer as separate cleanup if ever desired.
-Tests required: alternating-provider upserts leave INDEX fields stable;
-non-INDEX upserts unchanged; raw provider symbols present in mapping meta.
+Governing policy: Addendum 2, A2.2 — a scoped INDEX flip-guard applied in both
+`mergeInstrument()` and `upsertInstrument()` (preserve `canonicalSymbol`/
+`stableIdentifier` only on known-variant flips; FYERS `symDetails` never
+overwrites a non-empty INDEX `displayName`; Upstox `name` authoritative;
+non-INDEX untouched), with the merge-path test specified there. The earlier
+global freeze-on-update proposal is **withdrawn** and must not be implemented.
+Raw provider values are retained per mapping (unchanged): add `exSymbol` to
+FYERS INDEX mapping `sourceMeta` (currently absent) and `name` to Upstox INDEX
+mapping `sourceMeta` (`nativeSymbol` already carries Upstox `trading_symbol`);
+the merge pass copies `exSymbol` into the inserted mapping's meta. Rejected
+alternative: deterministic normalized `canonicalSymbol` in both importers
+(broad change across all 146 INDEX rows and search/display behaviour) — defer
+as separate cleanup if ever desired. Tests required: per A2.2 (alternating-
+provider merge/upsert leaves INDEX fields stable on variant flips; non-INDEX
+unchanged; raw provider symbols present in mapping meta).
 
 ### B3 (F1a) — Taxonomy provenance handling on merge
 Verified: reconciliation (`catalog.ts:120-168`) requires every linked canonical to
@@ -365,7 +367,7 @@ rule, scoped to INDEX instruments in the merge/upsert path
   **both** places — `mergeInstrument()` (`packages/market-core/src/sync/normalize.ts:101-119`
   spreads incoming over existing, overwriting `canonicalSymbol`/`displayName`
   and preserving only isin/exchangeSecurityId/stableIdentifier, then recomputes
-  identity from merged fields at `:120-127`) **and** `upsertInstrument()`
+  identity from merged fields at `:120-136`) **and** `upsertInstrument()`
   (defense in depth). A guard only in `upsertInstrument()` would miss the
   merge-time flip. Implementation must make `mergeInstrument()` INDEX-aware
   (apply the flip-guard/display rule there) and add a merge-path test:
