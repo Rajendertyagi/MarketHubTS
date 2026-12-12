@@ -198,3 +198,18 @@ All must pass; any failure = halt and diagnose before any further operation.
 - Execution: separate explicit approval after plan audit READY.
 - Any deviation during execution (extra refresh, manual repair, restore):
   stop and re-approve.
+
+## Outcome (executed 2026-12-13 IST — PASS)
+
+Executed under owner conditional GO (after 00:00 IST Dec 13) at HEAD `fb82c9b`:
+preflight exact-logic PASS (both providers eligible), verified backup taken,
+single API start (migration `0014` already applied during earlier Stage G
+starts; journal 15 + index present), UPSTOX `eeb179cf` COMPLETED
+18:32:38→18:36:21Z and FYERS `2e350440` COMPLETED 18:36:34→18:39:50Z, both
+0 conflicts / 0 retirements / taxonomy-eligible (identical snapshot hash).
+Pre-stop spot-checks PASS (FINNIFTY SECTORAL, MIDCPNIFTY BROAD_MARKET,
+AXISBANK default BSE=0 vs includeUnmapped BSE present). §5 verification all
+pass: reconciliation **0 issues**, identity drift **139 → 0** (excl. retired),
+F2 stability intact, derivative/tick integrity exact. Evidence preserved in
+`docs/evidence/` (reports, raw verification output, closeout addendum);
+independent audit closed PASS on that evidence. API stopped after checks.

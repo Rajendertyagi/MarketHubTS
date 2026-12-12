@@ -568,9 +568,13 @@ per-step authorization (F1b → F1a → F2). No live operation approved.
   verification: integrity ok, FK 0, duplicates 0, reconciliation exactly the
   1 pre-existing NIFTYNXT50 issue. Pre-application backup preserved in the
   operator tmp dir (`markethub-backup-pre-f1f2-live-2026-12-12.sqlite`).
-- **Pending:** one post-apply live refresh per
-  [`LIVE_REFRESH_PLAN_POST_F1F2_2026-12-12.md`](LIVE_REFRESH_PLAN_POST_F1F2_2026-12-12.md)
-  (plan audit READY; earliest execution 2026-12-13 IST — same-day freshness
-  gate). Expected: FINNIFTY/MIDCPNIFTY/NIFTYFPI/QUALITY30/NIFTY200QUALTY30
-  taxonomy links, NIFTYNXT50 reconciliation cleared, INDEX identity drift
-  healed opportunistically.
+- **Refresh executed 2026-12-13 IST — PASS** (independent audit closed PASS
+  on preserved evidence): UPSTOX `eeb179cf` + FYERS `2e350440` both
+  COMPLETED/COMPLETE, 0 conflicts, 0 retirements, taxonomy-eligible with
+  identical snapshot hash; FINNIFTY/MIDCPNIFTY/NIFTYFPI/QUALITY30/
+  NIFTY200QUALTY30 linked via seed-v2 aliases, reconciliation **0 issues**
+  (NIFTYNXT50 cleared), identity drift **139 → 0** (excl. retired), F2
+  stability intact, migration `0014` applied. Evidence:
+  `docs/evidence/post-refresh-reports-2026-12-13.json`,
+  `docs/evidence/post-refresh-verification-2026-12-13.txt`,
+  `docs/evidence/post-refresh-closeout-addendum-2026-12-13.txt`.
