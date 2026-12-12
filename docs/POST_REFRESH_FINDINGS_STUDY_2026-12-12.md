@@ -1,0 +1,187 @@
+# Findings study — F1 (index identity/taxonomy) & F2 (FYERS BSE stock options)
+Date: 2026-12-12. Read-only study. No code changed, no live DB writes, no refresh.
+Evidence: pinned masters in tmp (`fyers_BSE_FO.json` Dec 11, `upstox_complete.json.gz`),
+live DB read-only queries, importer code, official docs (FYERS, Upstox, NSE, BSE).
+
+## Correction to the audit's F1 framing
+MIDCPNIFTY is **not** a fragment of NIFTY MIDCAP 50. Per NSE official pages and
+`product-scope.ts:7`, MIDCPNIFTY = **NIFTY MIDCAP SELECT** (derivatives underlying,
+1,655 contracts). F1 splits into F1a (MIDCAP 50 split identity) + F1b (seed alias gaps
+for 3 of the 6 approved F&O underlyings).
+
+---
+
+## F1a — NIFTY MIDCAP 50 has two canonicals (identity split, no derivatives)
+
+### Evidence
+- `CODE:NIFTYMIDCAP50` "NIFTY MIDCAP 50" — UPSTOX-only (trading_symbol `NIFTY MIDCAP 50`,
+  name `Nifty Midcap 50` in pinned Upstox BOD), taxonomy-linked `idx-nifty-midcap-50`.
+- `CODE:NIFTYMID50` "NIFTYMID50" — FYERS-only (native `NSE:NIFTYMIDCAP50-INDEX`),
+  taxonomy-linked to the same `idx-nifty-midcap-50`.
+- Root cause in code: FYERS INDEX identity basis = `exSymbol` (`fyers-master.ts:357,381`
+  → `NIFTYMID50`); Upstox basis = `trading_symbol` (`NIFTY MIDCAP 50` → `NIFTYMIDCAP50`).
+  `normIndexCode` (`identity.ts:82`) is plain uppercase-alnum, so the two bases diverge.
+- The other 3 FYERS exSymbol≠symTicker-code cases merge correctly because Upstox
+  trading_symbol equals the FYERS exSymbol short form:
+  BANKNIFTY/NIFTYBANK (2,701 deriv contracts on merged canonical), NIFTY/NIFTY50 (5,231),
+  NIFTYFPI/NIFTYFPI150 (1,157). MIDCAP 50 is the only split (130 FYERS NSE INDEX rows:
+  126 merged + these 4 divergences, 3 merged + 1 split).
+- Neither MIDCAP 50 canonical has derivative contracts, aliases, streaming subs, or
+  historical sync configs (verified). Merge surface = 1 FYERS mapping + taxonomy link
+  (already identical on both).
+
+### Official sources
+- NSE index: NIFTY MIDCAP 50 (nseindia.com indices). No F&O on MIDCAP 50; F&O underlying
+  is MIDCAP SELECT/MIDCPNIFTY (NSE equity-derivatives-nifty-midcap-select page:
+  "The underlying index is NIFTY Midcap Select Index"; NSE circular FAOP67372 table
+  "Nifty Mid Select — MIDCPNIFTY").
+- FYERS Instrument Types appendix (fyers.in/api-docs/v3/api/appendix/instrument-types):
+  exInstType 10 = INDEX (CM). FYERS Symbol Master JSON docs list the public master files.
+- Upstox Instruments docs (upstox.com/developer/api-documentation/instruments):
+  segment `NSE_INDEX`, `instrument_key` = `NSE_INDEX|<name>`.
+
+### Fix (recommended)
+1. Reviewed single-entry variant normalization in shared index identity
+   (`identity.ts` `indexIdentityBasis`): `NIFTYMID50 → NIFTYMIDCAP50`, with evidence
+   comment. Applied via `computeIdentityKey` for both importers — FYERS rows then resolve
+   to the Upstox canonical. Do **not** switch FYERS basis to symTicker code globally:
+   that would split BANKNIFTY/NIFTY/NIFTYFPI (flagship underlyings with derivatives).
+2. Marker-guarded one-time DB merge (0012-style, transactional): move the FYERS current
+   mapping `NSE:NIFTYMIDCAP50-INDEX` to `CODE:NIFTYMIDCAP50`, close the old mapping on
+   `CODE:NIFTYMID50` (valid_to + REMOVED), record a `provider_mapping_transitions` row,
+   retain old canonical historical. Taxonomy link unchanged (same id both sides).
+3. Regression tests: FYERS `NIFTYMID50` exSymbol row + Upstox `NIFTY MIDCAP 50` row →
+   one canonical; BANKNIFTY/NIFTY/NIFTYFPI pairs still merge; merge pass idempotent +
+   rollback on forced failure.
+
+## F1b — FINNIFTY, MIDCPNIFTY, NIFTYFPI canonicals unlinked (seed alias gaps)
+
+### Evidence
+- Taxonomy entries exist: `idx-nifty-financial-services`, `idx-nifty-midcap-select`,
+  `idx-nifty-india-fpi-150`. Seed v1 has **zero** aliases for all three.
+- DB evidence rows (Dec 12 runs): FINNIFTY (FYERS symTicker + Upstox trading_symbol),
+  MIDCPNIFTY (both), NIFTYFPI150/NIFTYFPI (both) — all UNMATCHED.
+- Pinned Upstox BOD NSE_INDEX rows: `FINNIFTY`/`Nifty Fin Service`,
+  `MIDCPNIFTY`/`NIFTY MID SELECT`, `NIFTYFPI`/`Nifty FPI 150`.
+- Canonicals are single merged identities already (both providers map to each);
+  only the taxonomy link is missing. 3 of 6 approved F&O underlyings affected
+  (NIFTY, BANKNIFTY, NIFTYNXT50 are linked).
+
+### Official sources
+- NSE: FINNIFTY underlying = Nifty Financial Services Index
+  (nseindia.com equity-derivatives-finnifty page).
+- NSE circular FAOP75239 contract specs: Symbol `NIFTYFPI`, underlying asset
+  "Nifty India FPI 150 index". NSE equity-derivatives-nifty-india-fpi page likewise.
+- NSE: MIDCPNIFTY underlying = NIFTY Midcap Select (above).
+- NSE contract specifications page lists the six index futures underlyings:
+  Nifty 50, Nifty Bank, Nifty Financial Services, Nifty Midcap Select,
+  Nifty Next 50, Nifty India FPI 150 — matches `product-scope.ts` approved six.
+
+### Fix (recommended)
+Seed v2 (version bump; existing checksum gate requires it) adding verified aliases:
+- `idx-nifty-financial-services`: FYERS symTicker `FINNIFTY`; UPSTOX trading_symbol
+  `FINNIFTY`; UPSTOX name `Nifty Fin Service` (→ NIFTYFINSERVICE)
+- `idx-nifty-midcap-select`: FYERS symTicker `MIDCPNIFTY`; UPSTOX trading_symbol
+  `MIDCPNIFTY`; UPSTOX name `NIFTY MID SELECT` (→ NIFTYMIDSELECT)
+- `idx-nifty-india-fpi-150`: FYERS symTicker `NIFTYFPI150`; UPSTOX trading_symbol
+  `NIFTYFPI`; UPSTOX name `Nifty FPI 150` (→ NIFTYFPI150)
+Each with NSE official source_url + verified_at, exact-normalized matching only
+(no new fuzzy rules). Effect applies on next authorized refresh (evidence MATCHED →
+link set with provenance). No identity change, no DB repair needed.
+
+## F2 — 2,390 FYERS BSE stock-option mappings stale since Nov 27
+
+### Evidence
+- All 2,390 canonicals created 2026-11-27 (pre-WP5I scope fix, Nov 29), FYERS-only ever
+  (0 UPSTOX mappings), 14 underlyings, expiries 2026-12-31…2027-02-25, 0 expired,
+  0 streaming subs. BSE STOCK_FUTURE canonicals: 0.
+- Pinned FYERS BSE_FO master (Dec 11, 8,905 rows): exInstType 15 (OPTSTK) = 2,596 rows
+  across the same 14 stock underlyings (AXISBANK, CANBK, HDFCBANK, ICICIBANK, INDUSINDBK,
+  INFY, ITC, JIOFIN, JSWSTEEL, RELIANCE, SBIN, TATASTEEL, TCS, TITAN). The instruments
+  are real and still listed by FYERS today; the DB count (2,390) is lower because the
+  Nov 27 master had fewer strikes/expiries.
+- Current importer excludes them: product scope (`product-scope.ts:96,110-112` — BSE stock
+  derivatives out of scope, only SENSEX on BSE), FYERS pass-1 BSE EQUITY skip
+  (`fyers-master.ts:367`), `FYERS_COVERAGE` BSE_FO = INDEX_OPTION/INDEX_FUTURE only
+  (`fyers-master.ts:46`), with the deliberate rule (`fyers-master.ts:37-42`) that
+  out-of-scope categories are never retired by reconciliation. Hence mappings frozen
+  current since Nov 27.
+- Upstox BOD BSE_FO underlyings: only FOCIT/SENSEX/BANKEX/SENSEX50 — Upstox lists no
+  BSE stock options. (BANKEX/FOCIT/SENSEX50 index options are likewise out of scope;
+  their mappings were already closed Dec 10/11 — the same end state F2 cleanup reaches.)
+
+### Official sources
+- FYERS Symbol Master JSON docs (fyers.in/api-docs): `BSE_FO_sym_master.json` =
+  "BSE - Equity Derivatives" official file. Instrument Types appendix: 15 = OPTSTK,
+  14 = OPTIDX, 13 = FUTSTK, 11 = FUTIDX, 10 = INDEX.
+- BSE official: Equity Derivatives segment includes stock futures & options
+  (bseindia.com position-limits page "Stock Derivatives Stock Futures & Options";
+  derivatives chain page). So FYERS data is genuine — exclusion is a MarketHubTS
+  product-scope decision (PRODUCT_REQUIREMENTS §4.2), not a data error.
+- Upstox Instruments docs: `BSE_FO` segment exists; pinned BOD shows index-only content.
+
+### Fix options
+- **A (recommended): one-time marker-guarded cleanup.** Close the 2,390 FYERS mappings
+  (valid_to = pass time, status REMOVED) in a transactional, idempotent, rollback-tested
+  startup repair (same pattern as tick correction / DA cleanup). Canonicals, contracts,
+  BSE equity underlyings retained historical. No importer change. Result: no current
+  BSE stock options anywhere — consistent with product scope and with BANKEX/FOCIT
+  treatment. Needs owner authorization to apply to live DB.
+- B: Reverse product scope and import BSE stock derivatives from FYERS (coverage tuples,
+  scope gates, WebUI). Contradicts PRODUCT_REQUIREMENTS §4.2; only on explicit owner
+  product decision. Not recommended.
+- C: Leave stale. Catalog search keeps showing FYERS-current BSE stock options that no
+  refresh corroborates. Not recommended.
+
+## Conditions & safety proofs (required before implementation approval)
+
+### C1 — F1a merge preservation (verified 2026-12-12, read-only)
+Full canonical-reference enumeration for `CODE:NIFTYMID50` + `CODE:NIFTYMIDCAP50`:
+- Mappings: 2 total, both current — 1 FYERS on NIFTYMID50, 1 UPSTOX on NIFTYMIDCAP50.
+- Transitions (old/new): 0 / 0. Aliases: 0. Derivative contracts (as canonical or
+  underlying): 0. Canonicals referencing either as underlying: 0.
+- Identifier history: 5 CURRENT rows (2 on NIFTYMID50, 3 on NIFTYMIDCAP50).
+- Taxonomy evidence: 6 rows (FYERS MATCHED ×2 on NIFTYMID50; UPSTOX MATCHED ×2 +
+  UNMATCHED ×2 on NIFTYMIDCAP50).
+- Streaming subscriptions: 0. Historical sync configs: 0. Historical candles: 0.
+  Candle range notes: 0. Option-chain capture configs: 0.
+Implementation must: remap identifier-history and evidence rows to the survivor
+(0012-style, dedupe on their unique keys), move the FYERS mapping, close the old
+mapping with a transition record, retain the old canonical historical — and **STOP
+(rollback) on any unique-key collision** (identifier current-authoritative index,
+evidence key, mapping current-unique index, transition id). Marker-guarded,
+idempotent, restart-safe; forced-failure rollback test required.
+
+### C2 — F1b alias uniqueness (verified 2026-12-12, read-only)
+- Zero existing `index_taxonomy_alias` rows carry any of the six proposed normalized
+  values (FINNIFTY, NIFTYFINSERVICE, MIDCPNIFTY, NIFTYMIDSELECT, NIFTYFPI, NIFTYFPI150)
+  — no collision with any other taxonomy entry under any provider/field.
+- Target entries exist exactly once each: `idx-nifty-financial-services`
+  (SECTORAL/EQUITY), `idx-nifty-midcap-select` (BROAD_MARKET/EQUITY),
+  `idx-nifty-india-fpi-150` (BROAD_MARKET/EQUITY).
+- Seed import already enforces the (provider, source_field, exchange, segment,
+  normalized_alias) unique tuple and exact `normIndexCode` equality; resolver treats
+  multi-candidate matches as AMBIGUOUS → UNKNOWN (fail-closed). No fuzzy matching
+  is introduced. Implementation must still assert in tests: each new alias resolves
+  to exactly one taxonomy entry and reassigns no previously matched canonical.
+
+### C3 — F2 cleanup selection exactness (verified 2026-12-12, read-only)
+Selection predicate `provider='FYERS' AND valid_to IS NULL AND exchange='BSE'
+AND instrument_category='STOCK_OPTION'` selects **exactly 2,390** mappings.
+Neighbours that must remain untouched, verified counts:
+- FYERS BSE STOCK_FUTURE current: 0 (nothing to close; predicate still safe).
+- UPSTOX BSE STOCK_OPTION current: 0 (FYERS-only residue).
+- FYERS BSE INDEX_OPTION current (SENSEX scope): 3,742 — must be byte-identical
+  before/after (assert in tests via counts + spot hashes).
+- Distinct underlyings in selection: 14 (matches FYERS OPTSTK master underlyings).
+Implementation must: run in one transaction behind a marker, close only predicate
+rows (valid_to + REMOVED), retain canonicals/contracts/underlyings, prove second
+run selects 0 (idempotent), prove restart after forced failure retries cleanly
+(no marker, no partial closes), and assert SENSEX/index-option counts unchanged.
+
+## Suggested order (each step separately authorized; HOLD until then)
+1. F1b seed v2 aliases (code/data only; links land on next authorized refresh).
+2. F1a identity variant + merge repair (code + marker-guarded DB pass; tests first).
+3. F2 cleanup pass (marker-guarded DB pass; tests first).
+Independent audit after each, per standing workflow. No live DB application or refresh
+without separate approval.
