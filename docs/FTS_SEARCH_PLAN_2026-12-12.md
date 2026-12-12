@@ -353,21 +353,23 @@ and Option D (keep LIKE) applies. No custom SQLite build is in scope.
 - **Short-query cliff:** 1–2-char searches stay on the slow LIKE path (§5.3). Accepted
   explicitly; revisit only with a semantics-preserving design.
 
-## 10. Open owner decisions
+## 10. Owner decisions (2026-12-12)
 
-1. **Non-ASCII folding (§2.1):** accept the measured trigram divergence for non-ASCII text
+1. **Non-ASCII folding (§2.1): DECIDED — accept the documented, measured behavior**
    (stored U+00C9 `CAFÉ`: U+00C9 query matches, U+00E9 query and unaccented `CAFE` do not —
    neither broader nor narrower than `lower()` in any simple sense; zero live non-ASCII rows
-   today), or require exact `lower()` parity for non-ASCII (which would block Option A for
-   such data)? Recommended: accept with the §7 parity matrix documenting the measured
-   behavior case-by-case; revisit if non-ASCII data ever appears.
-2. **<3-char fallback:** accept that 1–2-char queries keep LIKE performance (~40–125 ms)?
-   Recommended: yes.
-3. **Refresh overhead budget:** accept up to ~3 s additional per refresh (to be confirmed
-   on-disk, §6.4), or set a hard budget that would force a deferred-rebuild design?
-4. **Index size:** accept the measured on-disk delta (§6.1) for the trigram index?
-5. **Ordering:** confirm `canonical_id` order with no relevance ranking (recommended; ranking
-   would be a separate product decision touching MCP/WebUI contracts).
+   today), documented case-by-case in the §7 parity matrix; revisit if non-ASCII data ever
+   appears.
+2. **<3-char fallback: DECIDED — keep LIKE fallback** for 1–2-char queries (~40–125 ms
+   accepted).
+3. **Refresh overhead budget: DECIDED — maximum 5% of baseline refresh/apply time**,
+   measured on a DB copy (§6.4). Exceeding the budget is a hard stop gate for Option A.
+4. **Index size: DECIDED — defer** until the on-disk measurement (§6.1) exists; accept or
+   reject then.
+5. **Ordering: DECIDED — preserve `canonical_id` order; no relevance ranking.**
+
+Implementation remains unauthorized until separate approval; FTS must still
+pass its on-disk performance and index-size gates (§6).
 
 ## Appendix — measurement method
 

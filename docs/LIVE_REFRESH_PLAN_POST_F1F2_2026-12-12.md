@@ -42,9 +42,16 @@ Current live state (verified 2026-12-12 post-apply, readonly):
 - Integrity ok, FK 0, duplicate current groups 0, canonicals 99,641,
   contracts 99,263.
 - Reconciliation: exactly 1 issue (pre-existing NIFTYNXT50, see §1.2).
-- Code HEAD includes F1b `1dff461`, F1a `dcf3ce6`, F2 `05c597a`, QUALITY30
-  def fix `1e52bd8` (push of `1e52bd8` may still be pending network retry —
-  confirm `git status` clean/ahead-0 before execution; local code is what runs).
+- Code HEAD `d064fdb` includes F1b `1dff461`, F1a `dcf3ce6`, F2 `05c597a`,
+  QUALITY30 def fix `1e52bd8`, Phase 1 optimizations `bf7900e` (incl. migration
+  `0014`), MCP SDK 2.5.0 `a297a87`, Phase 3 `ac78a1f`, and the Stage G standing
+  activation `8d4e968` (Upstox streaming + M5 reads live). Confirm
+  `git status` clean/ahead-0 before execution; local code is what runs.
+- **Migration `0014` is pending on the live DB** (journal has 15 entries;
+  live DB applied 14 through `0013`; `catalog_sync_runs_latest_eligible_idx`
+  absent). API startup runs `runMigrations()`, so starting the API **will
+  apply 0014** (additive composite index, Phase-1-audited) as an expected
+  startup side effect — verified in §5.
 
 Preconditions checklist:
 
@@ -74,16 +81,21 @@ copy). This is the rollback point for the refresh (§6).
 ### 3.2 Start API (triggers startup refresh sequence)
 
 `bun run dev:api` in a background shell. Expected startup sequence (observed
-2026-12-12): DB ready → migrations/repair passes skip via markers → listening
+2026-12-12): DB ready → migrations (pending `0014` applies) / repair passes
+skip via markers → listening
 → ownership RESUME/RESERVED → refreshes → `catalog_master_refresh`
 REFRESHED/COMPLETED log per provider. Both providers are kicked off at
 startup and serialized by the child-manager queue + executor chain (observed
 Upstox first) — not a hard-coded sequential loop.
 **Startup side effects (acknowledge at execution approval):** starting the API
-also starts the FYERS live streaming driver (mode `live`, configured
-credentials/appId) and the streaming coordinator, plus the Upstox runtime
-(driver locked) — possible credential/network/stream activity unrelated to
-the catalog refresh. This matches how the 2026-12-12 refreshes were executed.
+starts **both** live streaming drivers (Upstox live under the Stage G standing
+activation `8d4e968` with the saved analytics token; FYERS live-composed with
+its stale daily token — expected auth errors only) plus the streaming
+coordinator and the live M5 read services (on-demand/futures-chain) —
+possible credential/network/stream activity unrelated to the catalog refresh.
+Startup also applies pending migration `0014` (additive index) via
+`runMigrations()`. This matches how the 2026-12-12 refreshes were executed,
+except Upstox is now live-standing rather than locked.
 If `SKIPPED/ALREADY_REFRESHED_TODAY` is observed for either provider, the
 freshness precondition was violated: stop, do not retry same IST day.
 Reference durations: Upstox ≈ 2 min, FYERS ≈ 3–4 min. Budget 15 minutes total.
@@ -126,7 +138,8 @@ All must pass; any failure = halt and diagnose before any further operation.
    taxonomy-evidence eligible, snapshot hash present. Record counts
    (received/upserted/retirements/conflicts by type+field).
 2. **Integrity:** `integrity_check = ok`, FK violations 0, duplicate current
-   mapping groups 0.
+   mapping groups 0. Migration `0014` applied during startup: journal count
+   15 and `catalog_sync_runs_latest_eligible_idx` present in `sqlite_master`.
 3. **Taxonomy links:** FINNIFTY, MIDCPNIFTY, NIFTYFPI, QUALITY30 survivor,
    NIFTY200QUALTY30 linked to the §1.1 entries with provenance = new runs;
    MIDCAP50 survivor link retained; retired canonicals still unlinked.

@@ -302,6 +302,20 @@ ineligible run, one RUNNING run, canonicals referencing the oldest eligible run:
 6. **Migration 0014:** confirm applying the pending latest-eligible index to the live DB is
    scheduled before/with retention implementation (§4)?
 
+### Owner decisions (2026-12-12)
+
+1. **K = 2** eligible runs kept per `(provider, source, scope)` tuple.
+2. **Days backstop: none** — pure run-count rule.
+3. **Vehicle: explicit operator CLI only** (no settings-driven class in v1).
+4. **Run rows: kept indefinitely** — no run-row pruning; `conflicts_json` preserved verbatim.
+5. **Review thresholds (trigger review only, never automatic deletion):** 50,000 evidence
+   rows; 1 MB per single `conflicts_json`; 30 evidence runs per tuple.
+6. **Migration 0014:** applies on next API startup/migrate (already scheduled via the
+   live-refresh plan startup); retention implementation must re-verify its presence.
+
+Implementation remains unauthorized until separate approval; these decisions
+establish direction only.
+
 ## Appendix — measurement method
 
 Read-only `bun:sqlite` queries against `data/markethub.sqlite` (2026-12-12): evidence counts by
