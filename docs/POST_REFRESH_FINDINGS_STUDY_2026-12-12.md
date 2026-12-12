@@ -310,3 +310,98 @@ pagination errors).
 F1b (seed v2 + deployment) → F1a (variant + field policy + merge pass) →
 F2 (cleanup + search policy). Each test-first, separately authorized,
 independently audited. No implementation or live operation approved yet.
+
+---
+
+## Addendum 2 — re-audit corrections (supersedes conflicting wording above)
+
+Independent re-audit verdict on Addendum 1: **NOT READY (close)** — findings and
+C1–C3 evidence verified exact, but three major and three minor gaps remained.
+This addendum corrects them. Where it conflicts with earlier sections, this
+addendum governs. Full canonical IDs are used from here on:
+`cat:v1|NSE|INDEX|INDEX|CODE:NIFTYMID50` (FYERS-side, to be retired) and
+`cat:v1|NSE|INDEX|INDEX|CODE:NIFTYMIDCAP50` (survivor).
+
+### A2.1 (Major 1) — F1a mapping mutation: close + insert (single correct mutation)
+The single correct mutation for the FYERS mapping `NSE:NIFTYMIDCAP50-INDEX` is
+**close + insert**, matching established transition semantics
+(`transitionMapping()` close/insert path, `catalog.ts:408-456`):
+1. Close the current row on `CODE:NIFTYMID50` with `valid_to = effectiveAt`
+   (history preserved; the row truthfully records FYERS mapped to the old
+   canonical until merge time).
+2. Insert a new current mapping on the survivor with
+   `validFrom = effectiveAt`, `validTo = NULL`, carrying the FYERS raw values
+   (`exSymbol` copied into `sourceMeta` per B2).
+3. Insert the `IDENTITY_MERGE` transition row (A2.4) in the same transaction.
+An in-place `canonical_id` update of the existing row is **rejected**: it
+rewrites history (the row would falsely claim FYERS mapped to the survivor
+since 2026-12-10) and violates condition C1 (preserve mapping history).
+Old canonical cleanup: retained historical, taxonomy link + provenance cleared
+(B3), no mapping remains current on it. This supersedes F1a step 2's
+"move/close" wording and B4's ambiguous mutation description.
+
+### A2.2 (Major 2) — B2 narrowed to an INDEX flip-guard (supersedes global freeze)
+The global freeze-on-update proposed in B2 is withdrawn as too broad. Replacement
+rule, scoped to INDEX instruments in `upsertInstrument()`:
+- `canonicalSymbol` / `stableIdentifier`: preserve the existing row's value when
+  the incoming value's variant-normalized form (`normIndexCode` after the F1a
+  variant map) equals the existing value's variant-normalized form — i.e. only
+  known-variant flips are suppressed. A genuinely different value (different
+  normalized form) implies a different identity basis and therefore a different
+  `identityKey`/`canonicalId` (new row), never an overwrite of this row — so
+  legitimate renames are unaffected by construction.
+- `displayName`: FYERS `symDetails` never overwrites a non-empty existing INDEX
+  `displayName` (observed FYERS value for the retired canonical is the generic
+  string `INDEX`); Upstox `name` remains authoritative and may update.
+- All other fields update normally; non-INDEX instruments are untouched.
+- `apply.ts` merge/enrichment path (`apply.ts:520-568`) interaction: the guard
+  sits inside `upsertInstrument()`, so enriched INDEX values pass through the
+  same flip-guard; implementation must add a test that apply-path INDEX upserts
+  with variant symbols preserve existing fields while non-INDEX enrichment is
+  unchanged. Accepted residual risk (documented): within one identity, the
+  first writer's `canonicalSymbol` string form wins — intended, since raw
+  per-provider forms remain in mapping metadata.
+
+### A2.3 (Major 3) — B6 concrete contract touchpoints (supersedes B6 list)
+The default-current-mapping search change applies to **all** surfaces
+simultaneously (intended parity, now stated explicitly). Every surface below
+must either thread `includeUnmapped` or be covered by a parity test proving the
+new default:
+- Repository: `searchInstruments()` (`catalog.ts:868-919`) + `CatalogRepository`
+  interface (`packages/market-core/src/types.ts:121`).
+- API REST: `apps/api/src/catalog-routes.ts:33-112` (route schema/params).
+- MCP core: `packages/mcp-core/src/services.ts:195` (`searchCatalog` signature),
+  `packages/mcp-core/src/tools.ts:65-80` (`catalog_search` tool),
+  `packages/mcp-core/src/resources.ts:99`.
+- API in-process MCP: `apps/api/src/mcp-services.ts:67`.
+- STDIO MCP client: `apps/mcp-server/src/services.ts:32-45` (passes only
+  text/limit/cursor to `/api/catalog/search` today).
+- WebUI: `apps/web/src/lib/catalog.ts` (gate/query builder),
+  `components/InstrumentPicker.tsx`, `components/SubscriptionPanel.tsx`.
+Tests required per surface: default excludes unmapped; `includeUnmapped`
+restores; SENSEX options present by default; pagination correct with the SQL
+`EXISTS` condition (no post-filtering).
+
+### A2.4 (Minor) — B1/B4 wording corrections
+- B1: `SUPPORTED_TAXONOMY_SEED_VERSION` is currently **declarative and unused**
+  (declared `taxonomy-seed.ts:24`, referenced nowhere). The real gates are the
+  default path/env resolution (`:33-58`), downgrade rejection, and the
+  same-version checksum gate. Deployment therefore = update
+  `DEFAULT_TAXONOMY_SEED_PATH` to `data/index-taxonomy-seed-v2.json` (and bump
+  or remove the constant for honesty — documentary only, not enforcement).
+- B4 precedent: the 0012 repair **updates existing** transition rows; it does
+  not INSERT new ones. The merge pass's direct INSERT is new but follows the
+  same table/transaction/deterministic-id pattern, with collision-STOP
+  precedented by `MIGRATION_0012_TRANSITION_ID_COLLISION`. To coexist
+  consistently, `transition_id` uses the 0012-style prefix:
+  `markethub-transition-v1:<sha256("IDENTITY_MERGE|FYERS|NSE:NIFTYMIDCAP50-INDEX|<old>|<new>")>`.
+- Evidence remap safety (for the plan): the evidence unique key is
+  `(runId, provider, nativeId, sourceField)` — `canonicalId` is not in the key
+  (`schema.ts:361`), and the FK is `ON UPDATE cascade`; remapping FYERS evidence
+  to the survivor cannot collide with Upstox evidence (different provider).
+  STOP if any key collision is nevertheless found.
+
+### A2.5 — Status
+With Addendum 2, the study is submitted for re-audit. Implementation remains
+**HOLD** pending that verdict and separate per-step authorization
+(F1b → F1a → F2). No live operation approved.
