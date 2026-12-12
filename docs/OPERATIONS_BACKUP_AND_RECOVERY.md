@@ -29,7 +29,7 @@
 - Migration `0012_fyers_index_repair` is a journal marker; the data repair runs as a TypeScript companion pass on startup (`repair0012` in `packages/database/src/index.ts`), marker-gated in `app_meta` and fail-closed.
 - When contract-less stale FYERS index derivatives are present, FREE rows are reconstructed from the pinned FYERS symbol masters. The master directory is resolved from the `fyersMasterDir` option, then `MARKETHUB_FYERS_MASTER_DIR` (see `.env.example`), then the repo-relative default `data/fyers-masters/`. There is no developer-machine absolute fallback.
 - If a required master file is missing, startup fails closed with `MIGRATION_0012_MASTER_MISSING` and no repair writes occur. Remedy: set `MARKETHUB_FYERS_MASTER_DIR` to the directory containing `fyers_NSE_FO.json` / `fyers_BSE_FO.json` (and the CM masters), or place the pinned masters in `data/fyers-masters/`, then restart. A hash mismatch likewise fails closed (`MIGRATION_0012_MASTER_HASH_MISMATCH`).
-- The taxonomy seed import (`bun run db:seed-taxonomy`) resolves its path from an explicit argument, then `MARKETHUB_TAXONOMY_SEED_PATH`, then the repo-relative default `data/index-taxonomy-seed-v1.json`; a missing file fails closed.
+- The taxonomy seed import (`bun run db:seed-taxonomy`) resolves its path from an explicit argument, then `MARKETHUB_TAXONOMY_SEED_PATH`, then the repo-relative default `data/index-taxonomy-seed-v2.json`; a missing file fails closed.
 
 ### 2.2b Upstox tick resolution, 0012 merge semantics, and historical `conflicts_json`
 

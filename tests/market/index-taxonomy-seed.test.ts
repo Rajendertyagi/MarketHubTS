@@ -13,9 +13,13 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DEFAULT_TAXONOMY_SEED_PATH,
+  SUPPORTED_TAXONOMY_SEED_VERSION,
   TAXONOMY_SEED_META_KEYS,
+  TAXONOMY_SEED_PATH_ENV,
   TaxonomySeedError,
   assertSchemaCurrent,
+  computeTaxonomySeedChecksum,
   defaultMigrationsFolder,
   importTaxonomySeedFromFile,
   openDatabase,
@@ -55,6 +59,14 @@ function withChecksum(payload: Record<string, unknown>): string {
 function writeSeed(dir: string, payload: Record<string, unknown>, name = "seed.json"): string {
   const path = join(dir, name);
   writeFileSync(path, withChecksum(payload), "utf8");
+  return path;
+}
+
+/** Writes a seed payload checksummed via the production `computeTaxonomySeedChecksum`. */
+function writeSeedWithProductionChecksum(dir: string, payload: Record<string, unknown>, name = "seed.json"): string {
+  const path = join(dir, name);
+  const checksum = computeTaxonomySeedChecksum(payload);
+  writeFileSync(path, JSON.stringify({ ...payload, checksum }), "utf8");
   return path;
 }
 
@@ -220,18 +232,19 @@ describe("index taxonomy seed import (Stage 2)", () => {
     }
   });
 
-  test("imports the real v1 seed artifact (161/181) when present", () => {
+  test("imports the real v2 seed artifact (161/200) when present", () => {
     const seedPath = resolveTaxonomySeedPath();
     if (!existsSync(seedPath)) return; // seed is operator-provided (env var or repo-relative data/ default)
     const { dir, handle, sql } = freshDb();
     try {
       const result = importTaxonomySeedFromFile(handle, seedPath, { now: NOW });
+      expect(result.version).toBe(2);
       expect(result.entriesInserted).toBe(161);
-      expect(result.aliasesInserted).toBe(181);
+      expect(result.aliasesInserted).toBe(200);
       expect(count(sql, "index_taxonomy")).toBe(161);
-      expect(count(sql, "index_taxonomy_alias")).toBe(181);
+      expect(count(sql, "index_taxonomy_alias")).toBe(200);
       expect(metaValue(sql, TAXONOMY_SEED_META_KEYS.checksum)).toBe(
-        "sha256:47316e6f598b5c658ab1783efcef4d1c55b69851286cf705955b0b7af1b81b76"
+        "sha256:17bd1b34fb9437836fa25320e8b50812261a35d00ff375eafcbac03da4825e18"
       );
       const oil = sql.query("SELECT official_aliases_json FROM index_taxonomy WHERE taxonomy_id = 'idx-nifty-oil-and-gas-index'").get() as { official_aliases_json: string | null };
       expect(oil.official_aliases_json).toBe('["Nifty Oil and Gas"]');
@@ -240,9 +253,9 @@ describe("index taxonomy seed import (Stage 2)", () => {
       expect(again.entriesInserted).toBe(0);
       expect(again.aliasesInserted).toBe(0);
       expect(again.entriesExisting).toBe(161);
-      expect(again.aliasesExisting).toBe(181);
+      expect(again.aliasesExisting).toBe(200);
       expect(count(sql, "index_taxonomy")).toBe(161);
-      expect(count(sql, "index_taxonomy_alias")).toBe(181);
+      expect(count(sql, "index_taxonomy_alias")).toBe(200);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);
@@ -596,6 +609,112 @@ test("version-gated corrections: newer seed updates and prunes, older seed is re
     const v2b = JSON.parse(JSON.stringify(v2)) as any;
     v2b.entries[0].family = "STRATEGY";
     expect(() => importTaxonomySeedFromFile(handle, writeSeed(dir, v2b, "v2b.json"), { now: LATER })).toThrow(TaxonomySeedError);
+  } finally {
+    closeDatabaseHandle(handle);
+    removeTempDir(dir);
+  }
+});
+
+test("default taxonomy seed path resolves to data/index-taxonomy-seed-v2.json", () => {
+  const previous = process.env[TAXONOMY_SEED_PATH_ENV];
+  delete process.env[TAXONOMY_SEED_PATH_ENV];
+  try {
+    expect(DEFAULT_TAXONOMY_SEED_PATH).toBe("data/index-taxonomy-seed-v2.json");
+    expect(SUPPORTED_TAXONOMY_SEED_VERSION).toBe(2);
+    const resolved = resolveTaxonomySeedPath();
+    expect(resolved.endsWith(join("data", "index-taxonomy-seed-v2.json"))).toBe(true);
+  } finally {
+    if (previous === undefined) delete process.env[TAXONOMY_SEED_PATH_ENV];
+    else process.env[TAXONOMY_SEED_PATH_ENV] = previous;
+  }
+});
+
+function v2PayloadWithAdditionalAliases(v1: Record<string, unknown>): Record<string, any> {
+  const v2 = JSON.parse(JSON.stringify(v1)) as Record<string, any>;
+  v2.version = 2;
+  v2.aliases.push(
+    {
+      taxonomyId: "idx-alpha",
+      provider: "UPSTOX",
+      sourceField: "name",
+      exchange: "NSE",
+      providerSegment: "NSE_INDEX",
+      alias: "Alpha Alt",
+      normalizedAlias: "ALPHAALT",
+      sourceUrl: "https://example.test/upstox",
+      verifiedAt: "2026-12-09"
+    },
+    {
+      taxonomyId: "idx-beta",
+      provider: "FYERS",
+      sourceField: "exSymName",
+      exchange: "10",
+      providerSegment: "10",
+      alias: "BETAALT",
+      normalizedAlias: "BETAALT",
+      sourceUrl: "https://example.test/fyers",
+      verifiedAt: "2026-12-08"
+    }
+  );
+  v2.counts = { entries: 2, aliases: 4 };
+  return v2;
+}
+
+test("v1 to v2 upgrade inserts exactly the added aliases and updates stored version/checksum", () => {
+  const { dir, handle, sql } = freshDb();
+  try {
+    const v1 = syntheticPayload();
+    const first = importTaxonomySeedFromFile(handle, writeSeedWithProductionChecksum(dir, v1, "v1.json"), { now: NOW });
+    expect(first.version).toBe(1);
+    expect(count(sql, "index_taxonomy_alias")).toBe(2);
+
+    const v2 = v2PayloadWithAdditionalAliases(v1);
+    const upgraded = importTaxonomySeedFromFile(handle, writeSeedWithProductionChecksum(dir, v2, "v2.json"), { now: LATER });
+    expect(upgraded.version).toBe(2);
+    expect(upgraded.entriesInserted).toBe(0);
+    expect(upgraded.entriesExisting).toBe(2);
+    expect(upgraded.entriesUpdated).toBe(0);
+    expect(upgraded.aliasesInserted).toBe(2);
+    expect(upgraded.aliasesExisting).toBe(2);
+    expect(upgraded.aliasesUpdated).toBe(0);
+    expect(upgraded.aliasesPruned).toBe(0);
+    expect(count(sql, "index_taxonomy")).toBe(2);
+    expect(count(sql, "index_taxonomy_alias")).toBe(4);
+    // Original rows are unmodified.
+    expect(sql.query("SELECT official_name FROM index_taxonomy WHERE taxonomy_id = 'idx-alpha'").get()).toEqual({ official_name: "ALPHA INDEX" });
+    expect(sql.query("SELECT COUNT(*) AS n FROM index_taxonomy_alias WHERE normalized_alias IN ('ALPHA', 'BETA', 'ALPHAALT', 'BETAALT')").get()).toEqual({ n: 4 });
+    // Stored provenance now describes v2.
+    expect(metaValue(sql, TAXONOMY_SEED_META_KEYS.version)).toBe("2");
+    expect(metaValue(sql, TAXONOMY_SEED_META_KEYS.checksum)).toBe(upgraded.checksum);
+    expect(upgraded.checksum).not.toBe(first.checksum);
+  } finally {
+    closeDatabaseHandle(handle);
+    removeTempDir(dir);
+  }
+});
+
+test("downgrade from v2 to v1 is rejected after a v2 import", () => {
+  const { dir, handle, sql } = freshDb();
+  try {
+    const v1 = syntheticPayload();
+    importTaxonomySeedFromFile(handle, writeSeedWithProductionChecksum(dir, v1, "v1.json"), { now: NOW });
+    const v2 = v2PayloadWithAdditionalAliases(v1);
+    const upgraded = importTaxonomySeedFromFile(handle, writeSeedWithProductionChecksum(dir, v2, "v2.json"), { now: LATER });
+    expect(metaValue(sql, TAXONOMY_SEED_META_KEYS.version)).toBe("2");
+
+    let caught: unknown;
+    try {
+      importTaxonomySeedFromFile(handle, writeSeedWithProductionChecksum(dir, v1, "v1-again.json"), { now: LATER });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(TaxonomySeedError);
+    expect((caught as TaxonomySeedError).code).toBe("SEED_DOWNGRADE");
+    // Nothing changed.
+    expect(count(sql, "index_taxonomy")).toBe(2);
+    expect(count(sql, "index_taxonomy_alias")).toBe(4);
+    expect(metaValue(sql, TAXONOMY_SEED_META_KEYS.version)).toBe("2");
+    expect(metaValue(sql, TAXONOMY_SEED_META_KEYS.checksum)).toBe(upgraded.checksum);
   } finally {
     closeDatabaseHandle(handle);
     removeTempDir(dir);

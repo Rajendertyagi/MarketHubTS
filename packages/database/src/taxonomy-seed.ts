@@ -21,16 +21,23 @@ import { appMeta, indexTaxonomy, indexTaxonomyAlias } from "./schema";
  * this local file format is not warranted.
  */
 
-export const SUPPORTED_TAXONOMY_SEED_VERSION = 1;
+/**
+ * Declarative/documentation only: the currently deployed taxonomy seed
+ * revision. This constant is not an enforcement gate. Enforcement is the
+ * downgrade rejection and the same-version checksum gate in
+ * `importTaxonomySeed`, plus the parser's positive-integer version check
+ * in `parseTaxonomySeed`.
+ */
+export const SUPPORTED_TAXONOMY_SEED_VERSION = 2;
 
 /**
- * Default seed location: repo-relative `data/index-taxonomy-seed-v1.json`.
+ * Default seed location: repo-relative `data/index-taxonomy-seed-v2.json`.
  * No developer-machine absolute paths are baked in. Operators place the
  * (externally curated, see CATALOG_COMPLETENESS_PLAN WP4 licensing note)
  * seed file there, pass an explicit path, or set
  * MARKETHUB_TAXONOMY_SEED_PATH; otherwise the import fails closed.
  */
-export const DEFAULT_TAXONOMY_SEED_PATH = "data/index-taxonomy-seed-v1.json";
+export const DEFAULT_TAXONOMY_SEED_PATH = "data/index-taxonomy-seed-v2.json";
 
 export const TAXONOMY_SEED_PATH_ENV = "MARKETHUB_TAXONOMY_SEED_PATH";
 

@@ -4,7 +4,7 @@ import { assertSchemaCurrent, importTaxonomySeedFromFile, resolveTaxonomySeedPat
 // Offline taxonomy seed import (Stage 2). Usage:
 //   bun run db:seed-taxonomy [seed-path]
 // Path resolution: explicit argument, then MARKETHUB_TAXONOMY_SEED_PATH,
-// then the repo-relative default data/index-taxonomy-seed-v1.json; a
+// then the repo-relative default data/index-taxonomy-seed-v2.json; a
 // missing file fails closed. The command never applies migrations:
 // it requires the schema to be current and stops otherwise (run `bun run db:migrate`
 // first, which is a separate authorized step). MARKETHUB_DB_PATH selects the DB.
