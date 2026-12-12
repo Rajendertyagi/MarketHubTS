@@ -24,11 +24,13 @@ for 3 of the 6 approved F&O underlyings).
 - The other 3 FYERS exSymbol≠symTicker-code cases merge correctly because Upstox
   trading_symbol equals the FYERS exSymbol short form:
   BANKNIFTY/NIFTYBANK (2,701 deriv contracts on merged canonical), NIFTY/NIFTY50 (5,231),
-  NIFTYFPI/NIFTYFPI150 (1,157). MIDCAP 50 is the only split (130 FYERS NSE INDEX rows:
-  126 merged + these 4 divergences, 3 merged + 1 split).
+  NIFTYFPI/NIFTYFPI150 (1,157). MIDCAP 50 is one of two splits (130 FYERS NSE INDEX rows:
+  126 merged + these 4 divergences, 3 merged + 1 split; the second split,
+  QUALITY30, is folded into F1a by Addendum 3, A3.2).
 - Neither MIDCAP 50 canonical has derivative contracts, aliases, streaming subs, or
-  historical sync configs (verified). Merge surface = 1 FYERS mapping + taxonomy link
-  (already identical on both).
+  historical sync configs (verified). Merge surface per C1 enumeration: 2 mappings
+  (1 FYERS current, 1 UPSTOX current), 5 identifier-history rows, 6 evidence rows,
+  0 contracts/aliases/subs/configs/candles.
 
 ### Official sources
 - NSE index: NIFTY MIDCAP 50 (nseindia.com indices). No F&O on MIDCAP 50; F&O underlying
@@ -89,7 +91,7 @@ Seed v2 (version bump; existing checksum gate requires it) adding verified alias
   `MIDCPNIFTY`; UPSTOX name `NIFTY MID SELECT` (→ NIFTYMIDSELECT)
 - `idx-nifty-india-fpi-150`: FYERS symTicker `NIFTYFPI150`; UPSTOX trading_symbol
   `NIFTYFPI`; UPSTOX name `Nifty FPI 150` (→ NIFTYFPI150)
-Each with NSE official source_url + verified_at, exact-normalized matching only
+Each with verified_at, exact-normalized matching only
 (no new fuzzy rules). Effect applies on next authorized refresh (evidence MATCHED →
 link set with provenance). No identity change, no DB repair needed.
 
@@ -161,8 +163,10 @@ evidence key, mapping current-unique index, transition id). Marker-guarded,
 idempotent, restart-safe; forced-failure rollback test required.
 
 ### C2 — F1b alias uniqueness (verified 2026-12-12, read-only)
-- Zero existing `index_taxonomy_alias` rows carry any of the six proposed normalized
-  values (FINNIFTY, NIFTYFINSERVICE, MIDCPNIFTY, NIFTYMIDSELECT, NIFTYFPI, NIFTYFPI150)
+- Zero existing `index_taxonomy_alias` rows carry any of the twelve proposed
+  normalized values (FINNIFTY, NIFTYFINSERVICE, MIDCPNIFTY, NIFTYMIDSELECT,
+  NIFTYFPI, NIFTYFPI150, NIFTY, BANKNIFTY, NIFTYNXT50, NIFTYQUALITY30,
+  NIFTY100QUALTY30, NIFTY200QUALTY30)
   — no collision with any other taxonomy entry under any provider/field.
 - Target entries exist exactly once each: `idx-nifty-financial-services`
   (SECTORAL/EQUITY), `idx-nifty-midcap-select` (BROAD_MARKET/EQUITY),
@@ -211,9 +215,10 @@ integer version (`:183-188`); checksum is SHA-256 over
 `JSON.stringify(payload without checksum)` (`:140-143,171-178`).
 Complete v2 seed generated and verified (external file, per WP4 design):
 `index-taxonomy-seed-v2.json`, checksum
-`sha256:eed5363efd7efb4f81b3a880b05b8159a6eff3499bd976546492da57811e6c4a`,
-161 entries (byte-identical to v1) and 190 aliases (v1's 181 byte-identical, plus
-exactly these 9, provider-master URLs as evidence):
+`sha256:17bd1b34fb9437836fa25320e8b50812261a35d00ff375eafcbac03da4825e18`,
+161 entries (byte-identical to v1) and 200 aliases (v1's 181 byte-identical, plus
+exactly these 19, provider-master URLs as evidence; entries carry NSE-official
+source_urls, aliases carry provider-master URLs):
 
 | taxonomyId | provider/field | alias → normalized | sourceUrl |
 |---|---|---|---|
@@ -226,6 +231,16 @@ exactly these 9, provider-master URLs as evidence):
 | idx-nifty-india-fpi-150 | FYERS/symTicker | NIFTYFPI150 → NIFTYFPI150 | (FYERS master URL above) |
 | idx-nifty-india-fpi-150 | UPSTOX/trading_symbol | NIFTYFPI → NIFTYFPI | (Upstox master URL above) |
 | idx-nifty-india-fpi-150 | UPSTOX/name | Nifty FPI 150 → NIFTYFPI150 | (Upstox master URL above) |
+| idx-nifty-next-50 | FYERS/symTicker | NIFTYNXT50 → NIFTYNXT50 | (FYERS master URL above) |
+| idx-nifty-50 | UPSTOX/trading_symbol | NIFTY → NIFTY | (Upstox master URL above) |
+| idx-nifty-bank | UPSTOX/trading_symbol | BANKNIFTY → BANKNIFTY | (Upstox master URL above) |
+| idx-nifty-next-50 | UPSTOX/trading_symbol | NIFTYNXT50 → NIFTYNXT50 | (Upstox master URL above) |
+| idx-nifty100-quality-30 | FYERS/symTicker | NIFTYQUALITY30 → NIFTYQUALITY30 | (FYERS master URL above) |
+| idx-nifty100-quality-30 | UPSTOX/trading_symbol | NIFTY100 QUALTY30 → NIFTY100QUALTY30 | (Upstox master URL above) |
+| idx-nifty100-quality-30 | UPSTOX/name | NIFTY100 Qualty30 → NIFTY100QUALTY30 | (Upstox master URL above) |
+| idx-nifty200-quality-30 | FYERS/symTicker | NIFTY200QUALTY30 → NIFTY200QUALTY30 | (FYERS master URL above) |
+| idx-nifty200-quality-30 | UPSTOX/trading_symbol | NIFTY200 QUALTY30 → NIFTY200QUALTY30 | (Upstox master URL above) |
+| idx-nifty200-quality-30 | UPSTOX/name | NIFTY200 Qualty30 → NIFTY200QUALTY30 | (Upstox master URL above) |
 
 Deployment decision required at F1b implementation: update
 `DEFAULT_TAXONOMY_SEED_PATH` to `data/index-taxonomy-seed-v2.json` as a deliberate
@@ -233,7 +248,7 @@ code change (env override `MARKETHUB_TAXONOMY_SEED_PATH` unchanged; the
 `SUPPORTED_TAXONOMY_SEED_VERSION` constant is declarative only — see A2.4);
 file location stays external per WP4 licensing design unless the owner directs
 a committed artifact (tick-resolution precedent). Tests required: v2 validates (checksum/counts/normalized equality/
-tuple uniqueness); v1→v2 upgrade adds exactly 9 aliases and modifies/removes
+tuple uniqueness); v1→v2 upgrade adds exactly 19 aliases and modifies/removes
 none; same-version checksum gate and downgrade rejection intact.
 
 ### B2 (F1a) — Canonical-field overwrite: provider-neutral field policy required
@@ -431,3 +446,108 @@ restores; SENSEX options present by default; pagination correct with the SQL
 With Addendum 2, the study is submitted for re-audit. Implementation remains
 **HOLD** pending that verdict and separate per-step authorization
 (F1b → F1a → F2). No live operation approved.
+
+---
+
+## Addendum 3 — subq-savant audit corrections (blocking B-1, majors M-1/M-2, minors)
+
+Independent audit by `opencode/subq-savant-1.4-free#max` at `f3adce7`: **NOT READY**.
+F2 and (with corrections) F1b sound; F1a as designed was unsafe. All load-bearing
+numbers were independently reproduced by that audit. This addendum governs where
+it conflicts with earlier text.
+
+### A3.1 (Blocking B-1) — Merge-time INDEX identity: stableIdentifier token adoption
+Verified defect: `mergeInstrument()` prefers the **incoming** `stableIdentifier`
+(`normalize.ts:110`) and recomputes identity from it (`:120-136`);
+`indexIdentityBasis` prefers `stableIdentifier` over symbol (`identity.ts:86-93`).
+FYERS emits `stableIdentifier=fyToken`, Upstox emits `instrumentKey` — provider
+tokens. Live DB: **143 of 146** INDEX canonicals have `identity_key` CODE suffix ≠
+`canonical_id` suffix (token-derived drift, pre-existing; refreshes work today only
+because each recomputed token identity is owned by the same canonical row).
+Post-merge, a FYERS refresh would recompute the survivor's identity to the retired
+canonical's token identity (`CODE:101000000026014`) and abort with
+`AMBIGUOUS_IDENTITY` (`apply.ts:521-527`). The A2.2 flip-guard (preserve only on
+variant-equal forms) does **not** suppress token adoption, since token ≠ symbol
+forms. Correction (supersedes A2.2's `stableIdentifier` clause; the
+`canonicalSymbol` flip-guard and displayName rule stand):
+1. In `mergeInstrument()`, for INDEX instruments: **never adopt the incoming
+   provider token/instrument key as `stableIdentifier`** — preserve the existing
+   row's `stableIdentifier`.
+2. Identity recompute for INDEX uses the **variant-normalized `canonicalSymbol`**
+   as basis (mirroring the importers), not `stableIdentifier`. This heals drift
+   opportunistically: each INDEX row's `identity_key` converges to symbol form on
+   its next merge (unowned or self-owned; STOP on collision with a different
+   canonical per `apply.ts:521-527`).
+3. Retired canonical disposition: at merge time rewrite its `identity_key` to the
+   deterministic retired form `retired|<old identity_key>` (unique; frees the
+   token identity; `canonicalId` PK unchanged; STOP on collision).
+4. Required test: run real FYERS + Upstox fixture merges **after** the merge pass
+   against the retained retired canonicals — no `AMBIGUOUS_IDENTITY`, identity
+   stable thereafter. Systemic note: full renormalization of all 143 drifted
+   INDEX identity keys happens opportunistically via (2), not by a separate
+   repair; no big-bang rewrite in F1a scope.
+
+### A3.2 (Major M-1) — QUALITY30 is a second split pair, folded into F1a
+Verified: `cat:v1|NSE|INDEX|INDEX|CODE:NIFTYQUALITY30` (FYERS-only, native
+`NSE:NIFTYQUALITY30-INDEX`, exSymbol `NIFTY QUALITY 30`, exSymName
+`NIFTY QUALITY 30-INDEX` in pinned FYERS NSE_CM master) vs
+`cat:v1|NSE|INDEX|INDEX|CODE:NIFTY100QUALTY30` (UPSTOX-only, trading_symbol
+`NIFTY100 QUALTY30` — provider typo missing "I", name `NIFTY100 Qualty30`).
+`CATALOG_COMPLETENESS_PLAN.md:55` already pairs them as the same index
+(127/130 cross-provider match; 3 mismatches incl. this pair and MIDCAP50).
+Taxonomy entry `idx-nifty100-quality-30` ("NIFTY100 QUALITY 30", STRATEGY) exists
+with zero aliases; neither canonical is linked; 0 derivative contracts on either.
+Enumeration: 2 mappings (1 FYERS current, 1 UPSTOX current), 5 CURRENT identifier
+rows (2+3), 6 evidence rows (FYERS UNMATCHED ×2, UPSTOX UNMATCHED ×4),
+0 aliases/subs/configs/candles. Folded into F1a as second variant pair:
+variant `NIFTY100QUALTY30 → NIFTYQUALITY30`, survivor
+`CODE:NIFTYQUALITY30`, same close+insert procedure (A2.1) with provider UPSTOX
+transition row, same A3.1 identity rules, same STOP preflights (exact
+symbol/native assertions; any mismatch aborts). Seed v2 now also carries its
+3 aliases plus the 3 for `idx-nifty200-quality-30` (merged correctly already;
+link-only gap). Owner confirmation of same-index identity is recorded here as
+required at implementation preflight (evidence: WP1 pairing + both masters +
+taxonomy entry with no other candidate canonical).
+
+### A3.3 (Major M-2) — Reconciliation gate scoped to merged pairs
+Verified pre-existing issue: `CODE:NIFTYNXT50` link run `50523775…` (FYERS) holds
+only UNMATCHED evidence; its MATCHED evidence is in the Upstox run — reconciliation
+flags `no_matching_evidence` **today**, untouched by F1a. The B3 gate is therefore
+scoped: post-merge reconciliation must show **no new issues** and zero issues for
+the merged pairs; the pre-existing NIFTYNXT50 issue is recorded here and clears
+after seed v2 (which now includes the FYERS `symTicker NIFTYNXT50` alias) plus one
+authorized FYERS refresh. It is not a merge-pass blocker.
+
+### A3.4 (Minors)
+- **B6 side-effects completed:** default-search exclusion also hides 272 TECHM
+  pre-split stock options (no current mapping, superseded strikes) and 14 BSE
+  equity underlyings (no current mapping, out of scope) — intended, listed here
+  so the behavior change is fully declared.
+- **`IDENTITY_MERGE` vs pending-transition parser:** `loadPendingMappingTransitions()`
+  (`mapping-transitions.ts:102-146`) joins transitions to a **current** mapping on
+  the old canonical and throws `CORRUPT_TRANSITION_EVIDENCE` on schema failure.
+  Invariant: after the merge transaction commits, the current FYERS (resp. UPSTOX
+  for QUALITY30) mapping points at the survivor, so the `IDENTITY_MERGE` row can
+  never be selected. Implementation must state this invariant in code comments
+  and test that the loader returns no `IDENTITY_MERGE` row post-merge. (If the
+  invariant were ever broken, failure is loud/fail-closed, never silent.)
+- **Taxonomy clear call:** clearing via `updateInstrumentTaxonomyLink(id, null)`
+  **without** a runId (or direct write) so both link and provenance are NULL
+  (`catalog.ts:717-737` writes `runId ?? null`).
+- **B5 preflight:** compare `count(distinct canonical_id)` of contract rows
+  against selected canonical count (not joined row counts).
+- **F2 close metadata:** closed mappings record reason/provenance in
+  `source_meta` (e.g. `{outOfScopeCleanup:{reason:"F2_BSE_STOCK_OPTION_OUT_OF_SCOPE", at, marker}}`),
+  matching expiry-retirement auditability.
+- **Transition-id:** formula differs from `computeMappingTransitionId` /
+  `computeTransitionId0012` by domain separation (`IDENTITY_MERGE|…` input);
+  `TRANSITION_ID_RE` is enforced only in descriptor parsing, not direct inserts —
+  pin the exact formula in a unit test.
+- **Citations:** INDEX identity lives in `packages/market-core/src/identity.ts`
+  (not `sync/identity.ts`).
+
+### A3.5 — Status
+Seed v2 regenerated with 19 additions (200 aliases, checksum in B1 above;
+entries and first 181 aliases byte-identical to v1, verified). Study submitted
+for re-audit. Implementation remains **HOLD** pending verdict and separate
+per-step authorization (F1b → F1a → F2). No live operation approved.
