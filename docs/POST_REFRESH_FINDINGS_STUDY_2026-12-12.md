@@ -551,3 +551,26 @@ Seed v2 regenerated with 19 additions (200 aliases, checksum in B1 above;
 entries and first 181 aliases byte-identical to v1, verified). Study submitted
 for re-audit. Implementation remains **HOLD** pending verdict and separate
 per-step authorization (F1b → F1a → F2). No live operation approved.
+
+---
+
+## Outcome (2026-12-12)
+
+- **Audits:** study READY by both `opencode/iceman-free` and
+  `opencode/subq-savant-1.4-free#max` (after Addenda 1–3 corrections).
+- **Implemented + audited READY per step + published:** F1b `1dff461`,
+  F1a `dcf3ce6` (+ QUALITY30 def fix `1e52bd8`), F2 `05c597a`.
+  Full suite 1954 pass / 0 fail; GitHub CI green on `develop`.
+- **Applied live 2026-12-12** (explicit owner authorization): seed v2 imported
+  (+19 aliases, 0 updated/pruned); `db:migrate` applied the F1a identity merge
+  (MIDCAP50 + QUALITY30 pairs, close+insert, `IDENTITY_MERGE` rows) and the F2
+  BSE stock-option cleanup (exactly 2,390 mappings closed). Post-apply
+  verification: integrity ok, FK 0, duplicates 0, reconciliation exactly the
+  1 pre-existing NIFTYNXT50 issue. Pre-application backup preserved in the
+  operator tmp dir (`markethub-backup-pre-f1f2-live-2026-12-12.sqlite`).
+- **Pending:** one post-apply live refresh per
+  [`LIVE_REFRESH_PLAN_POST_F1F2_2026-12-12.md`](LIVE_REFRESH_PLAN_POST_F1F2_2026-12-12.md)
+  (plan audit READY; earliest execution 2026-12-13 IST — same-day freshness
+  gate). Expected: FINNIFTY/MIDCPNIFTY/NIFTYFPI/QUALITY30/NIFTY200QUALTY30
+  taxonomy links, NIFTYNXT50 reconciliation cleared, INDEX identity drift
+  healed opportunistically.
