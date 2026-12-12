@@ -1,0 +1,39 @@
+{
+  "preservedAt": "2026-12-12T18:40:54.658Z",
+  "runs": [
+    {
+      "provider": "UPSTOX",
+      "runId": "eeb179cf-e4d3-4130-945d-3c7f9f38b1b6",
+      "status": "COMPLETED",
+      "completeness": "COMPLETE",
+      "startedAt": "2026-12-12T18:32:38.499Z",
+      "finishedAt": "2026-12-12T18:36:21.998Z",
+      "sourceVersion": "2133ead1e3969a28a502218e1c2ccdb0a81114afd5d9fce2dd12484f1829359e",
+      "sourceObservedAt": "2026-12-12T00:00:31.000Z",
+      "error": null,
+      "countsJson": "{\"instrumentsReceived\":44375,\"instrumentsUpserted\":44375,\"mappingsReceived\":44375,\"mappingsUpserted\":44375,\"retirements\":0,\"aliasesReceived\":0,\"aliasesUpserted\":0,\"identifiersReceived\":0,\"identifiersUpserted\":45659,\"conflicts\":0}",
+      "conflictsJson": "[]",
+      "conflictsLength": 2,
+      "conflictsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "taxonomyEvidenceEligible": 1,
+      "taxonomySnapshotHash": "f2d39c645edc3ef5d39231a50cb69b3d006f6bdb8638f25cc5f1c36cf5c1cd81"
+    },
+    {
+      "provider": "FYERS",
+      "runId": "2e350440-5d62-42a0-884a-17dc3d251b9c",
+      "status": "COMPLETED",
+      "completeness": "COMPLETE",
+      "startedAt": "2026-12-12T18:36:34.607Z",
+      "finishedAt": "2026-12-12T18:39:50.709Z",
+      "sourceVersion": "2ad80ad3e79666574ea3e8e27bf206f0b8d06a3d5bd02a1b98d915443ad7faf3",
+      "sourceObservedAt": "2026-12-11T00:00:00.000Z",
+      "error": null,
+      "countsJson": "{\"instrumentsReceived\":91999,\"instrumentsUpserted\":91999,\"mappingsReceived\":91999,\"mappingsUpserted\":91999,\"retirements\":0,\"aliasesReceived\":0,\"aliasesUpserted\":0,\"identifiersReceived\":0,\"identifiersUpserted\":93260,\"conflicts\":0}",
+      "conflictsJson": "[]",
+      "conflictsLength": 2,
+      "conflictsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "taxonomyEvidenceEligible": 1,
+      "taxonomySnapshotHash": "f2d39c645edc3ef5d39231a50cb69b3d006f6bdb8638f25cc5f1c36cf5c1cd81"
+    }
+  ]
+}
