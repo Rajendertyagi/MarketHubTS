@@ -1,5 +1,6 @@
 export {
   IDENTITY_VERSION,
+  INDEX_CODE_VARIANT_MAP,
   computeIdentityKey,
   computeIdentityKeyFromInstrument,
   isDerivativeCategory,
@@ -7,6 +8,7 @@ export {
   isOptionCategory,
   normalizeAliasKey,
   normalizeAliasValue,
+  normalizeIndexIdentityCode,
   normalizeScope,
   normalizeStrike,
   normIndexCode

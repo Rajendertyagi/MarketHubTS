@@ -98,6 +98,13 @@ function loadExistingTransitions(db: MarketHubDb, provider: string): Map<string,
  * Consumed transitions stop matching automatically — no consumed flag.
  * Corrupt evidence or duplicate pending rows for one native identifier fail
  * closed (throw) rather than being silently ignored.
+ *
+ * F1a invariant: IDENTITY_MERGE rows written by repairIndexIdentityMerge
+ * can never be selected here — after that merge commits, the current
+ * mapping for the native identifier points at the survivor canonical, not
+ * the transition's old (retired) canonical, so the join below excludes
+ * them. If that invariant were ever broken, selection would fail loud
+ * (CORRUPT_TRANSITION_EVIDENCE on schema validation), never silently.
  */
 export function loadPendingMappingTransitions(db: MarketHubDb, provider: string): AuthorizedMappingTransition[] {
   const rows = db

@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { normIndexCode } from "@markethub/market-core";
 import * as schema from "./schema";
 
 export type MarketHubDb = ReturnType<typeof drizzle<typeof schema>>;
@@ -26,6 +27,7 @@ export interface OpenDatabaseOptions {
   repair0012?: Repair0012Options | false;
   repairUpstoxTickSize?: UpstoxTickSizeCorrectionOptions | false;
   repairUpstoxMappingDaResidue?: UpstoxMappingDaResidueCleanupOptions | false;
+  repairIndexIdentityMerge?: IndexIdentityMergeOptions | false;
 }
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
@@ -65,7 +67,8 @@ export function openDatabase(options: OpenDatabaseOptions | string = {}): Databa
       ...(opts.fyersMasterExpectedHashes !== undefined ? { fyersMasterExpectedHashes: opts.fyersMasterExpectedHashes } : {}),
       ...(opts.repair0012 !== undefined ? { repair0012: opts.repair0012 } : {}),
       ...(opts.repairUpstoxTickSize !== undefined ? { repairUpstoxTickSize: opts.repairUpstoxTickSize } : {}),
-      ...(opts.repairUpstoxMappingDaResidue !== undefined ? { repairUpstoxMappingDaResidue: opts.repairUpstoxMappingDaResidue } : {})
+      ...(opts.repairUpstoxMappingDaResidue !== undefined ? { repairUpstoxMappingDaResidue: opts.repairUpstoxMappingDaResidue } : {}),
+      ...(opts.repairIndexIdentityMerge !== undefined ? { repairIndexIdentityMerge: opts.repairIndexIdentityMerge } : {})
     });
   }
 
@@ -92,6 +95,7 @@ export interface RunMigrationsOptions {
   repair0012?: Repair0012Options | false;
   repairUpstoxTickSize?: UpstoxTickSizeCorrectionOptions | false;
   repairUpstoxMappingDaResidue?: UpstoxMappingDaResidueCleanupOptions | false;
+  repairIndexIdentityMerge?: IndexIdentityMergeOptions | false;
 }
 
 type MigrationJournalEntry = { idx: number; when: number; tag: string; breakpoints?: boolean };
@@ -2891,6 +2895,580 @@ export function repairUpstoxMappingDaResidue(
 /** Alias for repairUpstoxMappingDaResidue (cleanup-pass naming). */
 export const cleanupUpstoxMappingDaResidue = repairUpstoxMappingDaResidue;
 
+/**
+ * F1a index-identity variant merge repair (POST_REFRESH_FINDINGS_STUDY
+ * 2026-12-12, Addenda 2-3): one-time, marker-guarded, transactional merge of
+ * the two split INDEX canonical pairs created before the reviewed variant
+ * map existed in shared index identity:
+ *  - MIDCAP50:  retired CODE:NIFTYMID50 (FYERS) -> survivor CODE:NIFTYMIDCAP50
+ *  - QUALITY30: retired CODE:NIFTY100QUALTY30 (UPSTOX) -> survivor
+ *    CODE:NIFTYQUALITY30
+ * Per pair, in ONE transaction for both pairs: fail-closed preflight against
+ * the exact C1/A3.2 enumeration, remap identifier-history and taxonomy
+ * evidence to the survivor, close+insert the retired provider mapping
+ * (history preserved; never an in-place canonical rewrite), insert one
+ * IDENTITY_MERGE provider_mapping_transitions row directly (no fabricated
+ * corporate-action evidence; transitionMapping() is never used), clear the
+ * retired taxonomy link+provenance, rewrite the retired identity_key to
+ * `retired|<old>` and the survivor identity_key to symbol form, then write
+ * the app_meta marker. Any deviation STOPs with rollback and no marker.
+ *
+ * Parser invariant (A3.4): loadPendingMappingTransitions() joins transitions
+ * to a CURRENT mapping on the OLD canonical. After this merge commits, the
+ * current FYERS (resp. UPSTOX) mapping for the native identifier points at
+ * the survivor, so the IDENTITY_MERGE row can never be selected by that
+ * loader. If the invariant were ever broken, the loader fails loud
+ * (CORRUPT_TRANSITION_EVIDENCE), never silently.
+ *
+ * Absent-pair convention (mirrors 0012 no-stale-rows / tick
+ * no-convertible-rows): a pair whose canonicals are both absent is skipped
+ * gracefully. The marker is written only when at least one pair was present
+ * and merged; a database with neither pair (e.g. fresh) is a no-op with NO
+ * marker, so a later-restored pre-merge database is still repaired.
+ */
+export const INDEX_IDENTITY_MERGE_MARKER_KEY = "index_identity_variant_merge_f1a";
+
+export interface IndexIdentityMergeOptions {
+  now?: string;
+  /**
+   * Test/ops hook invoked inside the transaction after mutations and
+   * before in-transaction invariants/marker insert. Throwing rolls back
+   * the whole merge (used to prove rollback on forced failure).
+   */
+  beforeCommit?: () => void;
+}
+
+export interface IndexIdentityMergePairResult {
+  pair: string;
+  status: "merged" | "absent";
+  variant: { from: string; to: string };
+  survivorCanonicalId: string;
+  retiredCanonicalId: string;
+  provider: string;
+  nativeIdentifier: string;
+  survivorNativeIdentifier: string | null;
+  identifiersRemapped: number;
+  evidenceRemapped: number;
+  mappingsClosed: number;
+  mappingsInserted: number;
+  transitionsInserted: number;
+  retiredIdentityKeyBefore: string | null;
+  retiredIdentityKeyAfter: string | null;
+  survivorIdentityKeyBefore: string | null;
+  survivorIdentityKeyAfter: string | null;
+}
+
+export interface IndexIdentityMergeResult {
+  skipped: boolean;
+  reason: string | null;
+  marker: unknown;
+  pairs: IndexIdentityMergePairResult[];
+}
+
+/** Deterministic IDENTITY_MERGE transition id (domain-separated; TRANSITION_ID_RE format). */
+export function computeIdentityMergeTransitionId(provider: string, nativeIdentifier: string, oldCanonicalId: string, newCanonicalId: string): string {
+  const hex = createHash("sha256").update(`IDENTITY_MERGE|${provider}|${nativeIdentifier}|${oldCanonicalId}|${newCanonicalId}`, "utf8").digest("hex");
+  return `sha256:${hex.slice(0, 32)}`;
+}
+
+interface F1aPairDef {
+  pair: string;
+  survivorId: string;
+  retiredId: string;
+  provider: string;
+  nativeIdentifier: string;
+  survivorProvider: string;
+  survivorNativeIdentifier: string | null;
+  variantFrom: string;
+  variantTo: string;
+  rawSymbolKey: string;
+  rawProviderSymbol: string;
+  expectedRetiredIdentifiers: number;
+  expectedSurvivorIdentifiers: number;
+  expectedEvidenceTotal: number;
+}
+
+const F1A_PAIRS: F1aPairDef[] = [
+  {
+    pair: "MIDCAP50",
+    survivorId: "cat:v1|NSE|INDEX|INDEX|CODE:NIFTYMIDCAP50",
+    retiredId: "cat:v1|NSE|INDEX|INDEX|CODE:NIFTYMID50",
+    provider: "FYERS",
+    nativeIdentifier: "NSE:NIFTYMIDCAP50-INDEX",
+    survivorProvider: "UPSTOX",
+    // The study pins the survivor's provider but not its exact Upstox
+    // instrument_key string; preflight asserts provider + NSE_INDEX shape
+    // for this side and records the actual native in the marker.
+    survivorNativeIdentifier: null,
+    variantFrom: "NIFTYMID50",
+    variantTo: "NIFTYMIDCAP50",
+    rawSymbolKey: "exSymbol",
+    rawProviderSymbol: "NIFTYMID50",
+    expectedRetiredIdentifiers: 2,
+    expectedSurvivorIdentifiers: 3,
+    expectedEvidenceTotal: 6
+  },
+  {
+    pair: "QUALITY30",
+    survivorId: "cat:v1|NSE|INDEX|INDEX|CODE:NIFTYQUALITY30",
+    retiredId: "cat:v1|NSE|INDEX|INDEX|CODE:NIFTY100QUALTY30",
+    provider: "UPSTOX",
+    nativeIdentifier: "NSE_INDEX|Nifty100 Qualty30",
+    survivorProvider: "FYERS",
+    survivorNativeIdentifier: "NSE:NIFTYQUALITY30-INDEX",
+    variantFrom: "NIFTY100QUALTY30",
+    variantTo: "NIFTYQUALITY30",
+    rawSymbolKey: "name",
+    rawProviderSymbol: "NIFTY100 Qualty30",
+    expectedRetiredIdentifiers: 2,
+    expectedSurvivorIdentifiers: 3,
+    expectedEvidenceTotal: 6
+  }
+];
+
+const F1A_REQUIRED_TABLES = [
+  "canonical_instruments", "provider_instrument_mappings", "provider_mapping_transitions",
+  "instrument_identifier_history", "index_taxonomy_match_evidence", "app_meta",
+  "derivative_contracts", "instrument_aliases", "streaming_subscriptions",
+  "historical_sync_configs", "historical_candles", "candle_range_notes",
+  "option_chain_capture_configs"
+];
+
+interface F1aPlannedPair {
+  def: F1aPairDef;
+  present: boolean;
+  retiredRow: Row0012 | null;
+  survivorRow: Row0012 | null;
+  oldMappingRow: Row0012 | null;
+  survivorMappingRow: Row0012 | null;
+  retiredIdentifiers: Row0012[];
+  survivorIdentifiers: Row0012[];
+  retiredEvidence: Row0012[];
+  survivorEvidence: Row0012[];
+  retiredIdentityKeyAfter: string | null;
+  survivorIdentityKeyAfter: string | null;
+  transitionId: string;
+  transitionEvidenceJson: string;
+  transitionAlreadyPresent: boolean;
+}
+
+function f1aCount(sqlite: Database, sql: string, params: unknown[]): number {
+  const row = sqlite.query(sql).get(...(params as never[])) as { n: number } | null;
+  return row?.n ?? 0;
+}
+
+function f1aCanonical(sqlite: Database, canonicalId: string): Row0012 | null {
+  const row = sqlite.query("SELECT * FROM canonical_instruments WHERE canonical_id = ?").get(canonicalId) as Row0012 | null;
+  return row ?? null;
+}
+
+function f1aCurrentMappings(sqlite: Database, canonicalId: string): Row0012[] {
+  return sqlite.query(
+    "SELECT * FROM provider_instrument_mappings WHERE canonical_id = ? AND valid_to IS NULL ORDER BY id"
+  ).all(canonicalId) as Row0012[];
+}
+
+function f1aParseJsonObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== "string" || !value.trim()) return {};
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+function planIndexIdentityMerge(sqlite: Database, effectiveAt: string): { problems: Array<{ check: string; detail: Record<string, unknown> }>; pairs: F1aPlannedPair[] } {
+  const problems: Array<{ check: string; detail: Record<string, unknown> }> = [];
+  const integrityRows = sqlite.query("PRAGMA integrity_check").all() as Row0012[];
+  const integrityValues = integrityRows.map((r) => String(Object.values(r)[0] ?? ""));
+  if (!(integrityValues.length === 1 && integrityValues[0] === "ok")) {
+    problems.push({ check: "integrity_check", detail: { values: integrityValues } });
+  }
+  const fkRows = sqlite.query("PRAGMA foreign_key_check").all() as Row0012[];
+  if (fkRows.length > 0) problems.push({ check: "foreign_key_check", detail: { count: fkRows.length } });
+  if (!effectiveAt || Number.isNaN(Date.parse(effectiveAt))) {
+    problems.push({ check: "invalid_effective_at", detail: { effectiveAt } });
+  }
+
+  const pairs: F1aPlannedPair[] = [];
+  for (const def of F1A_PAIRS) {
+    const retiredRow = f1aCanonical(sqlite, def.retiredId);
+    const survivorRow = f1aCanonical(sqlite, def.survivorId);
+    const transitionId = computeIdentityMergeTransitionId(def.provider, def.nativeIdentifier, def.retiredId, def.survivorId);
+    const planned: F1aPlannedPair = {
+      def, present: false, retiredRow, survivorRow,
+      oldMappingRow: null, survivorMappingRow: null,
+      retiredIdentifiers: [], survivorIdentifiers: [], retiredEvidence: [], survivorEvidence: [],
+      retiredIdentityKeyAfter: null, survivorIdentityKeyAfter: null,
+      transitionId, transitionEvidenceJson: "", transitionAlreadyPresent: false
+    };
+    pairs.push(planned);
+
+    if (!retiredRow && !survivorRow) continue; // entirely absent: skip gracefully
+    planned.present = true;
+    if (!retiredRow || !survivorRow) {
+      problems.push({ check: "canonical_missing_partial", detail: { pair: def.pair, retiredPresent: !!retiredRow, survivorPresent: !!survivorRow } });
+      continue;
+    }
+
+    // Canonical shape: NSE INDEX rows whose symbols are the expected variant forms.
+    const shape = (row: Row0012, side: string, expectedCode: string) => {
+      if (row.exchange !== "NSE" || row.segment !== "INDEX" || row.instrument_category !== "INDEX") {
+        problems.push({ check: "canonical_shape", detail: { pair: def.pair, side, exchange: row.exchange ?? null, segment: row.segment ?? null, instrumentCategory: row.instrument_category ?? null } });
+      }
+      const symbol = String(row.canonical_symbol ?? "");
+      // Raw-code comparison (no variant map): retired must be the variant
+      // source form, survivor the variant target form.
+      if (normIndexCode(symbol) !== expectedCode) {
+        problems.push({ check: "canonical_symbol", detail: { pair: def.pair, side, canonicalSymbol: symbol, expectedCode } });
+      }
+    };
+    shape(retiredRow, "retired", def.variantFrom);
+    shape(survivorRow, "survivor", def.variantTo);
+
+    // Exactly one current mapping on each side, with expected provider/native.
+    const retiredMaps = f1aCurrentMappings(sqlite, def.retiredId);
+    const survivorMaps = f1aCurrentMappings(sqlite, def.survivorId);
+    if (retiredMaps.length !== 1) {
+      problems.push({ check: "retired_mapping_count", detail: { pair: def.pair, count: retiredMaps.length } });
+    } else {
+      planned.oldMappingRow = retiredMaps[0]!;
+      const m = planned.oldMappingRow;
+      if (m.provider !== def.provider || m.native_identifier !== def.nativeIdentifier) {
+        problems.push({ check: "retired_mapping_identity", detail: { pair: def.pair, provider: m.provider ?? null, nativeIdentifier: m.native_identifier ?? null } });
+      }
+      const validFrom = String(m.valid_from ?? m.created_at ?? "");
+      if (validFrom && effectiveAt <= validFrom) {
+        problems.push({ check: "mapping_interval", detail: { pair: def.pair, validFrom, effectiveAt } });
+      }
+    }
+    if (survivorMaps.length !== 1) {
+      problems.push({ check: "survivor_mapping_count", detail: { pair: def.pair, count: survivorMaps.length } });
+    } else {
+      planned.survivorMappingRow = survivorMaps[0]!;
+      const m = planned.survivorMappingRow;
+      const nativeOk = def.survivorNativeIdentifier !== null
+        ? m.native_identifier === def.survivorNativeIdentifier
+        : typeof m.native_identifier === "string" && m.native_identifier.startsWith("NSE_INDEX|");
+      if (m.provider !== def.survivorProvider || !nativeOk) {
+        problems.push({ check: "survivor_mapping_identity", detail: { pair: def.pair, provider: m.provider ?? null, nativeIdentifier: m.native_identifier ?? null } });
+      }
+    }
+
+    // Zero-reference enumeration (C1/A3.2): any reference STOPs the merge.
+    const zeroChecks: Array<{ check: string; sql: string; params: string[] }> = [
+      { check: "derivative_contracts_present", sql: "SELECT COUNT(*) n FROM derivative_contracts WHERE canonical_id IN (?, ?) OR underlying_canonical_id IN (?, ?)", params: [def.retiredId, def.survivorId, def.retiredId, def.survivorId] },
+      { check: "underlying_references_present", sql: "SELECT COUNT(*) n FROM canonical_instruments WHERE underlying_canonical_id IN (?, ?)", params: [def.retiredId, def.survivorId] },
+      { check: "aliases_present", sql: "SELECT COUNT(*) n FROM instrument_aliases WHERE canonical_id IN (?, ?)", params: [def.retiredId, def.survivorId] },
+      { check: "streaming_subscriptions_present", sql: "SELECT COUNT(*) n FROM streaming_subscriptions WHERE canonical_id IN (?, ?)", params: [def.retiredId, def.survivorId] },
+      { check: "historical_sync_configs_present", sql: "SELECT COUNT(*) n FROM historical_sync_configs WHERE canonical_id IN (?, ?)", params: [def.retiredId, def.survivorId] },
+      { check: "historical_candles_present", sql: "SELECT COUNT(*) n FROM historical_candles WHERE canonical_id IN (?, ?)", params: [def.retiredId, def.survivorId] },
+      { check: "candle_range_notes_present", sql: "SELECT COUNT(*) n FROM candle_range_notes WHERE canonical_id IN (?, ?)", params: [def.retiredId, def.survivorId] },
+      { check: "option_chain_capture_configs_present", sql: "SELECT COUNT(*) n FROM option_chain_capture_configs WHERE underlying_canonical_id IN (?, ?)", params: [def.retiredId, def.survivorId] }
+    ];
+    for (const z of zeroChecks) {
+      const n = f1aCount(sqlite, z.sql, z.params);
+      if (n !== 0) problems.push({ check: z.check, detail: { pair: def.pair, count: n } });
+    }
+
+    // Identifier counts: exact enumeration, all CURRENT.
+    planned.retiredIdentifiers = sqlite.query("SELECT * FROM instrument_identifier_history WHERE canonical_id = ? ORDER BY id").all(def.retiredId) as Row0012[];
+    planned.survivorIdentifiers = sqlite.query("SELECT * FROM instrument_identifier_history WHERE canonical_id = ? ORDER BY id").all(def.survivorId) as Row0012[];
+    const idCount = (rows: Row0012[], expected: number, side: string) => {
+      const current = rows.filter((r) => r.status === "CURRENT").length;
+      if (rows.length !== expected || current !== expected) {
+        problems.push({ check: "identifier_counts", detail: { pair: def.pair, side, total: rows.length, current, expected } });
+      }
+    };
+    idCount(planned.retiredIdentifiers, def.expectedRetiredIdentifiers, "retired");
+    idCount(planned.survivorIdentifiers, def.expectedSurvivorIdentifiers, "survivor");
+
+    // Current-authoritative identifier collision on remap (STOP).
+    const authTypes = new Set(["ISIN", "EXCHANGE_SECURITY_ID", "STABLE_ID"]);
+    const authKey = (r: Row0012) => JSON.stringify([r.identifier_type, r.identifier_namespace, r.identifier_normalized, r.exchange_scope, r.segment_scope]);
+    const survivorAuth = new Set(planned.survivorIdentifiers.filter((r) => r.status === "CURRENT" && authTypes.has(String(r.identifier_type))).map(authKey));
+    for (const r of planned.retiredIdentifiers) {
+      if (r.status === "CURRENT" && authTypes.has(String(r.identifier_type)) && survivorAuth.has(authKey(r))) {
+        problems.push({ check: "identifier_collision", detail: { pair: def.pair, identifierType: r.identifier_type ?? null, identifierNormalized: r.identifier_normalized ?? null } });
+      }
+    }
+
+    // Evidence: exact total, and no (runId,provider,nativeId,sourceField) key collision on remap.
+    planned.retiredEvidence = sqlite.query("SELECT * FROM index_taxonomy_match_evidence WHERE canonical_id = ? ORDER BY id").all(def.retiredId) as Row0012[];
+    planned.survivorEvidence = sqlite.query("SELECT * FROM index_taxonomy_match_evidence WHERE canonical_id = ? ORDER BY id").all(def.survivorId) as Row0012[];
+    const evidenceTotal = planned.retiredEvidence.length + planned.survivorEvidence.length;
+    if (evidenceTotal !== def.expectedEvidenceTotal) {
+      problems.push({ check: "evidence_count", detail: { pair: def.pair, retired: planned.retiredEvidence.length, survivor: planned.survivorEvidence.length, total: evidenceTotal, expected: def.expectedEvidenceTotal } });
+    }
+    const evidenceKey = (r: Row0012) => JSON.stringify([r.run_id, r.provider, r.native_id, r.source_field]);
+    const survivorEvidenceKeys = new Set(planned.survivorEvidence.map(evidenceKey));
+    for (const r of planned.retiredEvidence) {
+      if (survivorEvidenceKeys.has(evidenceKey(r))) {
+        problems.push({ check: "evidence_collision", detail: { pair: def.pair, runId: r.run_id ?? null, provider: r.provider ?? null, nativeId: r.native_id ?? null, sourceField: r.source_field ?? null } });
+      }
+    }
+
+    // Identity-key rewrites: STOP on collision with any other row.
+    planned.retiredIdentityKeyAfter = `retired|${String(retiredRow.identity_key)}`;
+    planned.survivorIdentityKeyAfter = `v1|${String(survivorRow.exchange)}|${String(survivorRow.segment)}|INDEX|CODE:${def.variantTo}`;
+    const keyOwner = (key: string) => sqlite.query("SELECT canonical_id FROM canonical_instruments WHERE identity_key = ?").get(key) as { canonical_id: string } | null;
+    const retiredOwner = keyOwner(planned.retiredIdentityKeyAfter);
+    if (retiredOwner && retiredOwner.canonical_id !== def.retiredId) {
+      problems.push({ check: "identity_key_collision_retired", detail: { pair: def.pair, identityKey: planned.retiredIdentityKeyAfter, owner: retiredOwner.canonical_id } });
+    }
+    const survivorOwner = keyOwner(planned.survivorIdentityKeyAfter);
+    if (survivorOwner && survivorOwner.canonical_id !== def.survivorId) {
+      problems.push({ check: "identity_key_collision_survivor", detail: { pair: def.pair, identityKey: planned.survivorIdentityKeyAfter, owner: survivorOwner.canonical_id } });
+    }
+
+    // Transition row: STOP on id collision with differing evidence.
+    const evidence = {
+      kind: "IDENTITY_MERGE",
+      rule: "INDEX_CODE_VARIANT",
+      variant: { from: def.variantFrom, to: def.variantTo },
+      evidence: {
+        providerRawSymbol: def.rawProviderSymbol,
+        providerNative: def.nativeIdentifier,
+        survivorSymbol: String(survivorRow.canonical_symbol)
+      },
+      mergedAt: effectiveAt,
+      marker: INDEX_IDENTITY_MERGE_MARKER_KEY
+    };
+    planned.transitionEvidenceJson = JSON.stringify(evidence);
+    const existingTransitions = sqlite.query("SELECT * FROM provider_mapping_transitions WHERE transition_id = ?").all(transitionId) as Row0012[];
+    for (const t of existingTransitions) {
+      const identical = t.provider === def.provider && t.native_identifier === def.nativeIdentifier
+        && t.old_canonical_id === def.retiredId && t.new_canonical_id === def.survivorId
+        && t.evidence_json === planned.transitionEvidenceJson;
+      if (identical) planned.transitionAlreadyPresent = true;
+      else problems.push({ check: "transition_id_collision", detail: { pair: def.pair, transitionId, provider: t.provider ?? null, nativeIdentifier: t.native_identifier ?? null } });
+    }
+  }
+  return { problems, pairs };
+}
+
+export function repairIndexIdentityMerge(
+  sqlite: Database,
+  opts: IndexIdentityMergeOptions = {}
+): IndexIdentityMergeResult {
+  const effectiveAt = opts.now ?? new Date().toISOString();
+  const absentPair = (def: F1aPairDef): IndexIdentityMergePairResult => ({
+    pair: def.pair, status: "absent", variant: { from: def.variantFrom, to: def.variantTo },
+    survivorCanonicalId: def.survivorId, retiredCanonicalId: def.retiredId,
+    provider: def.provider, nativeIdentifier: def.nativeIdentifier, survivorNativeIdentifier: null,
+    identifiersRemapped: 0, evidenceRemapped: 0, mappingsClosed: 0, mappingsInserted: 0, transitionsInserted: 0,
+    retiredIdentityKeyBefore: null, retiredIdentityKeyAfter: null,
+    survivorIdentityKeyBefore: null, survivorIdentityKeyAfter: null
+  });
+  const baseResult = (over: Partial<IndexIdentityMergeResult>): IndexIdentityMergeResult => ({
+    skipped: false, reason: null, marker: null, pairs: [], ...over
+  });
+
+  if (!F1A_REQUIRED_TABLES.every((t) => tableExists0012(sqlite, t))) {
+    return baseResult({ skipped: true, reason: "no-tables" });
+  }
+
+  const markerRow = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(INDEX_IDENTITY_MERGE_MARKER_KEY) as { value: string } | null;
+  if (markerRow) {
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(markerRow.value) as unknown; } catch { parsed = markerRow.value; }
+    const pairs = (parsed && typeof parsed === "object" && Array.isArray((parsed as { pairs?: unknown }).pairs))
+      ? (parsed as { pairs: IndexIdentityMergePairResult[] }).pairs
+      : [];
+    return baseResult({ skipped: true, reason: "marker-exists", marker: parsed, pairs });
+  }
+
+  const plan = planIndexIdentityMerge(sqlite, effectiveAt);
+  if (plan.problems.length > 0) {
+    const err = new Error(`INDEX_IDENTITY_MERGE_VALIDATION_FAILED: ${plan.problems.length} issue(s)`);
+    (err as Error & { code?: string; problems?: unknown }).code = "INDEX_IDENTITY_MERGE_VALIDATION_FAILED";
+    (err as Error & { problems?: unknown }).problems = plan.problems;
+    throw err;
+  }
+
+  const presentPairs = plan.pairs.filter((p) => p.present);
+  if (presentPairs.length === 0) {
+    // Absent-pair convention: no marker on a database with neither pair
+    // (mirrors 0012 no-stale-rows), so a later pre-merge restore still repairs.
+    return baseResult({ skipped: true, reason: "no-target-pairs", pairs: plan.pairs.map((p) => absentPair(p.def)) });
+  }
+
+  const totalCanonicalsBefore = f1aCount(sqlite, "SELECT COUNT(*) n FROM canonical_instruments", []);
+  const totalMappingsBefore = f1aCount(sqlite, "SELECT COUNT(*) n FROM provider_instrument_mappings", []);
+
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    const markerInside = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(INDEX_IDENTITY_MERGE_MARKER_KEY) as { value: string } | null;
+    if (markerInside) {
+      sqlite.exec("ROLLBACK");
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(markerInside.value) as unknown; } catch { parsed = markerInside.value; }
+      const pairs = (parsed && typeof parsed === "object" && Array.isArray((parsed as { pairs?: unknown }).pairs))
+        ? (parsed as { pairs: IndexIdentityMergePairResult[] }).pairs
+        : [];
+      return baseResult({ skipped: true, reason: "marker-exists", marker: parsed, pairs });
+    }
+
+    const pairResults: IndexIdentityMergePairResult[] = [];
+    for (const planned of plan.pairs) {
+      const def = planned.def;
+      if (!planned.present) {
+        pairResults.push(absentPair(def));
+        continue;
+      }
+      const retiredRow = planned.retiredRow!;
+      const survivorRow = planned.survivorRow!;
+      const oldMapping = planned.oldMappingRow!;
+
+      // 1. Remap identifier history retired -> survivor (unique collision STOPs via preflight/DB index).
+      const idChanges = runChanges0012(sqlite, "UPDATE instrument_identifier_history SET canonical_id = ? WHERE canonical_id = ?", [def.survivorId, def.retiredId]);
+      if (idChanges !== planned.retiredIdentifiers.length) {
+        throw Object.assign(new Error(`INDEX_IDENTITY_MERGE_IDENTIFIER_REMAP_FAILED: ${def.pair}`), { code: "INDEX_IDENTITY_MERGE_IDENTIFIER_REMAP_FAILED" });
+      }
+      // 2. Remap taxonomy evidence retired -> survivor (key collision STOPs via preflight/DB index).
+      const evChanges = runChanges0012(sqlite, "UPDATE index_taxonomy_match_evidence SET canonical_id = ? WHERE canonical_id = ?", [def.survivorId, def.retiredId]);
+      if (evChanges !== planned.retiredEvidence.length) {
+        throw Object.assign(new Error(`INDEX_IDENTITY_MERGE_EVIDENCE_REMAP_FAILED: ${def.pair}`), { code: "INDEX_IDENTITY_MERGE_EVIDENCE_REMAP_FAILED" });
+      }
+      // 3. Close the old mapping (status unchanged; history preserved).
+      const closeChanges = runChanges0012(
+        sqlite,
+        "UPDATE provider_instrument_mappings SET valid_to = ?, updated_at = ? WHERE id = ? AND valid_to IS NULL AND canonical_id = ?",
+        [effectiveAt, effectiveAt, Number(oldMapping.id), def.retiredId]
+      );
+      if (closeChanges !== 1) {
+        throw Object.assign(new Error(`INDEX_IDENTITY_MERGE_CLOSE_FAILED: ${def.pair}`), { code: "INDEX_IDENTITY_MERGE_CLOSE_FAILED" });
+      }
+      // 4. Insert the new current mapping on the survivor (copy of old row
+      // fields; raw provider symbol ensured in sourceMeta + merge note).
+      const sourceMeta = f1aParseJsonObject(oldMapping.source_meta_json);
+      sourceMeta[def.rawSymbolKey] = def.rawProviderSymbol;
+      sourceMeta.identityMerge = {
+        kind: "IDENTITY_MERGE",
+        variant: { from: def.variantFrom, to: def.variantTo },
+        oldCanonicalId: def.retiredId,
+        newCanonicalId: def.survivorId,
+        mergedAt: effectiveAt,
+        marker: INDEX_IDENTITY_MERGE_MARKER_KEY
+      };
+      const insertChanges = runChanges0012(sqlite, `INSERT INTO provider_instrument_mappings
+        (provider, native_identifier, canonical_id, exchange, segment, native_symbol, native_exchange_token, status, source_meta_json, provenance_json, valid_from, valid_to, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`, [
+        oldMapping.provider, oldMapping.native_identifier, def.survivorId,
+        oldMapping.exchange ?? null, oldMapping.segment ?? null,
+        oldMapping.native_symbol ?? null, oldMapping.native_exchange_token ?? null,
+        oldMapping.status, JSON.stringify(sourceMeta), oldMapping.provenance_json ?? null,
+        effectiveAt, effectiveAt, effectiveAt
+      ]);
+      if (insertChanges !== 1) {
+        throw Object.assign(new Error(`INDEX_IDENTITY_MERGE_INSERT_FAILED: ${def.pair}`), { code: "INDEX_IDENTITY_MERGE_INSERT_FAILED" });
+      }
+      // 5. IDENTITY_MERGE transition row, inserted directly (never via
+      // transitionMapping(); no corporate-action evidence is fabricated).
+      // Parser invariant: after this commit the current mapping for this
+      // native points at the survivor, so loadPendingMappingTransitions
+      // (join on current mapping = old canonical) can never select this row.
+      let transitionsInserted = 0;
+      if (!planned.transitionAlreadyPresent) {
+        const tChanges = runChanges0012(sqlite, `INSERT INTO provider_mapping_transitions
+          (provider, native_identifier, transition_id, old_canonical_id, new_canonical_id, effective_at, evidence_json, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
+          def.provider, def.nativeIdentifier, planned.transitionId, def.retiredId, def.survivorId,
+          effectiveAt, planned.transitionEvidenceJson, effectiveAt
+        ]);
+        if (tChanges !== 1) {
+          throw Object.assign(new Error(`INDEX_IDENTITY_MERGE_TRANSITION_FAILED: ${def.pair}`), { code: "INDEX_IDENTITY_MERGE_TRANSITION_FAILED" });
+        }
+        transitionsInserted = 1;
+      }
+      // 6. Clear retired taxonomy link + provenance (both NULL).
+      const clearChanges = runChanges0012(
+        sqlite,
+        "UPDATE canonical_instruments SET index_taxonomy_id = NULL, index_taxonomy_updated_by_run_id = NULL, updated_at = ? WHERE canonical_id = ?",
+        [effectiveAt, def.retiredId]
+      );
+      if (clearChanges !== 1) {
+        throw Object.assign(new Error(`INDEX_IDENTITY_MERGE_TAXONOMY_CLEAR_FAILED: ${def.pair}`), { code: "INDEX_IDENTITY_MERGE_TAXONOMY_CLEAR_FAILED" });
+      }
+      // 7. Identity keys: retired -> retired|<old>, survivor -> symbol form.
+      const retiredKeyChanges = runChanges0012(
+        sqlite,
+        "UPDATE canonical_instruments SET identity_key = ?, updated_at = ? WHERE canonical_id = ?",
+        [planned.retiredIdentityKeyAfter, effectiveAt, def.retiredId]
+      );
+      if (retiredKeyChanges !== 1) {
+        throw Object.assign(new Error(`INDEX_IDENTITY_MERGE_RETIRED_KEY_FAILED: ${def.pair}`), { code: "INDEX_IDENTITY_MERGE_RETIRED_KEY_FAILED" });
+      }
+      const survivorKeyChanges = runChanges0012(
+        sqlite,
+        "UPDATE canonical_instruments SET identity_key = ?, updated_at = ? WHERE canonical_id = ?",
+        [planned.survivorIdentityKeyAfter, effectiveAt, def.survivorId]
+      );
+      if (survivorKeyChanges !== 1) {
+        throw Object.assign(new Error(`INDEX_IDENTITY_MERGE_SURVIVOR_KEY_FAILED: ${def.pair}`), { code: "INDEX_IDENTITY_MERGE_SURVIVOR_KEY_FAILED" });
+      }
+
+      pairResults.push({
+        pair: def.pair, status: "merged", variant: { from: def.variantFrom, to: def.variantTo },
+        survivorCanonicalId: def.survivorId, retiredCanonicalId: def.retiredId,
+        provider: def.provider, nativeIdentifier: def.nativeIdentifier,
+        survivorNativeIdentifier: planned.survivorMappingRow ? String(planned.survivorMappingRow.native_identifier) : null,
+        identifiersRemapped: planned.retiredIdentifiers.length,
+        evidenceRemapped: planned.retiredEvidence.length,
+        mappingsClosed: 1, mappingsInserted: 1, transitionsInserted,
+        retiredIdentityKeyBefore: String(retiredRow.identity_key),
+        retiredIdentityKeyAfter: planned.retiredIdentityKeyAfter,
+        survivorIdentityKeyBefore: String(survivorRow.identity_key),
+        survivorIdentityKeyAfter: planned.survivorIdentityKeyAfter
+      });
+    }
+
+    opts.beforeCommit?.();
+
+    // --- In-transaction invariants (rollback on any breach) ---
+    const invariantFailures: string[] = [];
+    for (const planned of plan.pairs) {
+      if (!planned.present) continue;
+      const def = planned.def;
+      const count = (sql: string, params: unknown[]) => f1aCount(sqlite, sql, params);
+      if (count("SELECT COUNT(*) n FROM provider_instrument_mappings WHERE canonical_id = ? AND valid_to IS NULL", [def.retiredId]) !== 0) invariantFailures.push(`retired_current_mappings:${def.pair}`);
+      if (count("SELECT COUNT(*) n FROM provider_instrument_mappings WHERE canonical_id = ? AND valid_to IS NULL", [def.survivorId]) !== 2) invariantFailures.push(`survivor_current_mappings:${def.pair}`);
+      if (count("SELECT COUNT(*) n FROM instrument_identifier_history WHERE canonical_id = ?", [def.retiredId]) !== 0) invariantFailures.push(`retired_identifiers:${def.pair}`);
+      if (count("SELECT COUNT(*) n FROM instrument_identifier_history WHERE canonical_id = ?", [def.survivorId]) !== def.expectedRetiredIdentifiers + def.expectedSurvivorIdentifiers) invariantFailures.push(`survivor_identifiers:${def.pair}`);
+      if (count("SELECT COUNT(*) n FROM index_taxonomy_match_evidence WHERE canonical_id = ?", [def.retiredId]) !== 0) invariantFailures.push(`retired_evidence:${def.pair}`);
+      if (count("SELECT COUNT(*) n FROM index_taxonomy_match_evidence WHERE canonical_id = ?", [def.survivorId]) !== def.expectedEvidenceTotal) invariantFailures.push(`survivor_evidence:${def.pair}`);
+      const retiredAfter = f1aCanonical(sqlite, def.retiredId);
+      if (!retiredAfter || retiredAfter.index_taxonomy_id !== null || retiredAfter.index_taxonomy_updated_by_run_id !== null) invariantFailures.push(`retired_taxonomy_link:${def.pair}`);
+      if (!retiredAfter || retiredAfter.identity_key !== planned.retiredIdentityKeyAfter) invariantFailures.push(`retired_identity_key:${def.pair}`);
+      const survivorAfter = f1aCanonical(sqlite, def.survivorId);
+      if (!survivorAfter || survivorAfter.identity_key !== planned.survivorIdentityKeyAfter) invariantFailures.push(`survivor_identity_key:${def.pair}`);
+      if (count("SELECT COUNT(*) n FROM provider_mapping_transitions WHERE transition_id = ?", [planned.transitionId]) < 1) invariantFailures.push(`transition_row:${def.pair}`);
+    }
+    if (f1aCount(sqlite, "SELECT COUNT(*) n FROM canonical_instruments", []) !== totalCanonicalsBefore) invariantFailures.push("total_canonicals_changed");
+    if (f1aCount(sqlite, "SELECT COUNT(*) n FROM provider_instrument_mappings", []) !== totalMappingsBefore + presentPairs.length) invariantFailures.push("total_mappings_changed");
+    const fkAfter = sqlite.query("PRAGMA foreign_key_check").all() as Row0012[];
+    if (fkAfter.length > 0) invariantFailures.push(`foreign_key_check=${fkAfter.length}`);
+    if (invariantFailures.length > 0) {
+      throw Object.assign(new Error(`INDEX_IDENTITY_MERGE_INVARIANT_FAILED: ${invariantFailures.join("; ")}`), { code: "INDEX_IDENTITY_MERGE_INVARIANT_FAILED" });
+    }
+
+    const updatedAtMs = Number.isNaN(Date.parse(effectiveAt)) ? Date.now() : Date.parse(effectiveAt);
+    const marker = {
+      version: 1,
+      correction: "index_identity_variant_merge_f1a",
+      completedAt: effectiveAt,
+      pairs: pairResults
+    };
+    runChanges0012(sqlite, "INSERT INTO app_meta(key, value, updated_at) VALUES (?, ?, ?)", [INDEX_IDENTITY_MERGE_MARKER_KEY, JSON.stringify(marker), updatedAtMs]);
+    sqlite.exec("COMMIT");
+    return baseResult({ skipped: false, reason: null, marker, pairs: pairResults });
+  } catch (e) {
+    try { sqlite.exec("ROLLBACK"); } catch { /* already rolled back */ }
+    throw e;
+  }
+}
+
 /** Folder-only form: no database handle is available, so the applied-migration
  *  history cannot be validated (only journal validity is checked). Callers that
  *  have a database must pass `{ sqlite }` so the journal guard can verify that
@@ -2992,6 +3570,15 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
       // then). Ambiguous residue is reported, never STOPs startup.
       if (opts.repairUpstoxMappingDaResidue !== false) {
         repairUpstoxMappingDaResidue(opts.sqlite, opts.repairUpstoxMappingDaResidue ?? {});
+      }
+      // F1a index-identity variant merge: runs on EVERY startup (not gated
+      // by the drizzle journal), marker-gated in app_meta, fail-closed on
+      // any preflight deviation. Runs last, after 0012/tick/DA passes, so
+      // merged canonicals are in their final state. A database with neither
+      // split pair is a no-op WITHOUT a marker (absent-pair convention), so
+      // a later pre-merge restore is still repaired on a subsequent startup.
+      if (opts.repairIndexIdentityMerge !== false) {
+        repairIndexIdentityMerge(opts.sqlite, opts.repairIndexIdentityMerge ?? {});
       }
     }
   }

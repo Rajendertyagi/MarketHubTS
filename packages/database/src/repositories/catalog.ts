@@ -14,7 +14,7 @@ import type {
   SyncCompleteness,
   SyncRunStatus
 } from "@markethub/contracts";
-import { EXPIRY_RETIREMENT_REASON, normalizeAliasValue, normalizeScope } from "@markethub/market-core";
+import { EXPIRY_RETIREMENT_REASON, computeIdentityKey, normalizeAliasValue, normalizeIndexIdentityCode, normalizeScope } from "@markethub/market-core";
 import type {
   CatalogRepository,
   CatalogRepositoryTx,
@@ -192,13 +192,39 @@ class TxRepo implements CatalogRepositoryTx {
   async upsertInstrument(instrument: CanonicalInstrument): Promise<{ created: boolean }> {
     this.guard?.assertWritable("I"); // G0-C #4/#5
     const existing = this.db.select().from(canonicalInstruments).where(eq(canonicalInstruments.canonicalId, instrument.canonicalId)).get();
-    const row = instrumentToRow(instrument);
+    // F1a INDEX flip-guards (defense in depth for direct callers; the primary
+    // guard is mergeInstrument in the apply path). INDEX only: preserve the
+    // existing stableIdentifier (never adopt an incoming provider token),
+    // preserve canonicalSymbol on reviewed-variant flips, never let FYERS
+    // symDetails overwrite a non-empty existing INDEX displayName, and
+    // recompute identity from the variant-normalized canonicalSymbol.
+    // Non-INDEX instruments and new rows are unchanged.
+    let effective = instrument;
+    if (existing && instrument.instrumentCategory === "INDEX") {
+      effective = { ...instrument };
+      effective.stableIdentifier = existing.stableIdentifier ?? undefined;
+      if (normalizeIndexIdentityCode(instrument.canonicalSymbol) === normalizeIndexIdentityCode(existing.canonicalSymbol)) {
+        effective.canonicalSymbol = existing.canonicalSymbol;
+      }
+      const incomingIsFyers = instrument.provenance?.provider === "FYERS" || instrument.provenance?.source === "FYERS_SYMBOL_MASTER";
+      if (incomingIsFyers && existing.displayName?.trim()) {
+        effective.displayName = existing.displayName;
+      }
+      effective.identityKey = computeIdentityKey({
+        exchange: effective.exchange,
+        segment: effective.segment,
+        instrumentCategory: "INDEX",
+        canonicalSymbol: effective.canonicalSymbol,
+        stableIdentifier: effective.canonicalSymbol
+      });
+    }
+    const row = instrumentToRow(effective);
     if (!existing) {
       this.db.insert(canonicalInstruments).values(row).run();
     } else {
       this.db.update(canonicalInstruments).set(row).where(eq(canonicalInstruments.canonicalId, instrument.canonicalId)).run();
     }
-    const drow = instrumentToDerivativeRow(instrument);
+    const drow = instrumentToDerivativeRow(effective);
     if (drow) {
       const dex = this.db.select().from(derivativeContracts).where(eq(derivativeContracts.canonicalId, instrument.canonicalId)).get();
       if (!dex) this.db.insert(derivativeContracts).values(drow).run();

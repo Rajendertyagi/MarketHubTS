@@ -46,13 +46,17 @@ function makeIndex(symbol = "SENSEX"): CanonicalInstrument {
   const securityId = symbol === "SENSEX"
     ? "9998"
     : String(9000 + [...symbol].reduce((sum, ch) => sum + ch.charCodeAt(0), 0));
+  // F1a: INDEX identity is symbol-based (importers pass canonicalSymbol as
+  // the identity basis); the stored stableIdentifier remains the provider
+  // token. computeIdentityKeyFromInstrument recomputes from the symbol, so
+  // identityStable stays true for this importer-shaped fixture.
   const identityKey = computeIdentityKey({
     exchange: "BSE",
     segment: "INDEX",
     instrumentCategory: "INDEX",
     canonicalSymbol: symbol,
     exchangeSecurityId: securityId,
-    stableIdentifier: `BSE_INDEX|${symbol}`
+    stableIdentifier: symbol
   });
   return {
     canonicalId: canonicalId(identityKey),

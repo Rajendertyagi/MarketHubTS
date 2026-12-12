@@ -83,13 +83,38 @@ export function normIndexCode(value: string): string {
   return value.toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
+/**
+ * Reviewed F1a index-code variants (POST_REFRESH_FINDINGS_STUDY_2026-12-12,
+ * Addendum 3 A3.1/A3.2): provider spellings of the same NSE index that must
+ * share one canonical identity. Keys and values are `normIndexCode` forms.
+ *  - FYERS exSymbol `NIFTYMID50` is NIFTY MIDCAP 50 (Upstox trading_symbol
+ *    `NIFTY MIDCAP 50` -> `NIFTYMIDCAP50`).
+ *  - Upstox trading_symbol `NIFTY100 QUALTY30` (provider typo, missing "I")
+ *    is NIFTY QUALITY 30 (FYERS exSymbol `NIFTY QUALITY 30` ->
+ *    `NIFTYQUALITY30`).
+ * This map is applied only inside index identity computation; it never
+ * rewrites stored symbols, taxonomy aliases, or evidence normalization.
+ */
+export const INDEX_CODE_VARIANT_MAP: Readonly<Record<string, string>> = {
+  NIFTYMID50: "NIFTYMIDCAP50",
+  NIFTY100QUALTY30: "NIFTYQUALITY30"
+};
+
+/** `normIndexCode` plus the reviewed F1a variant map. */
+export function normalizeIndexIdentityCode(value: string): string {
+  const code = normIndexCode(value);
+  return INDEX_CODE_VARIANT_MAP[code] ?? code;
+}
+
 function indexIdentityBasis(input: IdentityInput): string {
   // Provider/exchange tokens are NOT canonical identity (they may be reused
   // after expiry and disagree across providers). The shared basis is the
   // normalized exchange index symbol; importers pass it as stableIdentifier.
+  // F1a: the reviewed variant map is applied after normIndexCode so the
+  // FYERS/Upstox spellings above converge on one CODE basis.
   const stable = input.stableIdentifier?.trim();
-  if (stable) return `CODE:${normIndexCode(stable)}`;
-  return `CODE:${normIndexCode(input.canonicalSymbol)}`;
+  if (stable) return `CODE:${normalizeIndexIdentityCode(stable)}`;
+  return `CODE:${normalizeIndexIdentityCode(input.canonicalSymbol)}`;
 }
 
 export function computeIdentityKey(input: IdentityInput): string {
@@ -126,6 +151,13 @@ export function computeIdentityKey(input: IdentityInput): string {
 }
 
 export function computeIdentityKeyFromInstrument(instrument: CanonicalInstrument): string {
+  // F1a (A3.1): for INDEX instruments the identity basis is the
+  // variant-normalized canonicalSymbol (mirroring the importers), never the
+  // stored provider token in stableIdentifier. Stored INDEX rows may carry
+  // token-derived identity drift; recomputing from the symbol reports that
+  // drift honestly (e.g. SENSEX-coverage identityStable) until the next
+  // merge heals the row to symbol form. Non-INDEX behavior is unchanged.
+  const isIndex = instrument.instrumentCategory === "INDEX";
   return computeIdentityKey({
     exchange: instrument.exchange,
     segment: instrument.segment,
@@ -133,7 +165,7 @@ export function computeIdentityKeyFromInstrument(instrument: CanonicalInstrument
     canonicalSymbol: instrument.canonicalSymbol,
     isin: instrument.isin,
     exchangeSecurityId: instrument.exchangeSecurityId,
-    stableIdentifier: instrument.stableIdentifier,
+    stableIdentifier: isIndex ? instrument.canonicalSymbol : instrument.stableIdentifier,
     ...(instrument.derivative
       ? {
           derivative: {
