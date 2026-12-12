@@ -1,0 +1,157 @@
+# Live refresh plan — post F1a/F2/seed-v2 (2026-12-12)
+
+> **Status:** PLAN ONLY. Execution requires separate approval after plan audit.
+> No refresh, API start, or DB write is authorized by this document.
+
+## 1. Objective
+
+Run one live catalog refresh cycle (Upstox, then FYERS — the API startup
+sequence) against the post-F1a/F2 database so that:
+
+1. Seed v2's 19 new aliases produce MATCHED taxonomy evidence and link the
+   currently unlinked approved underlyings:
+   FINNIFTY → `idx-nifty-financial-services`,
+   MIDCPNIFTY → `idx-nifty-midcap-select`,
+   NIFTYFPI → `idx-nifty-india-fpi-150`,
+   QUALITY30 survivor → `idx-nifty100-quality-30`,
+   NIFTY200QUALTY30 → `idx-nifty200-quality-30`
+   (plus evidence completeness for NIFTY/BANKNIFTY/NIFTYNXT50 forms).
+2. The pre-existing NIFTYNXT50 reconciliation issue
+   (`no_matching_evidence`, link run = FYERS Dec 12 run with only UNMATCHED
+   evidence) clears: the new FYERS run emits MATCHED `symTicker NIFTYNXT50`
+   evidence and the link provenance updates to that run.
+3. INDEX `identity_key` drift (143/146 token-derived at study time) heals
+   opportunistically to symbol form via the F1a merge guards — verified, not
+   assumed (see §5).
+4. Both providers' masters are current as of execution date (last live
+   refreshes: 2026-12-12).
+
+Out of scope: any code change, seed change, manual DB repair, or second
+refresh cycle. If anything unexpected occurs, stop and diagnose — do not
+force, retry-loop, or patch live.
+
+## 2. Preconditions (verify before starting anything)
+
+Current live state (verified 2026-12-12 post-apply, readonly):
+
+- Seed meta v2 (`sha256:17bd1b34…`), 161 entries / 200 aliases.
+- F1a marker `index_identity_variant_merge_f1a` present; both pairs merged
+  (survivors carry 2 current mappings each; retired canonicals historical).
+- F2 marker `bse_stock_option_cleanup_f2` present; FYERS BSE STOCK_OPTION
+  current = 0 (2,390 closed with reason), FYERS BSE INDEX_OPTION current = 3,742.
+- Integrity ok, FK 0, duplicate current groups 0, canonicals 99,641,
+  contracts 99,263.
+- Reconciliation: exactly 1 issue (pre-existing NIFTYNXT50, see §1.2).
+- Code HEAD includes F1b `1dff461`, F1a `dcf3ce6`, F2 `05c597a`, QUALITY30
+  def fix `1e52bd8` (push of `1e52bd8` may still be pending network retry —
+  confirm `git status` clean/ahead-0 before execution; local code is what runs).
+
+Preconditions checklist:
+
+- [ ] API not running (nothing listening on 7070).
+- [ ] Fresh backup taken (§3.1) and integrity-verified.
+- [ ] Working tree clean except known untracked files
+      (`docs/MAPPING_HISTORY_*V7–V10`, `tmp_dbcheck5.ts`, `typecheck_out.txt`).
+- [ ] No other process holds the DB (single-instance assumption).
+
+## 3. Execution
+
+### 3.1 Backup (post-F1a/F2 state — distinct from pre-F1F2 backup)
+
+VACUUM INTO a new timestamped copy under
+`D:\Coding\OpenCode\user\tmp\opencode\markethub-backup-pre-refresh-2026-12-12.sqlite`
+(readonly connection; verify `integrity_check = ok` and canonical count on the
+copy). This is the rollback point for the refresh (§6).
+
+### 3.2 Start API (triggers startup refresh sequence)
+
+`bun run dev:api` in a background shell. Expected startup sequence (observed
+2026-12-12): DB ready → migrations/repair passes skip via markers → listening
+→ ownership RESUME/RESERVED → UPSTOX refresh → ownership release →
+FYERS refresh → `catalog_master_refresh` REFRESHED/COMPLETED log per provider.
+Reference durations: Upstox ≈ 2 min, FYERS ≈ 3–4 min. Budget 15 minutes total.
+
+### 3.3 Monitor (do not kill early)
+
+Poll `catalog_sync_runs` (readonly) every ~60 s for the two new runs
+(started_at > execution start). **Do not stop the API until both runs reach
+`COMPLETED`** — stopping mid-FYERS-run previously left a fenced run that
+resumed on next start; avoidable confusion. If a run ends `FAILED`, stop,
+preserve the run row + API logs, and diagnose (§6) — do not restart blindly.
+
+### 3.4 Pre-stop API spot-checks (while API is up)
+
+- `GET /api/catalog/search?text=FINNIFTY&category=INDEX` → 1 result,
+  `indexFamily=SECTORAL`.
+- `GET /api/catalog/search?text=MIDCPNIFTY&category=INDEX` → `BROAD_MARKET`.
+- `GET /api/catalog/search?text=AXISBANK&category=STOCK_OPTION` → BSE rows
+  absent by default; with `&includeUnmapped=true` → BSE stock options present
+  (history), NSE options present either way.
+
+### 3.5 Stop API
+
+Stop the process listening on 7070 only after §3.3 completion and §3.4 checks.
+Confirm nothing is left running.
+
+## 4. Preservation
+
+Export both new run reports (full `counts_json` + `conflicts_json` verbatim,
+with sha256/length) to
+`D:\Coding\OpenCode\user\tmp\opencode\post-refresh-reports-<date>.json`,
+following the 2026-12-12 pattern. Preserve API log excerpts for both refresh
+outcomes in the same folder.
+
+## 5. Post-refresh verification (readonly audit checklist)
+
+All must pass; any failure = halt and diagnose before any further operation.
+
+1. **Runs:** latest UPSTOX and FYERS runs `COMPLETED`/`COMPLETE`, error null,
+   taxonomy-evidence eligible, snapshot hash present. Record counts
+   (received/upserted/retirements/conflicts by type+field).
+2. **Integrity:** `integrity_check = ok`, FK violations 0, duplicate current
+   mapping groups 0.
+3. **Taxonomy links:** FINNIFTY, MIDCPNIFTY, NIFTYFPI, QUALITY30 survivor,
+   NIFTY200QUALTY30 linked to the §1.1 entries with provenance = new runs;
+   MIDCAP50 survivor link retained; retired canonicals still unlinked.
+4. **Reconciliation:** `getTaxonomyLinkReconciliationReport` → **0 issues**
+   (NIFTYNXT50 cleared). Any other issue = failure.
+5. **Evidence:** MATCHED rows exist for the new alias forms on the new runs
+   (FYERS symTicker FINNIFTY/MIDCPNIFTY/NIFTYFPI150/NIFTYQUALITY30/
+   NIFTY200QUALTY30/NIFTYNXT50; UPSTOX trading_symbol/name forms).
+6. **Mapping identity:** MIDCAP50 + QUALITY30 survivors still exactly
+   2 current mappings each; retired canonicals gained no new mappings;
+   transitions total still 132 (no new IDENTITY_MERGE rows; no
+   AMBIGUOUS_IDENTITY conflicts in run conflicts).
+7. **F2 stability:** FYERS BSE STOCK_OPTION current still 0 (refresh must not
+   resurrect out-of-scope mappings — importer scope + coverage exclusion);
+   FYERS BSE INDEX_OPTION (SENSEX) current ≈ 3,742 (master drift allowed,
+   explain any delta > 0 by expiry/new strikes).
+8. **Derivative integrity:** contracts == derivative canonicals; 0 expired
+   contracts with a current mapping; 0 orphan contracts/underlyings.
+9. **Tick normalization:** UPSTOX-sourced contracts show only plausible rupee
+   ticks (0.05/0.01 dominant; no 25/50/100 paise residue); null/non-positive 0.
+10. **Identity healing (informational):** count INDEX rows whose
+    `identity_key` CODE suffix ≠ `canonical_id` suffix — expect a large drop
+    from 143; report the number, investigate any *increase* or collision.
+
+## 6. Failure handling / rollback
+
+- **Refresh run FAILED / AMBIGUOUS_IDENTITY / validation STOP:** stop API,
+  preserve logs + run rows, diagnose readonly. Refresh transactions roll back
+  per-run (previous FAILED runs left no partial state); F1a/F2 markers remain
+  applied (they are already committed history — do not attempt to undo them
+  without a separate reviewed plan).
+- **Post-refresh verification failure (§5):** stop API (already stopped),
+  restore §3.1 backup over `data/markethub.sqlite` (with `-wal`/`-shm`
+  removed), verify integrity + counts on the restored file, and report.
+  Restore is itself a live write — execute only on verification failure and
+  report immediately.
+- **API fails to start:** do not loop-restart; capture logs, check port/process
+  state, diagnose.
+
+## 7. Approvals
+
+- Plan audit: required before execution (independent, read-only).
+- Execution: separate explicit approval after plan audit READY.
+- Any deviation during execution (extra refresh, manual repair, restore):
+  stop and re-approve.
