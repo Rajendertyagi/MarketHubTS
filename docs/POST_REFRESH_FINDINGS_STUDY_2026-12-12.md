@@ -150,8 +150,12 @@ Full canonical-reference enumeration for `CODE:NIFTYMID50` + `CODE:NIFTYMIDCAP50
 - Streaming subscriptions: 0. Historical sync configs: 0. Historical candles: 0.
   Candle range notes: 0. Option-chain capture configs: 0.
 Implementation must: remap identifier-history and evidence rows to the survivor
-(0012-style, dedupe on their unique keys), move the FYERS mapping, close the old
-mapping with a transition record, retain the old canonical historical — and **STOP
+(0012-style, dedupe on their unique keys), close the current FYERS mapping on
+the old canonical with `valid_to = effectiveAt` and insert a new current
+mapping on the survivor with `validFrom = effectiveAt` plus the
+`IDENTITY_MERGE` transition row, all in one transaction (normative mutation:
+A2.1 close+insert; no in-place mapping update), retain the old canonical
+historical — and **STOP
 (rollback) on any unique-key collision** (identifier current-authoritative index,
 evidence key, mapping current-unique index, transition id). Marker-guarded,
 idempotent, restart-safe; forced-failure rollback test required.
