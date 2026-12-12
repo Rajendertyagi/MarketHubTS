@@ -3016,15 +3016,15 @@ const F1A_PAIRS: F1aPairDef[] = [
     survivorId: "cat:v1|NSE|INDEX|INDEX|CODE:NIFTYQUALITY30",
     retiredId: "cat:v1|NSE|INDEX|INDEX|CODE:NIFTY100QUALTY30",
     provider: "UPSTOX",
-    nativeIdentifier: "NSE_INDEX|Nifty100 Qualty30",
+    nativeIdentifier: "NSE_INDEX|NIFTY100 Qualty30",
     survivorProvider: "FYERS",
     survivorNativeIdentifier: "NSE:NIFTYQUALITY30-INDEX",
     variantFrom: "NIFTY100QUALTY30",
     variantTo: "NIFTYQUALITY30",
     rawSymbolKey: "name",
     rawProviderSymbol: "NIFTY100 Qualty30",
-    expectedRetiredIdentifiers: 2,
-    expectedSurvivorIdentifiers: 3,
+    expectedRetiredIdentifiers: 3,
+    expectedSurvivorIdentifiers: 2,
     expectedEvidenceTotal: 6
   }
 ];

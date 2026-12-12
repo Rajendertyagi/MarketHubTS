@@ -171,7 +171,7 @@ function seedBothPairs(sql: Sql) {
   });
   seedCanonical(sql, {
     id: Q_RETIRED, identityKey: "v1|NSE|INDEX|INDEX|CODE:NSEINDEXNIFTY100QUALTY30",
-    symbol: "NIFTY100 QUALTY30", displayName: "NIFTY100 Qualty30", stable: "NSE_INDEX|Nifty100 Qualty30"
+    symbol: "NIFTY100 QUALTY30", displayName: "NIFTY100 Qualty30", stable: "NSE_INDEX|NIFTY100 Qualty30"
   });
 
   seedMapping(sql, "FYERS", "NSE:NIFTYMIDCAP50-INDEX", MID_RETIRED, {
@@ -186,9 +186,9 @@ function seedBothPairs(sql: Sql) {
     segment: "NSE_CM", nativeSymbol: "NSE:NIFTYQUALITY30-INDEX",
     sourceMeta: { fyToken: "101000000026099", symTicker: "NSE:NIFTYQUALITY30-INDEX", provider_segment: "NSE_CM" }
   });
-  seedMapping(sql, "UPSTOX", "NSE_INDEX|Nifty100 Qualty30", Q_RETIRED, {
+  seedMapping(sql, "UPSTOX", "NSE_INDEX|NIFTY100 Qualty30", Q_RETIRED, {
     segment: "NSE_INDEX", nativeSymbol: "NIFTY100 QUALTY30",
-    sourceMeta: { instrument_key: "NSE_INDEX|Nifty100 Qualty30", provider_segment: "NSE_INDEX" }
+    sourceMeta: { instrument_key: "NSE_INDEX|NIFTY100 Qualty30", provider_segment: "NSE_INDEX" }
   });
 
   // Identifiers: retired 2 CURRENT + survivor 3 CURRENT per pair.
@@ -197,9 +197,9 @@ function seedBothPairs(sql: Sql) {
   seedIdentifier(sql, MID_SURVIVOR, "EXCHANGE_SECURITY_ID", "26014", "UPSTOX_BOD_MASTER");
   seedIdentifier(sql, MID_SURVIVOR, "STABLE_ID", "NSE_INDEX|Nifty Midcap 50", "UPSTOX_BOD_MASTER");
   seedIdentifier(sql, MID_SURVIVOR, "SYMBOL", "NIFTY MIDCAP 50", "UPSTOX_BOD_MASTER");
-  seedIdentifier(sql, Q_RETIRED, "STABLE_ID", "NSE_INDEX|Nifty100 Qualty30", "UPSTOX_BOD_MASTER");
+  seedIdentifier(sql, Q_RETIRED, "EXCHANGE_SECURITY_ID", "26099", "UPSTOX_BOD_MASTER");
+  seedIdentifier(sql, Q_RETIRED, "STABLE_ID", "NSE_INDEX|NIFTY100 Qualty30", "UPSTOX_BOD_MASTER");
   seedIdentifier(sql, Q_RETIRED, "SYMBOL", "NIFTY100 QUALTY30", "UPSTOX_BOD_MASTER");
-  seedIdentifier(sql, Q_SURVIVOR, "EXCHANGE_SECURITY_ID", "26099", "FYERS_SYMBOL_MASTER");
   seedIdentifier(sql, Q_SURVIVOR, "STABLE_ID", "101000000026099", "FYERS_SYMBOL_MASTER");
   seedIdentifier(sql, Q_SURVIVOR, "SYMBOL", "NIFTY QUALITY 30", "FYERS_SYMBOL_MASTER");
 
@@ -214,8 +214,8 @@ function seedBothPairs(sql: Sql) {
   seedEvidence(sql, { runId: "f1a-fyers-q", canonicalId: Q_SURVIVOR, provider: "FYERS", nativeId: "NSE:NIFTYQUALITY30-INDEX", providerInstrumentId: "101000000026099", sourceField: "symTicker", rawValue: "NSE:NIFTYQUALITY30-INDEX", normalizedValue: "NIFTYQUALITY30", outcome: "UNMATCHED" });
   seedEvidence(sql, { runId: "f1a-fyers-q", canonicalId: Q_SURVIVOR, provider: "FYERS", nativeId: "NSE:NIFTYQUALITY30-INDEX", providerInstrumentId: "101000000026099", sourceField: "exSymName", rawValue: "NIFTY QUALITY 30-INDEX", normalizedValue: "NIFTYQUALITY30INDEX", outcome: "UNMATCHED" });
   for (const runId of ["f1a-upstox-q-old", "f1a-upstox-q"]) {
-    seedEvidence(sql, { runId, canonicalId: Q_RETIRED, provider: "UPSTOX", nativeId: "NSE_INDEX|Nifty100 Qualty30", providerInstrumentId: "NSE_INDEX|Nifty100 Qualty30", sourceField: "trading_symbol", rawValue: "NIFTY100 QUALTY30", normalizedValue: "NIFTY100QUALTY30", outcome: "UNMATCHED" });
-    seedEvidence(sql, { runId, canonicalId: Q_RETIRED, provider: "UPSTOX", nativeId: "NSE_INDEX|Nifty100 Qualty30", providerInstrumentId: "NSE_INDEX|Nifty100 Qualty30", sourceField: "name", rawValue: "Nifty100 Qualty30", normalizedValue: "NIFTY100QUALTY30", outcome: "UNMATCHED" });
+    seedEvidence(sql, { runId, canonicalId: Q_RETIRED, provider: "UPSTOX", nativeId: "NSE_INDEX|NIFTY100 Qualty30", providerInstrumentId: "NSE_INDEX|NIFTY100 Qualty30", sourceField: "trading_symbol", rawValue: "NIFTY100 QUALTY30", normalizedValue: "NIFTY100QUALTY30", outcome: "UNMATCHED" });
+    seedEvidence(sql, { runId, canonicalId: Q_RETIRED, provider: "UPSTOX", nativeId: "NSE_INDEX|NIFTY100 Qualty30", providerInstrumentId: "NSE_INDEX|NIFTY100 Qualty30", sourceField: "name", rawValue: "NIFTY100 Qualty30", normalizedValue: "NIFTY100QUALTY30", outcome: "UNMATCHED" });
   }
 }
 
@@ -246,7 +246,7 @@ const FYERS_PAIR_FILES = {
 
 const UPSTOX_PAIR_ROWS = [
   upstoxIndexRow("Nifty Midcap 50", "NIFTY MIDCAP 50", "NSE_INDEX|Nifty Midcap 50", "26014"),
-  upstoxIndexRow("Nifty100 Qualty30", "NIFTY100 QUALTY30", "NSE_INDEX|Nifty100 Qualty30", "26099")
+  upstoxIndexRow("NIFTY100 Qualty30", "NIFTY100 QUALTY30", "NSE_INDEX|NIFTY100 Qualty30", "26099")
 ];
 
 // ================= 1. Variant map in shared identity =================
@@ -379,7 +379,7 @@ describe("F1a mergeInstrument INDEX rules", () => {
     const qIncoming = makeInstrument({
       canonicalId: Q_SURVIVOR, identityKey: Q_SURVIVOR_KEY,
       canonicalSymbol: "NIFTY100 QUALTY30", displayName: "NIFTY100 Qualty30",
-      stableIdentifier: "NSE_INDEX|Nifty100 Qualty30",
+      stableIdentifier: "NSE_INDEX|NIFTY100 Qualty30",
       provenance: { source: "UPSTOX_BOD_MASTER", provider: "UPSTOX" }
     });
     const merged = mergeInstrument(qExisting, qIncoming, EFFECTIVE);
@@ -465,7 +465,7 @@ describe("F1a merge repair pass", () => {
       expect(midMeta.fyToken).toBe("101000000026014");
       expect(midMeta.identityMerge.kind).toBe("IDENTITY_MERGE");
 
-      const qNew = sql.query("SELECT * FROM provider_instrument_mappings WHERE provider='UPSTOX' AND native_identifier='NSE_INDEX|Nifty100 Qualty30' AND valid_to IS NULL").get() as Record<string, any>;
+      const qNew = sql.query("SELECT * FROM provider_instrument_mappings WHERE provider='UPSTOX' AND native_identifier='NSE_INDEX|NIFTY100 Qualty30' AND valid_to IS NULL").get() as Record<string, any>;
       expect(qNew.canonical_id).toBe(Q_SURVIVOR);
       expect(qNew.valid_from).toBe(EFFECTIVE);
       const qMeta = JSON.parse(qNew.source_meta_json) as Record<string, any>;
@@ -528,7 +528,7 @@ describe("F1a merge repair pass", () => {
       const byPair = new Map((marker.pairs as any[]).map((p) => [p.pair, p]));
       expect(byPair.get("MIDCAP50").identifiersRemapped).toBe(2);
       expect(byPair.get("MIDCAP50").evidenceRemapped).toBe(2);
-      expect(byPair.get("QUALITY30").identifiersRemapped).toBe(2);
+      expect(byPair.get("QUALITY30").identifiersRemapped).toBe(3);
       expect(byPair.get("QUALITY30").evidenceRemapped).toBe(4);
 
       // Reconciliation: zero issues for the merged pairs.
