@@ -28,6 +28,7 @@ export interface OpenDatabaseOptions {
   repairUpstoxTickSize?: UpstoxTickSizeCorrectionOptions | false;
   repairUpstoxMappingDaResidue?: UpstoxMappingDaResidueCleanupOptions | false;
   repairIndexIdentityMerge?: IndexIdentityMergeOptions | false;
+  repairBseStockOptionCleanup?: BseStockOptionCleanupOptions | false;
 }
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
@@ -68,7 +69,8 @@ export function openDatabase(options: OpenDatabaseOptions | string = {}): Databa
       ...(opts.repair0012 !== undefined ? { repair0012: opts.repair0012 } : {}),
       ...(opts.repairUpstoxTickSize !== undefined ? { repairUpstoxTickSize: opts.repairUpstoxTickSize } : {}),
       ...(opts.repairUpstoxMappingDaResidue !== undefined ? { repairUpstoxMappingDaResidue: opts.repairUpstoxMappingDaResidue } : {}),
-      ...(opts.repairIndexIdentityMerge !== undefined ? { repairIndexIdentityMerge: opts.repairIndexIdentityMerge } : {})
+      ...(opts.repairIndexIdentityMerge !== undefined ? { repairIndexIdentityMerge: opts.repairIndexIdentityMerge } : {}),
+      ...(opts.repairBseStockOptionCleanup !== undefined ? { repairBseStockOptionCleanup: opts.repairBseStockOptionCleanup } : {})
     });
   }
 
@@ -96,6 +98,7 @@ export interface RunMigrationsOptions {
   repairUpstoxTickSize?: UpstoxTickSizeCorrectionOptions | false;
   repairUpstoxMappingDaResidue?: UpstoxMappingDaResidueCleanupOptions | false;
   repairIndexIdentityMerge?: IndexIdentityMergeOptions | false;
+  repairBseStockOptionCleanup?: BseStockOptionCleanupOptions | false;
 }
 
 type MigrationJournalEntry = { idx: number; when: number; tag: string; breakpoints?: boolean };
@@ -3469,6 +3472,321 @@ export function repairIndexIdentityMerge(
   }
 }
 
+/**
+ * F2 — BSE stock-option cleanup (POST_REFRESH_FINDINGS_STUDY_2026-12-12,
+ * C3/B5/B6/A3.4): one-time, marker-guarded, transactional cleanup of the
+ * FYERS BSE STOCK_OPTION mappings left current since 2026-11-27. BSE stock
+ * derivatives are out of product scope (only SENSEX index derivatives on
+ * BSE are in scope); the current importer never emits them and never
+ * retires out-of-scope categories, so the mappings froze current.
+ *
+ * Selection (join required — provider_instrument_mappings has no
+ * instrument_category column): mappings with provider='FYERS' AND
+ * valid_to IS NULL joined to canonical_instruments with exchange='BSE'
+ * AND instrument_category='STOCK_OPTION'.
+ *
+ * Fail-closed preflight (STOP, rollback, no marker): integrity_check ok
+ * and foreign_key_check empty; every selected canonical has a
+ * derivative_contracts row (count(distinct canonical_id) of contracts for
+ * the selected canonicals must equal the selected canonical count —
+ * mismatch is never silently excluded); effectiveAt must be after each
+ * selected mapping's valid_from; source_meta_json must parse as an object
+ * when present. Neighbour counts (FYERS BSE INDEX_OPTION current, UPSTOX
+ * BSE STOCK_OPTION current) and total canonical/contract counts are
+ * recorded before and asserted unchanged in-transaction.
+ *
+ * Mutation (one BEGIN IMMEDIATE transaction): each selected mapping is
+ * closed with valid_to=effectiveAt, status='REMOVED', updated_at=now, and
+ * source_meta_json merged with
+ * {outOfScopeCleanup:{reason:"F2_BSE_STOCK_OPTION_OUT_OF_SCOPE",
+ * at:effectiveAt, marker:<marker key>}} preserving existing keys.
+ * Canonicals, contracts and underlyings are untouched.
+ *
+ * Absent-target convention (mirrors the F1a pass): 0 selected rows is a
+ * no-op skip with NO marker, so a later-restored pre-cleanup database is
+ * still cleaned on a subsequent startup. The marker is written only when
+ * at least one mapping was closed.
+ */
+export const BSE_STOCK_OPTION_CLEANUP_MARKER_KEY = "bse_stock_option_cleanup_f2";
+
+export interface BseStockOptionCleanupOptions {
+  now?: string;
+  /**
+   * Test/ops hook invoked inside the transaction after mutations and
+   * before in-transaction invariants/marker insert. Throwing rolls back
+   * the whole cleanup (used to prove rollback on forced failure).
+   */
+  beforeCommit?: () => void;
+}
+
+export interface BseStockOptionCleanupNeighbours {
+  fyersBseIndexOptionCurrent: number;
+  upstoxBseStockOptionCurrent: number;
+}
+
+export interface BseStockOptionCleanupResult {
+  skipped: boolean;
+  reason: string | null;
+  marker: unknown;
+  selected: number;
+  distinctCanonicals: number;
+  distinctUnderlyings: number;
+  neighboursBefore: BseStockOptionCleanupNeighbours | null;
+  neighboursAfter: BseStockOptionCleanupNeighbours | null;
+}
+
+const F2_REQUIRED_TABLES = [
+  "canonical_instruments", "provider_instrument_mappings", "derivative_contracts", "app_meta"
+];
+
+const F2_SELECTION_SQL = `
+  SELECT m.id AS id, m.canonical_id AS canonical_id, m.provider AS provider,
+         m.native_identifier AS native_identifier, m.source_meta_json AS source_meta_json,
+         m.valid_from AS valid_from, m.created_at AS created_at,
+         c.underlying_canonical_id AS underlying_canonical_id
+  FROM provider_instrument_mappings m
+  JOIN canonical_instruments c ON c.canonical_id = m.canonical_id
+  WHERE m.provider = 'FYERS' AND m.valid_to IS NULL
+    AND c.exchange = 'BSE' AND c.instrument_category = 'STOCK_OPTION'
+  ORDER BY m.id
+`;
+
+function f2Count(sqlite: Database, sql: string, params: unknown[] = []): number {
+  const row = sqlite.query(sql).get(...(params as never[])) as { n: number } | null;
+  return row?.n ?? 0;
+}
+
+function f2Neighbours(sqlite: Database): BseStockOptionCleanupNeighbours {
+  const neighbour = (provider: string, category: string) => f2Count(sqlite, `
+    SELECT COUNT(*) n FROM provider_instrument_mappings m
+    JOIN canonical_instruments c ON c.canonical_id = m.canonical_id
+    WHERE m.provider = ? AND m.valid_to IS NULL
+      AND c.exchange = 'BSE' AND c.instrument_category = ?
+  `, [provider, category]);
+  return {
+    fyersBseIndexOptionCurrent: neighbour("FYERS", "INDEX_OPTION"),
+    upstoxBseStockOptionCurrent: neighbour("UPSTOX", "STOCK_OPTION")
+  };
+}
+
+function f2ParseSourceMeta(value: unknown): { meta: Record<string, unknown>; ok: boolean } {
+  if (value === null || value === undefined || value === "") return { meta: {}, ok: true };
+  if (typeof value !== "string") return { meta: {}, ok: false };
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return { meta: parsed as Record<string, unknown>, ok: true };
+    }
+    return { meta: {}, ok: false };
+  } catch {
+    return { meta: {}, ok: false };
+  }
+}
+
+export function repairBseStockOptionCleanup(
+  sqlite: Database,
+  opts: BseStockOptionCleanupOptions = {}
+): BseStockOptionCleanupResult {
+  const effectiveAt = opts.now ?? new Date().toISOString();
+  const baseResult = (over: Partial<BseStockOptionCleanupResult>): BseStockOptionCleanupResult => ({
+    skipped: false, reason: null, marker: null, selected: 0, distinctCanonicals: 0,
+    distinctUnderlyings: 0, neighboursBefore: null, neighboursAfter: null, ...over
+  });
+
+  if (!F2_REQUIRED_TABLES.every((t) => tableExists0012(sqlite, t))) {
+    return baseResult({ skipped: true, reason: "no-tables" });
+  }
+
+  const markerRow = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(BSE_STOCK_OPTION_CLEANUP_MARKER_KEY) as { value: string } | null;
+  if (markerRow) {
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(markerRow.value) as unknown; } catch { parsed = markerRow.value; }
+    const m = (parsed && typeof parsed === "object") ? parsed as Record<string, unknown> : {};
+    return baseResult({
+      skipped: true, reason: "marker-exists", marker: parsed,
+      selected: typeof m.selected === "number" ? m.selected : 0,
+      distinctCanonicals: typeof m.distinctCanonicals === "number" ? m.distinctCanonicals : 0,
+      distinctUnderlyings: typeof m.distinctUnderlyings === "number" ? m.distinctUnderlyings : 0,
+      neighboursBefore: (m.neighboursBefore as BseStockOptionCleanupNeighbours | undefined) ?? null,
+      neighboursAfter: (m.neighboursAfter as BseStockOptionCleanupNeighbours | undefined) ?? null
+    });
+  }
+
+  // --- Fail-closed preflight (before any write) ---
+  const problems: Array<{ check: string; detail: Record<string, unknown> }> = [];
+  const integrityRows = sqlite.query("PRAGMA integrity_check").all() as Row0012[];
+  const integrityValues = integrityRows.map((r) => String(Object.values(r)[0] ?? ""));
+  if (!(integrityValues.length === 1 && integrityValues[0] === "ok")) {
+    problems.push({ check: "integrity_check", detail: { values: integrityValues } });
+  }
+  const fkRows = sqlite.query("PRAGMA foreign_key_check").all() as Row0012[];
+  if (fkRows.length > 0) problems.push({ check: "foreign_key_check", detail: { count: fkRows.length } });
+  if (!effectiveAt || Number.isNaN(Date.parse(effectiveAt))) {
+    problems.push({ check: "invalid_effective_at", detail: { effectiveAt } });
+  }
+
+  const selectedRows = sqlite.query(F2_SELECTION_SQL).all() as Row0012[];
+  const distinctCanonicalIds = [...new Set(selectedRows.map((r) => String(r.canonical_id)))];
+  const distinctUnderlyings = new Set(
+    selectedRows.map((r) => r.underlying_canonical_id).filter((v) => v !== null && v !== undefined).map(String)
+  ).size;
+
+  if (selectedRows.length > 0) {
+    // Contract coverage: count(distinct canonical_id) of contracts for the
+    // selected canonicals must equal the selected canonical count (B5/A3.4).
+    // Placeholders are generated only from the distinct-id count, never values.
+    const placeholders = distinctCanonicalIds.map(() => "?").join(", ");
+    const contractCanonicals = f2Count(
+      sqlite,
+      `SELECT COUNT(DISTINCT canonical_id) n FROM derivative_contracts WHERE canonical_id IN (${placeholders})`,
+      distinctCanonicalIds
+    );
+    if (contractCanonicals !== distinctCanonicalIds.length) {
+      problems.push({
+        check: "missing_derivative_contracts",
+        detail: { selectedCanonicals: distinctCanonicalIds.length, contractCanonicals }
+      });
+    }
+    for (const row of selectedRows) {
+      const validFrom = String(row.valid_from ?? row.created_at ?? "");
+      if (validFrom && effectiveAt <= validFrom) {
+        problems.push({
+          check: "mapping_interval",
+          detail: { id: row.id ?? null, canonicalId: row.canonical_id ?? null, validFrom, effectiveAt }
+        });
+      }
+      if (!f2ParseSourceMeta(row.source_meta_json).ok) {
+        problems.push({
+          check: "invalid_source_meta_json",
+          detail: { id: row.id ?? null, canonicalId: row.canonical_id ?? null }
+        });
+      }
+    }
+  }
+
+  if (problems.length > 0) {
+    const err = new Error(`BSE_STOCK_OPTION_CLEANUP_VALIDATION_FAILED: ${problems.length} issue(s)`);
+    (err as Error & { code?: string; problems?: unknown }).code = "BSE_STOCK_OPTION_CLEANUP_VALIDATION_FAILED";
+    (err as Error & { problems?: unknown }).problems = problems;
+    throw err;
+  }
+
+  if (selectedRows.length === 0) {
+    // Absent-target convention (mirrors F1a): no marker on a database with
+    // no selected rows, so a later pre-cleanup restore still repairs.
+    return baseResult({ skipped: true, reason: "no-target-rows" });
+  }
+
+  const neighboursBefore = f2Neighbours(sqlite);
+  const totalCanonicalsBefore = f2Count(sqlite, "SELECT COUNT(*) n FROM canonical_instruments");
+  const totalContractsBefore = f2Count(sqlite, "SELECT COUNT(*) n FROM derivative_contracts");
+  const totalMappingsBefore = f2Count(sqlite, "SELECT COUNT(*) n FROM provider_instrument_mappings");
+  const selectedIds = selectedRows.map((r) => Number(r.id));
+
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    const markerInside = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(BSE_STOCK_OPTION_CLEANUP_MARKER_KEY) as { value: string } | null;
+    if (markerInside) {
+      sqlite.exec("ROLLBACK");
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(markerInside.value) as unknown; } catch { parsed = markerInside.value; }
+      return baseResult({ skipped: true, reason: "marker-exists", marker: parsed, selected: selectedRows.length });
+    }
+
+    // Re-verify the selection inside the transaction (concurrent writers
+    // cannot change it under BEGIN IMMEDIATE, but fail closed if they did).
+    const insideRows = sqlite.query(F2_SELECTION_SQL).all() as Row0012[];
+    const insideIds = insideRows.map((r) => Number(r.id));
+    if (insideIds.length !== selectedIds.length || insideIds.some((id, i) => id !== selectedIds[i])) {
+      throw Object.assign(new Error("BSE_STOCK_OPTION_CLEANUP_SELECTION_CHANGED"), { code: "BSE_STOCK_OPTION_CLEANUP_SELECTION_CHANGED" });
+    }
+
+    for (const row of selectedRows) {
+      const { meta } = f2ParseSourceMeta(row.source_meta_json);
+      const mergedMeta: Record<string, unknown> = {
+        ...meta,
+        outOfScopeCleanup: {
+          reason: "F2_BSE_STOCK_OPTION_OUT_OF_SCOPE",
+          at: effectiveAt,
+          marker: BSE_STOCK_OPTION_CLEANUP_MARKER_KEY
+        }
+      };
+      const changes = runChanges0012(sqlite, `
+        UPDATE provider_instrument_mappings
+        SET valid_to = ?, status = 'REMOVED', updated_at = ?, source_meta_json = ?
+        WHERE id = ? AND valid_to IS NULL AND provider = 'FYERS' AND canonical_id = ?
+      `, [effectiveAt, effectiveAt, JSON.stringify(mergedMeta), Number(row.id), String(row.canonical_id)]);
+      if (changes !== 1) {
+        throw Object.assign(
+          new Error(`BSE_STOCK_OPTION_CLEANUP_CLOSE_FAILED: mapping ${String(row.id)}`),
+          { code: "BSE_STOCK_OPTION_CLEANUP_CLOSE_FAILED" }
+        );
+      }
+    }
+
+    opts.beforeCommit?.();
+
+    // --- In-transaction invariants (rollback on any breach) ---
+    const invariantFailures: string[] = [];
+    if (f2Count(sqlite, `
+      SELECT COUNT(*) n FROM provider_instrument_mappings m
+      JOIN canonical_instruments c ON c.canonical_id = m.canonical_id
+      WHERE m.provider = 'FYERS' AND m.valid_to IS NULL
+        AND c.exchange = 'BSE' AND c.instrument_category = 'STOCK_OPTION'
+    `) !== 0) invariantFailures.push("selection_not_closed");
+    const neighboursAfter = f2Neighbours(sqlite);
+    if (neighboursAfter.fyersBseIndexOptionCurrent !== neighboursBefore.fyersBseIndexOptionCurrent) {
+      invariantFailures.push("neighbour_fyers_bse_index_option_changed");
+    }
+    if (neighboursAfter.upstoxBseStockOptionCurrent !== neighboursBefore.upstoxBseStockOptionCurrent) {
+      invariantFailures.push("neighbour_upstox_bse_stock_option_changed");
+    }
+    if (f2Count(sqlite, "SELECT COUNT(*) n FROM canonical_instruments") !== totalCanonicalsBefore) {
+      invariantFailures.push("total_canonicals_changed");
+    }
+    if (f2Count(sqlite, "SELECT COUNT(*) n FROM derivative_contracts") !== totalContractsBefore) {
+      invariantFailures.push("total_contracts_changed");
+    }
+    if (f2Count(sqlite, "SELECT COUNT(*) n FROM provider_instrument_mappings") !== totalMappingsBefore) {
+      invariantFailures.push("total_mappings_changed");
+    }
+    const fkAfter = sqlite.query("PRAGMA foreign_key_check").all() as Row0012[];
+    if (fkAfter.length > 0) invariantFailures.push(`foreign_key_check=${fkAfter.length}`);
+    if (invariantFailures.length > 0) {
+      throw Object.assign(
+        new Error(`BSE_STOCK_OPTION_CLEANUP_INVARIANT_FAILED: ${invariantFailures.join("; ")}`),
+        { code: "BSE_STOCK_OPTION_CLEANUP_INVARIANT_FAILED" }
+      );
+    }
+
+    const updatedAtMs = Number.isNaN(Date.parse(effectiveAt)) ? Date.now() : Date.parse(effectiveAt);
+    const marker = {
+      version: 1,
+      correction: BSE_STOCK_OPTION_CLEANUP_MARKER_KEY,
+      completedAt: effectiveAt,
+      selected: selectedRows.length,
+      distinctCanonicals: distinctCanonicalIds.length,
+      distinctUnderlyings,
+      neighboursBefore,
+      neighboursAfter,
+      canonicalsBefore: totalCanonicalsBefore,
+      contractsBefore: totalContractsBefore
+    };
+    runChanges0012(sqlite, "INSERT INTO app_meta(key, value, updated_at) VALUES (?, ?, ?)", [BSE_STOCK_OPTION_CLEANUP_MARKER_KEY, JSON.stringify(marker), updatedAtMs]);
+    sqlite.exec("COMMIT");
+    return baseResult({
+      skipped: false, reason: null, marker,
+      selected: selectedRows.length,
+      distinctCanonicals: distinctCanonicalIds.length,
+      distinctUnderlyings,
+      neighboursBefore, neighboursAfter
+    });
+  } catch (e) {
+    try { sqlite.exec("ROLLBACK"); } catch { /* already rolled back */ }
+    throw e;
+  }
+}
+
 /** Folder-only form: no database handle is available, so the applied-migration
  *  history cannot be validated (only journal validity is checked). Callers that
  *  have a database must pass `{ sqlite }` so the journal guard can verify that
@@ -3579,6 +3897,16 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
       // a later pre-merge restore is still repaired on a subsequent startup.
       if (opts.repairIndexIdentityMerge !== false) {
         repairIndexIdentityMerge(opts.sqlite, opts.repairIndexIdentityMerge ?? {});
+      }
+      // F2 BSE stock-option cleanup: runs on EVERY startup (not gated by
+      // the drizzle journal), marker-gated in app_meta, fail-closed on
+      // any preflight deviation. Runs after the F1a identity merge so
+      // canonicals are in their final state. A database with no selected
+      // FYERS BSE STOCK_OPTION mappings is a no-op WITHOUT a marker
+      // (absent-target convention, mirroring F1a), so a later pre-cleanup
+      // restore is still cleaned on a subsequent startup.
+      if (opts.repairBseStockOptionCleanup !== false) {
+        repairBseStockOptionCleanup(opts.sqlite, opts.repairBseStockOptionCleanup ?? {});
       }
     }
   }

@@ -192,7 +192,7 @@ export interface McpFuturesChainResult {
  */
 export interface McpServices {
   getHealth(): Promise<McpResult<HealthStatus>>;
-  searchCatalog(req: { text: string; limit: number; afterCanonicalId?: string }): Promise<McpResult<McpCatalogPage>>;
+  searchCatalog(req: { text: string; limit: number; afterCanonicalId?: string; includeUnmapped?: boolean }): Promise<McpResult<McpCatalogPage>>;
   readEventFeed(req: { after?: string; limit: number }): Promise<McpResult<McpFeedPage>>;
   getProviderStatus(): Promise<McpResult<McpProviderStatusMap>>;
   getLiveSnapshot(): Promise<McpResult<McpLiveSnapshot>>;

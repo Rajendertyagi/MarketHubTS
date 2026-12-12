@@ -117,8 +117,14 @@ export interface CatalogRepository {
    * JOIN to `index_taxonomy`) before pagination/lookahead; `UNKNOWN` matches
    * a NULL taxonomy link. Results carry the joined `indexFamily` label only,
    * never the internal taxonomy id.
+   *
+   * F2 search visibility: by default (`includeUnmapped` absent/false) only
+   * canonicals with at least one current provider mapping (`valid_to IS
+   * NULL`, any provider) are returned — the EXISTS condition is applied in
+   * SQL before pagination. `includeUnmapped: true` restores historical
+   * browsing (canonicals with no current mapping included).
    */
-  searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string; indexFamily?: IndexFamily }): Promise<CanonicalInstrument[]>;
+  searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string; indexFamily?: IndexFamily; includeUnmapped?: boolean }): Promise<CanonicalInstrument[]>;
   /** Compatibility alias for getCurrentMapping (current any status). */
   getMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;
   getCurrentMapping(provider: string, nativeIdentifier: string): Promise<ProviderInstrumentMapping | null>;

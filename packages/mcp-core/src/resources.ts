@@ -83,23 +83,33 @@ function hasCursor(variables: Variables, name: string): boolean {
  */
 export function registerResources(server: McpServer, services: McpServices, transport: ActivityTransport): void {
   // 1. Catalog instruments (template) — requires a non-empty query.
+  // F2: includeUnmapped is a required template variable (same required-
+  // variable pattern as cursor/limit): "true"/"1" includes historical
+  // instruments with no current mapping; "false"/"0" is the default
+  // active-only search. Anything else is invalid params.
   server.registerResource(
     catalogInstrumentsDescriptor.name,
-    new ResourceTemplate("markethub://catalog/instruments{?query,limit,cursor}", { list: undefined }),
+    new ResourceTemplate("markethub://catalog/instruments{?query,limit,cursor,includeUnmapped}", { list: undefined }),
     {
       title: catalogInstrumentsDescriptor.title,
       description: catalogInstrumentsDescriptor.description,
       mimeType: "application/json"
     },
-    async (uri, variables, ctx) => record(services, transport, catalogInstrumentsDescriptor.name, ctx, variables, ["query", "limit"], async () => {
+    async (uri, variables, ctx) => record(services, transport, catalogInstrumentsDescriptor.name, ctx, variables, ["query", "limit", "includeUnmapped"], async () => {
       const query = decodeVar(variables, "query");
       if (query.trim().length === 0) invalid("query must be non-empty");
       const limit = parseLimit(decodeVar(variables, "limit"));
       const cursor = cursorFrom(decodeVar(variables, "cursor"));
+      const includeUnmappedRaw = decodeVar(variables, "includeUnmapped");
+      let includeUnmapped: boolean;
+      if (includeUnmappedRaw === "true" || includeUnmappedRaw === "1") includeUnmapped = true;
+      else if (includeUnmappedRaw === "false" || includeUnmappedRaw === "0") includeUnmapped = false;
+      else invalid('includeUnmapped must be "true", "1", "false" or "0"');
       const result = await services.searchCatalog({
         text: query,
         limit,
-        ...(cursor !== undefined ? { afterCanonicalId: cursor } : {})
+        ...(cursor !== undefined ? { afterCanonicalId: cursor } : {}),
+        includeUnmapped
       });
       if (!result.ok) return mapFailure(result.error);
       return contents(uri, result.value);

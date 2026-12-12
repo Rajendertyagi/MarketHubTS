@@ -20,7 +20,9 @@ export const healthInput = z.object({});
 export const catalogSearchInput = z.object({
   query: z.string().min(1),
   limit: z.number().int().min(1).max(100).default(25),
-  cursor: z.string().optional()
+  cursor: z.string().optional(),
+  // F2: default false excludes canonicals with no current provider mapping.
+  includeUnmapped: z.boolean().optional()
 });
 
 export const providerStatusInput = z.object({});

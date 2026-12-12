@@ -84,7 +84,7 @@ function instrument(id: string, symbol: string, category: "INDEX" | "EQUITY" = "
  * Interleaved ids so a post-filtered page would be visibly short:
  * BROAD, SECTORAL, BROAD, UNKNOWN, SECTORAL, BROAD, UNKNOWN, EQUITY(no link).
  */
-async function seedCatalog(repo: SqliteCatalogRepository): Promise<void> {
+async function seedCatalog(repo: SqliteCatalogRepository, sql?: ReturnType<typeof setup>["sql"]): Promise<void> {
   const rows: Array<{ inst: CanonicalInstrument; taxonomyId: string | null }> = [
     { inst: instrument("id-01", "BROADONE"), taxonomyId: "idx-broad" },
     { inst: instrument("id-02", "SECTORONE"), taxonomyId: "idx-sector" },
@@ -101,12 +101,23 @@ async function seedCatalog(repo: SqliteCatalogRepository): Promise<void> {
       if (row.taxonomyId) await tx.updateInstrumentTaxonomyLink(row.inst.canonicalId, row.taxonomyId);
     }
   });
+  // F2: default search only returns canonicals with a current mapping, so
+  // seeded instruments get one current UPSTOX mapping each.
+  if (sql) {
+    for (const row of rows) {
+      sql.query(`INSERT INTO provider_instrument_mappings
+        (provider, native_identifier, canonical_id, exchange, segment, native_symbol, status, source_meta_json, valid_from, valid_to, created_at, updated_at)
+        VALUES ('UPSTOX', ?, ?, 'NSE', ?, ?, 'ACTIVE', '{}', ?, NULL, ?, ?)`).run(
+        `NSE_INDEX|${row.inst.canonicalSymbol}`, row.inst.canonicalId,
+        row.inst.segment, row.inst.canonicalSymbol, NOW, NOW, NOW);
+    }
+  }
 }
 
 async function seeded() {
   const ctx = setup();
   seedTaxonomy(ctx.sql);
-  await seedCatalog(ctx.repo);
+  await seedCatalog(ctx.repo, ctx.sql);
   return ctx;
 }
 

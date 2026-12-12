@@ -28,6 +28,11 @@ function parseLimit(raw: string | undefined): number | null {
  * `indexFamily` label only — the internal `index_taxonomy_id` is never
  * serialized (the repository never selects it into the result shape, and the
  * canonical schema has no such field).
+ *
+ * F2 search visibility: optional `includeUnmapped` (strictly "true"/"1"
+ * for true, "false"/"0" for false, anything else is a 400 — following this
+ * file's strict param validation). Absent means false: canonicals with no
+ * current provider mapping are excluded by default.
  */
 export function registerCatalogRoutes(app: Hono, deps: CatalogRouteDependencies): void {
   app.get("/api/catalog/search", async (c) => {
@@ -63,6 +68,17 @@ export function registerCatalogRoutes(app: Hono, deps: CatalogRouteDependencies)
     if (cursor !== undefined && !/^\S+$/.test(cursor)) {
       return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "cursor must be a non-empty token" }), 400);
     }
+    const includeUnmappedRaw = c.req.query("includeUnmapped");
+    let includeUnmapped = false;
+    if (includeUnmappedRaw !== undefined) {
+      if (includeUnmappedRaw === "true" || includeUnmappedRaw === "1") {
+        includeUnmapped = true;
+      } else if (includeUnmappedRaw === "false" || includeUnmappedRaw === "0") {
+        includeUnmapped = false;
+      } else {
+        return c.json(apiErrorSchema.parse({ error: "invalid_request", message: 'includeUnmapped must be "true", "1", "false" or "0"' }), 400);
+      }
+    }
 
     // The repository fetches limit + 1 rows; discard the lookahead row and
     // derive nextCursor from the last returned record only when it exists.
@@ -71,7 +87,8 @@ export function registerCatalogRoutes(app: Hono, deps: CatalogRouteDependencies)
       limit,
       ...(cursor !== undefined ? { afterCanonicalId: cursor } : {}),
       ...(effectiveCategory ? { category: effectiveCategory } : {}),
-      ...(indexFamily !== undefined ? { indexFamily: indexFamily as IndexFamily } : {})
+      ...(indexFamily !== undefined ? { indexFamily: indexFamily as IndexFamily } : {}),
+      ...(includeUnmapped ? { includeUnmapped: true } : {})
     });
     const page = rows.slice(0, limit);
     const nextCursor = rows.length > limit && page.length > 0

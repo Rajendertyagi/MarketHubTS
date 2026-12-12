@@ -67,7 +67,8 @@ export function createHttpMcpServices(
       const rows = await catalog.searchInstruments({
         text,
         limit,
-        ...(req.afterCanonicalId !== undefined ? { afterCanonicalId: req.afterCanonicalId } : {})
+        ...(req.afterCanonicalId !== undefined ? { afterCanonicalId: req.afterCanonicalId } : {}),
+        ...(req.includeUnmapped !== undefined ? { includeUnmapped: req.includeUnmapped } : {})
       });
       const page = rows.slice(0, limit);
       const nextCursor = rows.length > limit && page.length > 0 ? page[page.length - 1]!.canonicalId : null;

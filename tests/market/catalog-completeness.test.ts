@@ -230,6 +230,12 @@ describe("WP3 catalog search category filter", () => {
       };
       seed("cat:v1|NSE|INDEX|INDEX|CODE:NIFTY", "INDEX", "NIFTY");
       seed("cat:v1|NSE|CASH|EQUITY|ISIN:INE1", "EQUITY", "NIFTYBEES");
+      // F2: default search only returns canonicals with a current mapping.
+      for (const [id, sym] of [["cat:v1|NSE|INDEX|INDEX|CODE:NIFTY", "NIFTY"], ["cat:v1|NSE|CASH|EQUITY|ISIN:INE1", "NIFTYBEES"]] as const) {
+        handle.sqlite.query(`INSERT INTO provider_instrument_mappings
+          (provider, native_identifier, canonical_id, exchange, segment, native_symbol, status, source_meta_json, valid_from, valid_to, created_at, updated_at)
+          VALUES ('UPSTOX', ?, ?, 'NSE', 'INDEX', ?, 'ACTIVE', '{}', ?, NULL, ?, ?)`).run(`NSE_INDEX|${sym}`, id, sym, NOW, NOW, NOW);
+      }
       const byCategory = await repo.searchInstruments({ text: "", limit: 10, category: "INDEX" });
       expect(byCategory.map((i) => i.canonicalSymbol)).toEqual(["NIFTY"]);
       const byText = await repo.searchInstruments({ text: "NIFTY", limit: 10 });

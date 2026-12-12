@@ -24,7 +24,7 @@ const HEALTH = healthStatusSchema.parse({
 const EXPECTED_TOOLS = TOOL_DESCRIPTORS.map((d) => d.name).sort();
 const EXPECTED_STATIC_RESOURCES = ["markethub://market/snapshot", "markethub://events/alerts"].sort();
 const EXPECTED_RESOURCE_TEMPLATES = [
-  "markethub://catalog/instruments{?query,limit,cursor}",
+  "markethub://catalog/instruments{?query,limit,cursor,includeUnmapped}",
   "markethub://historical/{canonicalId}/{interval}{?from,to}",
   "markethub://snapshots/config/{configId}{?cursor}",
   "markethub://snapshots/null-config{?cursor}",

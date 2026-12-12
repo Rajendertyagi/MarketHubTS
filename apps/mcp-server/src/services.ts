@@ -33,6 +33,7 @@ export function createStdioServices(apiBase: string): McpServices {
       try {
         const params = new URLSearchParams({ text: req.text, limit: String(req.limit) });
         if (req.afterCanonicalId !== undefined) params.set("cursor", req.afterCanonicalId);
+        if (req.includeUnmapped !== undefined) params.set("includeUnmapped", req.includeUnmapped ? "true" : "false");
         const res = await fetch(`${apiBase}/api/catalog/search?${params}`);
         const json = await res.json();
         if (!res.ok) {

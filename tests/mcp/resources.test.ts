@@ -22,7 +22,7 @@ const calls: string[] = [];
 const services: McpServices = {
   getHealth: async () => ({ ok: true, value: HEALTH }),
   searchCatalog: async (req) => {
-    calls.push(`catalog:${req.text}:${req.limit}:${req.afterCanonicalId ?? "first"}`);
+    calls.push(`catalog:${req.text}:${req.limit}:${req.afterCanonicalId ?? "first"}:${req.includeUnmapped ?? "default"}`);
     return { ok: true, value: { instruments: [], nextCursor: null } };
   },
   readEventFeed: async (req) => {
@@ -62,14 +62,15 @@ async function connect() {
 
 describe("M6-B3 URI templates (installed SDK matcher)", () => {
   test("catalog template requires all query variables in order and returns raw values", () => {
-    const t = new UriTemplate("markethub://catalog/instruments{?query,limit,cursor}");
-    expect(t.match("markethub://catalog/instruments?query=NIFTY&limit=25&cursor=first"))
-      .toEqual({ query: "NIFTY", limit: "25", cursor: "first" });
+    const t = new UriTemplate("markethub://catalog/instruments{?query,limit,cursor,includeUnmapped}");
+    expect(t.match("markethub://catalog/instruments?query=NIFTY&limit=25&cursor=first&includeUnmapped=false"))
+      .toEqual({ query: "NIFTY", limit: "25", cursor: "first", includeUnmapped: "false" });
     expect(t.match("markethub://catalog/instruments?query=NIFTY&limit=25")).toBeNull();
-    expect(t.match("markethub://catalog/instruments?limit=25&query=NIFTY&cursor=first")).toBeNull();
-    expect(t.match("markethub://catalog/instruments?query=&limit=25&cursor=first")).toBeNull();
-    expect(t.match("markethub://catalog/instruments?query=NIFTY%20INDEX&limit=25&cursor=first"))
-      .toEqual({ query: "NIFTY%20INDEX", limit: "25", cursor: "first" });
+    expect(t.match("markethub://catalog/instruments?query=NIFTY&limit=25&cursor=first")).toBeNull();
+    expect(t.match("markethub://catalog/instruments?limit=25&query=NIFTY&cursor=first&includeUnmapped=false")).toBeNull();
+    expect(t.match("markethub://catalog/instruments?query=&limit=25&cursor=first&includeUnmapped=false")).toBeNull();
+    expect(t.match("markethub://catalog/instruments?query=NIFTY%20INDEX&limit=25&cursor=first&includeUnmapped=true"))
+      .toEqual({ query: "NIFTY%20INDEX", limit: "25", cursor: "first", includeUnmapped: "true" });
   });
 
   test("snapshot templates distinguish a real 'none' config from the null-config partition", () => {
@@ -122,7 +123,7 @@ describe("M6-B3 resources over MCP", () => {
       ]);
       const { resourceTemplates } = await client.listResourceTemplates();
       expect(resourceTemplates.map((t) => t.uriTemplate)).toEqual([
-        "markethub://catalog/instruments{?query,limit,cursor}",
+        "markethub://catalog/instruments{?query,limit,cursor,includeUnmapped}",
         "markethub://historical/{canonicalId}/{interval}{?from,to}",
         "markethub://snapshots/config/{configId}{?cursor}",
         "markethub://snapshots/null-config{?cursor}",
@@ -137,8 +138,10 @@ describe("M6-B3 resources over MCP", () => {
       const snapshot = await client.readResource({ uri: "markethub://market/snapshot" });
       expect(snapshot.contents[0]!.text).toContain("revision");
 
-      await client.readResource({ uri: "markethub://catalog/instruments?query=NIFTY%20INDEX&limit=25&cursor=first" });
-      expect(calls).toContain("catalog:NIFTY INDEX:25:first");
+      await client.readResource({ uri: "markethub://catalog/instruments?query=NIFTY%20INDEX&limit=25&cursor=first&includeUnmapped=false" });
+      expect(calls).toContain("catalog:NIFTY INDEX:25:first:false");
+      await client.readResource({ uri: "markethub://catalog/instruments?query=NIFTY%20INDEX&limit=25&cursor=first&includeUnmapped=true" });
+      expect(calls).toContain("catalog:NIFTY INDEX:25:first:true");
 
       await client.readResource({ uri: "markethub://historical/NIFTY%20INDEX/1D?from=2026-01-01&to=2026-02-01" });
       expect(calls).toContain("candles:NIFTY INDEX:1D");
@@ -157,7 +160,8 @@ describe("M6-B3 resources over MCP", () => {
   test("invalid input and contract-only resource return explicit errors, never empty success", async () => {
     const { client, handler } = await connect();
     try {
-      await expect(client.readResource({ uri: "markethub://catalog/instruments?query=%20&limit=25&cursor=first" })).rejects.toThrow();
+      await expect(client.readResource({ uri: "markethub://catalog/instruments?query=%20&limit=25&cursor=first&includeUnmapped=false" })).rejects.toThrow();
+      await expect(client.readResource({ uri: "markethub://catalog/instruments?query=NIFTY&limit=25&cursor=first&includeUnmapped=bogus" })).rejects.toThrow();
       await expect(client.readResource({ uri: "markethub://events/alerts" })).rejects.toThrow(/unavailable in M6/);
       await expect(client.readResource({ uri: "markethub://snapshots/config/missing?cursor=first" })).rejects.toThrow();
     } finally { await client.close(); await handler.close(); }

@@ -40,7 +40,7 @@ function instrument(id: string, symbol: string, display: string): CanonicalInstr
   } as CanonicalInstrument;
 }
 
-async function seed(repo: SqliteCatalogRepository, instruments: CanonicalInstrument[]): Promise<void> {
+async function seed(repo: SqliteCatalogRepository, instruments: CanonicalInstrument[], sql?: ReturnType<typeof setup>["handle"]["sqlite"]): Promise<void> {
   const batch: CatalogSyncBatch = {
     source: "TEST",
     capturedAt: "2026-01-01T00:00:00.000Z",
@@ -54,6 +54,17 @@ async function seed(repo: SqliteCatalogRepository, instruments: CanonicalInstrum
     for (const i of instruments) await tx.upsertInstrument(i);
   });
   void batch;
+  // F2: default search only returns canonicals with a current mapping, so
+  // seeded instruments get one current UPSTOX mapping each (search-mechanics
+  // intent unchanged; historical/unmapped visibility is covered in the F2 tests).
+  if (sql) {
+    for (const i of instruments) {
+      sql.query(`INSERT INTO provider_instrument_mappings
+        (provider, native_identifier, canonical_id, exchange, segment, native_symbol, status, source_meta_json, valid_from, valid_to, created_at, updated_at)
+        VALUES ('UPSTOX', ?, ?, 'NSE', 'NSE_INDEX', ?, 'ACTIVE', '{}', '2026-01-01T00:00:00.000Z', NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
+        .run(`NSE_INDEX|${i.canonicalSymbol}`, i.canonicalId, i.canonicalSymbol);
+    }
+  }
 }
 
 describe("catalog search (M6-B1)", () => {
@@ -64,12 +75,12 @@ describe("catalog search (M6-B1)", () => {
   });
 
   test("matches canonical symbol, display name and identity key deterministically", async () => {
-    const { repo } = setup();
+    const { repo, handle } = setup();
     await seed(repo, [
       instrument("id-1", "NIFTY50", "Nifty 50 Index"),
       instrument("id-2", "BANKNIFTY", "Nifty Bank Index"),
       instrument("id-3", "RELIANCE", "Reliance Industries")
-    ]);
+    ], handle.sqlite);
     const bySymbol = await repo.searchInstruments({ text: "nifty", limit: 25 });
     expect(bySymbol.map((i) => i.canonicalId)).toEqual(["id-1", "id-2"]);
     const byDisplay = await repo.searchInstruments({ text: "Reliance", limit: 25 });
@@ -79,19 +90,19 @@ describe("catalog search (M6-B1)", () => {
   });
 
   test("LIKE metacharacters are escaped, not treated as wildcards", async () => {
-    const { repo } = setup();
-    await seed(repo, [instrument("id-1", "NIFTY50", "Nifty 50"), instrument("id-2", "BANKNIFTY", "Bank Nifty")]);
+    const { repo, handle } = setup();
+    await seed(repo, [instrument("id-1", "NIFTY50", "Nifty 50"), instrument("id-2", "BANKNIFTY", "Bank Nifty")], handle.sqlite);
     expect(await repo.searchInstruments({ text: "%", limit: 25 })).toEqual([]);
   });
 
   test("keyset pagination with limit+1 lookahead: ordering, bounds and nextCursor", async () => {
-    const { repo } = setup();
+    const { repo, handle } = setup();
     await seed(repo, [
       instrument("id-1", "AAA1", "Alpha 1"),
       instrument("id-2", "AAA2", "Alpha 2"),
       instrument("id-3", "AAA3", "Alpha 3"),
       instrument("id-4", "AAA4", "Alpha 4")
-    ]);
+    ], handle.sqlite);
 
     // limit=2 fetches 3 rows (lookahead); caller slices to 2 and derives nextCursor.
     const first = await repo.searchInstruments({ text: "AAA", limit: 2 });
@@ -109,8 +120,8 @@ describe("catalog search (M6-B1)", () => {
   });
 
   test("page-size bounds are enforced by the repository", async () => {
-    const { repo } = setup();
-    await seed(repo, [instrument("id-1", "AAA1", "Alpha 1"), instrument("id-2", "AAA2", "Alpha 2")]);
+    const { repo, handle } = setup();
+    await seed(repo, [instrument("id-1", "AAA1", "Alpha 1"), instrument("id-2", "AAA2", "Alpha 2")], handle.sqlite);
     const rows = await repo.searchInstruments({ text: "AAA", limit: 1 });
     expect(rows.length).toBeLessThanOrEqual(2); // limit + 1 lookahead
   });

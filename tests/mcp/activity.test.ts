@@ -488,7 +488,7 @@ describe("M6-C activity recording", () => {
       const templates = await client.listResourceTemplates();
       for (const t of templates.resourceTemplates) {
         const uri = t.uriTemplate
-          .replace("{?query,limit,cursor}", "?query=NIFTY&limit=25&cursor=first")
+          .replace("{?query,limit,cursor,includeUnmapped}", "?query=NIFTY&limit=25&cursor=first&includeUnmapped=false")
           .replace("{canonicalId}", "A").replace("{interval}", "1D")
           .replace("{?from,to}", "?from=2026-01-01&to=2026-01-02")
           .replace("{configId}", "cfg").replace("{?cursor}", "?cursor=first")

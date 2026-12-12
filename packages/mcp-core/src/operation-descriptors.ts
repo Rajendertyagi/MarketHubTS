@@ -21,7 +21,7 @@ export const healthDescriptor = {
 
 export const catalogSearchDescriptor = {
   name: "catalog_search",
-  description: "Search the canonical instrument catalog by symbol, display name or identity key. Read-only, bounded, keyset-paginated."
+  description: "Search the canonical instrument catalog by symbol, display name or identity key. Read-only, bounded, keyset-paginated. By default only instruments with a current provider mapping are returned; set includeUnmapped=true to include historical instruments with no current mapping."
 } as const;
 
 export const providerStatusDescriptor = {
@@ -69,7 +69,7 @@ export const marketInformationDescriptor = {
 export const catalogInstrumentsDescriptor = {
   name: "catalog-instruments",
   title: "Catalog instruments",
-  description: "Bounded, keyset-paginated canonical instrument search. Requires a non-empty query; no unfiltered listing."
+  description: "Bounded, keyset-paginated canonical instrument search. Requires a non-empty query; no unfiltered listing. By default only instruments with a current provider mapping are returned; includeUnmapped=true includes historical instruments with no current mapping."
 } as const;
 
 export const marketSnapshotResourceDescriptor = {

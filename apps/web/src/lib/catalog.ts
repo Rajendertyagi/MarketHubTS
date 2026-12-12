@@ -33,6 +33,8 @@ export interface CatalogSearchQuery {
   cursor?: string;
   category?: InstrumentCategory;
   indexFamily?: IndexFamily;
+  /** F2: default false excludes canonicals with no current provider mapping. */
+  includeUnmapped?: boolean;
   signal?: AbortSignal;
 }
 
@@ -69,6 +71,8 @@ export function buildCatalogQuery(query: CatalogSearchQuery): string {
   if (query.cursor) params.set("cursor", query.cursor);
   if (query.category) params.set("category", query.category);
   if (query.indexFamily) params.set("indexFamily", query.indexFamily);
+  // Only sent when true; absent/false is the server default (active only).
+  if (query.includeUnmapped === true) params.set("includeUnmapped", "true");
   return params.toString();
 }
 

@@ -891,7 +891,7 @@ export class SqliteCatalogRepository implements CatalogRepository {
       return rowToInstrument(r, d ?? null);
     });
   }
-  async searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string; indexFamily?: IndexFamily }): Promise<CanonicalInstrument[]> {
+  async searchInstruments(query: { text: string; limit: number; afterCanonicalId?: string; category?: string; indexFamily?: IndexFamily; includeUnmapped?: boolean }): Promise<CanonicalInstrument[]> {
     const text = query.text.trim();
     // Defensive normalization (the API also enforces it): a family query is
     // an INDEX query, and a family with a non-INDEX category is invalid.
@@ -923,6 +923,14 @@ export class SqliteCatalogRepository implements CatalogRepository {
     }
     if (query.afterCanonicalId !== undefined) {
       conds.push(sql`${canonicalInstruments.canonicalId} > ${query.afterCanonicalId}`);
+    }
+    // F2 search visibility (B6/A2.3): by default only canonicals with at
+    // least one current mapping (any provider) are visible. The EXISTS
+    // condition is part of the WHERE clause, composed with text/category/
+    // family/cursor before pagination — never a post-filter.
+    // includeUnmapped=true restores historical browsing.
+    if (query.includeUnmapped !== true) {
+      conds.push(sql`EXISTS (SELECT 1 FROM ${providerInstrumentMappings} WHERE ${providerInstrumentMappings.canonicalId} = ${canonicalInstruments.canonicalId} AND ${providerInstrumentMappings.validTo} IS NULL)`);
     }
     // limit + 1 lookahead: the caller discards the extra row and derives nextCursor.
     // The LEFT JOIN exposes only the family label; the internal

@@ -67,11 +67,12 @@ export function registerTools(server: McpServer, services: McpServices, transpor
     description: catalogSearchDescriptor.description,
     inputSchema: catalogSearchInput,
     annotations: readOnly
-  }, async (args, ctx) => record(services, transport, catalogSearchDescriptor.name, ctx, args as Record<string, unknown>, ["query", "limit"], async () => {
+  }, async (args, ctx) => record(services, transport, catalogSearchDescriptor.name, ctx, args as Record<string, unknown>, ["query", "limit", "includeUnmapped"], async () => {
     const result = await services.searchCatalog({
       text: args.query,
       limit: args.limit,
-      ...(args.cursor !== undefined ? { afterCanonicalId: args.cursor } : {})
+      ...(args.cursor !== undefined ? { afterCanonicalId: args.cursor } : {}),
+      ...(args.includeUnmapped !== undefined ? { includeUnmapped: args.includeUnmapped } : {})
     });
     return result.ok ? success(result.value) : failure(result.error);
   }));
