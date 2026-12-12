@@ -46,10 +46,15 @@ for 3 of the 6 approved F&O underlyings).
    comment. Applied via `computeIdentityKey` for both importers — FYERS rows then resolve
    to the Upstox canonical. Do **not** switch FYERS basis to symTicker code globally:
    that would split BANKNIFTY/NIFTY/NIFTYFPI (flagship underlyings with derivatives).
-2. Marker-guarded one-time DB merge (0012-style, transactional): move the FYERS current
-   mapping `NSE:NIFTYMIDCAP50-INDEX` to `CODE:NIFTYMIDCAP50`, close the old mapping on
-   `CODE:NIFTYMID50` (valid_to + REMOVED), record a `provider_mapping_transitions` row,
-   retain old canonical historical. Taxonomy link unchanged (same id both sides).
+2. Marker-guarded one-time DB merge (transactional): **close + insert** — close the
+   FYERS current mapping `NSE:NIFTYMIDCAP50-INDEX` on
+   `cat:v1|NSE|INDEX|INDEX|CODE:NIFTYMID50` with `valid_to = effectiveAt`, insert a
+   new current mapping on `cat:v1|NSE|INDEX|INDEX|CODE:NIFTYMIDCAP50` with
+   `validFrom = effectiveAt`, and record one `IDENTITY_MERGE`
+   `provider_mapping_transitions` row in the same transaction (full procedure and
+   rationale in Addendum 2, A2.1/A2.4 — this step is superseded there if any
+   wording differs). Old canonical retained historical with taxonomy link +
+   provenance cleared (B3); survivor link unchanged.
 3. Regression tests: FYERS `NIFTYMID50` exSymbol row + Upstox `NIFTY MIDCAP 50` row →
    one canonical; BANKNIFTY/NIFTY/NIFTYFPI pairs still merge; merge pass idempotent +
    rollback on forced failure.
@@ -219,12 +224,12 @@ exactly these 9, provider-master URLs as evidence):
 | idx-nifty-india-fpi-150 | UPSTOX/trading_symbol | NIFTYFPI → NIFTYFPI | (Upstox master URL above) |
 | idx-nifty-india-fpi-150 | UPSTOX/name | Nifty FPI 150 → NIFTYFPI150 | (Upstox master URL above) |
 
-Deployment decision required at F1b implementation: bump
-`SUPPORTED_TAXONOMY_SEED_VERSION` to 2 and update the default path to
-`data/index-taxonomy-seed-v2.json` as a deliberate code change (env override
-`MARKETHUB_TAXONOMY_SEED_PATH` unchanged); file location stays external per WP4
-licensing design unless the owner directs a committed artifact (tick-resolution
-precedent). Tests required: v2 validates (checksum/counts/normalized equality/
+Deployment decision required at F1b implementation: update
+`DEFAULT_TAXONOMY_SEED_PATH` to `data/index-taxonomy-seed-v2.json` as a deliberate
+code change (env override `MARKETHUB_TAXONOMY_SEED_PATH` unchanged; the
+`SUPPORTED_TAXONOMY_SEED_VERSION` constant is declarative only — see A2.4);
+file location stays external per WP4 licensing design unless the owner directs
+a committed artifact (tick-resolution precedent). Tests required: v2 validates (checksum/counts/normalized equality/
 tuple uniqueness); v1→v2 upgrade adds exactly 9 aliases and modifies/removes
 none; same-version checksum gate and downgrade rejection intact.
 
@@ -268,7 +273,8 @@ An identity merge is not a corporate action and `transitionMapping()` must not b
 used. Decision: the merge pass writes one `provider_mapping_transitions` row
 directly in its transaction — provider `FYERS`, native_identifier
 `NSE:NIFTYMIDCAP50-INDEX`, deterministic
-`transition_id = sha256("IDENTITY_MERGE|FYERS|NSE:NIFTYMIDCAP50-INDEX|<old>|<new>")`,
+`transition_id = "sha256:" + first32hex(sha256("IDENTITY_MERGE|FYERS|NSE:NIFTYMIDCAP50-INDEX|<old>|<new>"))`
+(the only format accepted by `TRANSITION_ID_RE`, `mapping-transitions.ts:75` — see A2.4),
 old/new canonical ids, `effective_at` = merge time, and
 `evidence_json = {kind:"IDENTITY_MERGE", rule:"INDEX_CODE_VARIANT",
 variant:{from:"NIFTYMID50", to:"NIFTYMIDCAP50"},
@@ -342,7 +348,8 @@ Old canonical cleanup: retained historical, taxonomy link + provenance cleared
 
 ### A2.2 (Major 2) — B2 narrowed to an INDEX flip-guard (supersedes global freeze)
 The global freeze-on-update proposed in B2 is withdrawn as too broad. Replacement
-rule, scoped to INDEX instruments in `upsertInstrument()`:
+rule, scoped to INDEX instruments in the merge/upsert path
+(`mergeInstrument()` + `upsertInstrument()` — see placement bullet below):
 - `canonicalSymbol` / `stableIdentifier`: preserve the existing row's value when
   the incoming value's variant-normalized form (`normIndexCode` after the F1a
   variant map) equals the existing value's variant-normalized form — i.e. only
@@ -354,11 +361,16 @@ rule, scoped to INDEX instruments in `upsertInstrument()`:
   `displayName` (observed FYERS value for the retired canonical is the generic
   string `INDEX`); Upstox `name` remains authoritative and may update.
 - All other fields update normally; non-INDEX instruments are untouched.
-- `apply.ts` merge/enrichment path (`apply.ts:520-568`) interaction: the guard
-  sits inside `upsertInstrument()`, so enriched INDEX values pass through the
-  same flip-guard; implementation must add a test that apply-path INDEX upserts
-  with variant symbols preserve existing fields while non-INDEX enrichment is
-  unchanged. Accepted residual risk (documented): within one identity, the
+- `apply.ts` merge/enrichment path interaction: the guard must apply in
+  **both** places — `mergeInstrument()` (`packages/market-core/src/sync/normalize.ts:101-119`
+  spreads incoming over existing, overwriting `canonicalSymbol`/`displayName`
+  and preserving only isin/exchangeSecurityId/stableIdentifier, then recomputes
+  identity from merged fields at `:120-127`) **and** `upsertInstrument()`
+  (defense in depth). A guard only in `upsertInstrument()` would miss the
+  merge-time flip. Implementation must make `mergeInstrument()` INDEX-aware
+  (apply the flip-guard/display rule there) and add a merge-path test:
+  apply-path INDEX merges with variant symbols preserve existing fields and
+  identity, while non-INDEX enrichment is unchanged. Accepted residual risk (documented): within one identity, the
   first writer's `canonicalSymbol` string form wins — intended, since raw
   per-provider forms remain in mapping metadata.
 
@@ -372,7 +384,10 @@ new default:
 - API REST: `apps/api/src/catalog-routes.ts:33-112` (route schema/params).
 - MCP core: `packages/mcp-core/src/services.ts:195` (`searchCatalog` signature),
   `packages/mcp-core/src/tools.ts:65-80` (`catalog_search` tool),
-  `packages/mcp-core/src/resources.ts:99`.
+  `packages/mcp-core/src/resources.ts:99`,
+  `packages/mcp-core/src/schemas.ts:20` (`catalogSearchInput` Zod schema — must
+  accept `includeUnmapped`), `packages/mcp-core/src/operation-descriptors.ts:23-25`
+  (operation descriptor text/metadata).
 - API in-process MCP: `apps/api/src/mcp-services.ts:67`.
 - STDIO MCP client: `apps/mcp-server/src/services.ts:32-45` (passes only
   text/limit/cursor to `/api/catalog/search` today).
@@ -383,18 +398,23 @@ restores; SENSEX options present by default; pagination correct with the SQL
 `EXISTS` condition (no post-filtering).
 
 ### A2.4 (Minor) — B1/B4 wording corrections
-- B1: `SUPPORTED_TAXONOMY_SEED_VERSION` is currently **declarative and unused**
-  (declared `taxonomy-seed.ts:24`, referenced nowhere). The real gates are the
-  default path/env resolution (`:33-58`), downgrade rejection, and the
-  same-version checksum gate. Deployment therefore = update
+- B1: `SUPPORTED_TAXONOMY_SEED_VERSION` is currently **declarative and never
+  enforced as a gate** (declared `taxonomy-seed.ts:24`, re-exported at
+  `packages/database/src/index.ts:3038`, referenced nowhere else). The real
+  gates are the default path/env resolution (`:33-58`), downgrade rejection,
+  and the same-version checksum gate. Deployment therefore = update
   `DEFAULT_TAXONOMY_SEED_PATH` to `data/index-taxonomy-seed-v2.json` (and bump
   or remove the constant for honesty — documentary only, not enforcement).
 - B4 precedent: the 0012 repair **updates existing** transition rows; it does
   not INSERT new ones. The merge pass's direct INSERT is new but follows the
   same table/transaction/deterministic-id pattern, with collision-STOP
-  precedented by `MIGRATION_0012_TRANSITION_ID_COLLISION`. To coexist
-  consistently, `transition_id` uses the 0012-style prefix:
-  `markethub-transition-v1:<sha256("IDENTITY_MERGE|FYERS|NSE:NIFTYMIDCAP50-INDEX|<old>|<new>")>`.
+  precedented by `MIGRATION_0012_TRANSITION_ID_COLLISION`. The transition id
+  must use the only accepted format, `TRANSITION_ID_RE`
+  (`packages/market-core/src/sync/mapping-transitions.ts:75`:
+  `/^sha256:[0-9a-f]{32}$/`, same format as 0012's `computeTransitionId0012`):
+  `transition_id = "sha256:" + first32hex(sha256("IDENTITY_MERGE|FYERS|NSE:NIFTYMIDCAP50-INDEX|<oldCanonicalId>|<newCanonicalId>"))`.
+  (An earlier draft of this addendum proposed a `markethub-transition-v1:`
+  prefix; that string exists nowhere in code and is withdrawn.)
 - Evidence remap safety (for the plan): the evidence unique key is
   `(runId, provider, nativeId, sourceField)` — `canonicalId` is not in the key
   (`schema.ts:361`), and the FK is `ON UPDATE cascade`; remapping FYERS evidence
