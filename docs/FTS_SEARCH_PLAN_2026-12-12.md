@@ -1,0 +1,347 @@
+# FTS Search Plan — Fast Substring Search over Canonical Instruments — 2026-12-12
+
+> **Status:** PLAN ONLY. No code, schema, or database changes are authorized by this document.
+> Implementation requires a separate authorized task and independent audit per repo protocol.
+> **Repository:** `D:\Temp\MarketHubTS`, branch `develop` @ `ac78a1f` (`ac78a1fb6b3ee8f360b8a5f9a83c268ab308f967`).
+> **Access/measurement date:** 2026-12-12. Live-DB figures were re-measured read-only
+> (`bun:sqlite` `{ readonly: true }`, `EXPLAIN QUERY PLAN` + timed SELECTs) for this plan;
+> FTS5/trigram availability was verified in-memory on this machine's Bun build (§8).
+> **Normative inputs:** `docs/MCP_SDK_2_5_UPGRADE_AND_OPTIMIZATION_STUDY_2026-12-12.md` Part B §B.5
+> (item #2), `docs/PENDING_OPTIMIZATION_ITEMS.md` item 2.
+
+---
+
+## 1. Current state (measured 2026-12-12, read-only)
+
+### 1.1 Code at HEAD
+
+`SqliteCatalogRepository.searchInstruments` (`packages/database/src/repositories/catalog.ts:895-954`).
+Note: item #1 from the study (N+1 → `LEFT JOIN derivative_contracts`) has **already landed** at
+HEAD (`catalog.ts:940-943`); this plan builds on the current shape, not the study-era shape.
+
+Current text predicate (`catalog.ts:907-912`): substring match over three columns with LIKE
+metacharacters escaped literal, composed in `WHERE` with category / index-family (LEFT JOIN +
+`UNKNOWN` handling) / cursor (`canonical_id > ?`) / F2 visibility `EXISTS` (current mapping
+required unless `includeUnmapped`), then `ORDER BY canonical_id ASC LIMIT limit+1` lookahead.
+
+```sql
+(lower(canonical_symbol) LIKE lower(?) ESCAPE '\'
+ OR lower(display_name)    LIKE lower(?) ESCAPE '\'
+ OR lower(identity_key)    LIKE lower(?) ESCAPE '\')
+```
+
+### 1.2 Measured cost (99,641 canonicals, 99,263 derivative contracts, 136,374 current mappings)
+
+`EXPLAIN QUERY PLAN` (RELIANCE query, with F2 `EXISTS`):
+
+```
+SCAN ci USING INDEX sqlite_autoindex_canonical_instruments_1   -- PK-ordered scan, early exit on LIMIT
+SEARCH m EXISTS USING INDEX provider_mappings_canonical_idx (canonical_id=?)
+```
+
+Timed read-only SELECTs (same predicate composition as production, 3 reps each):
+
+| Query | `includeUnmapped=false` (default) | `includeUnmapped=true` |
+|---|---|---|
+| `RELIANCE` (101 rows returned, early exit) | **37.7–42.0 ms** | 17.9–20.8 ms |
+| No-match (`ZZZQQQNOPE`, full scan) | **121–131 ms** | 121–139 ms |
+| Short `RE` (101 rows, early exit) | 35.5–37.9 ms | — |
+| `A` (101 rows, early exit) | 23.7–31.8 ms | — |
+
+The study measured 44–71 ms typical / 234 ms worst-case; this re-measurement (warm cache) is
+faster but the same order: **~40 ms typical, ~125 ms worst-case no-match**. A leading-`%` LIKE
+cannot use a B-tree and `lower(col)` defeats it further, so cost is a full PK-ordered scan with
+early exit only when matches occur early. This is a latency nicety at current scale (99k rows),
+not a correctness blocker — which is why the study sequenced FTS last. The plan below is
+justified by worst-case latency (no-match searches, deep pagination) and by catalogue growth,
+not by current pain.
+
+Data facts relevant to semantics: **0** symbols contain `%`/`_`; **0** display names contain
+non-ASCII; **320** symbols are <3 chars; `identity_key` values contain `|` and `:` separators
+(e.g. `v1|NSE|CASH|EQUITY|ISIN:INE585B01010`); `canonical_instruments` is a rowid table
+(TEXT PK, not `WITHOUT ROWID` — rowids verified present), which external-content FTS requires.
+
+## 2. Semantics to preserve exactly
+
+The current contract (all must hold after any FTS change, except the one flagged divergence):
+
+1. **Substring** match on any of `canonical_symbol`, `display_name`, `identity_key` — mid-word
+   partials match (`RELIA`, `LIAN` inside `RELIANCE`).
+2. **Case-insensitive** via SQLite `lower()` — which folds **ASCII A–Z only**. (Divergence note
+   in §2.1.)
+3. **`%` and `_` in user text are literal** (escaped at `catalog.ts:909`); `\` likewise.
+4. **Empty text** is allowed only with category/family present (gate at `catalog.ts:905`);
+   empty-text queries apply no text predicate at all.
+5. Composition unchanged: category, family (`UNKNOWN` = no taxonomy link), cursor
+   (`canonical_id > after`), F2 `EXISTS` visibility, `ORDER BY canonical_id`, `limit+1`
+   lookahead — all in `WHERE` before pagination, never post-filtered.
+6. Result shape unchanged: derivative enrichment + `indexFamily` label (`UNKNOWN` fallback).
+
+### 2.1 Known divergence: non-ASCII case folding
+
+SQLite `lower()` does **not** fold non-ASCII (e.g. `É` stays `É`), so today a query `CAFÉ` does
+not match stored `café`. The FTS5 **trigram** tokenizer folds case more broadly (verified
+in-memory: `"CAFÉ"` matched `café`). Adopting trigram therefore *expands* case-insensitivity
+for non-ASCII text. Live impact today is zero (0 non-ASCII display names), and the expansion is
+arguably a fix — but it is a semantics change and needs an explicit owner decision (§10.1) plus
+a parity-matrix row (§7) documenting it, not silent acceptance.
+
+## 3. Options analysis
+
+### Option A — FTS5 external-content table, trigram tokenizer (recommended)
+
+```sql
+CREATE VIRTUAL TABLE canonical_instruments_fts USING fts5(
+  canonical_symbol, display_name, identity_key,
+  content='canonical_instruments', content_rowid='rowid', tokenize='trigram');
+-- + AFTER INSERT / AFTER UPDATE OF <3 cols> / AFTER DELETE triggers (standard SQLite pattern)
+```
+
+Search becomes `rowid IN (SELECT rowid FROM canonical_instruments_fts WHERE … MATCH ?)`
+composed into the existing query; all other predicates unchanged (§5.3).
+
+- Trigram preserves **substring** semantics for queries ≥3 chars — the current contract.
+  Verified in-memory on this build (§8): substring, case, `%`/`_` literal (inside quoted
+  phrases), and unicode all behave as required; <3-char phrases return no rows (hence the
+  LIKE fallback in §5.3).
+- External content: the FTS index stores only trigrams + rowids; source columns stay in
+  `canonical_instruments`. Backfill is one `rebuild` (measured 394 ms in-memory for 99,641
+  synthetic rows, §9).
+- Risks: MATCH-string escaping (must quote phrases — unquoted `%` is a syntax error, verified);
+  trigger overhead on bulk refresh writes (measured §9); index size on disk (measure on copy).
+
+### Option B — FTS5 trigram standalone table, app-maintained dual-write
+
+Same index, but application code writes both tables on every mutation.
+
+- **Rejected:** every write path must dual-write — refresh apply upserts (`apply.ts:564`),
+  taxonomy-link updates, repair passes (0012/F1a/F2/tick/DA rewrites), seed import, 0009
+  rewrite. A missed path silently drifts the index with no error. Triggers (Option A)
+  centralize the invariant in the database, including for direct-SQL paths — the same reason
+  migration `0011` added guard triggers (`0011_taxonomy_link_index_guard.sql`).
+
+### Option C — Lowercase indexed column(s)
+
+Indexed generated columns on `lower(canonical_symbol)` etc.
+
+- **Rejected — breaks the contract:** a B-tree on `lower(col)` only accelerates *prefix*
+  patterns (`LIKE 'rel%'`). The contract is substring (`LIKE '%rel%'`, leading wildcard),
+  which no B-tree can serve regardless of the expression indexed. C would speed up a search
+  shape the UI/MCP do not perform while leaving the actual substring scan untouched.
+
+### Option D — Do nothing / keep LIKE
+
+- Honest baseline: ~125 ms worst-case at 99k rows is tolerable for a local single-owner app.
+  D remains the fallback if trigram verification fails on the target build (§8) or if the
+  copy-based performance gate (§9) fails. Revisit triggers: catalogue ≥10× growth, or
+  user-reported search latency.
+
+## 4. Recommendation
+
+**Adopt Option A** (external-content trigram FTS5 + triggers + LIKE fallback for <3-char
+queries), gated on the DB-copy verification in §9. Sequence after the already-landed item #1
+JOIN fix; independent of the retention plan.
+
+## 5. Specification (Option A)
+
+### 5.1 Schema (migration `0015`, hand-written SQL)
+
+Drizzle cannot model a virtual table in `schema.ts`; follow the `0011` precedent (hand-written
+trigger SQL in the migration file, `schema.ts` unchanged except a comment). Next migration
+number after `0014` (note: `0014` is defined at HEAD but not yet applied to the live DB — §4 of
+the retention plan; the implementation task must apply pending migrations on a copy first).
+
+```sql
+CREATE VIRTUAL TABLE `canonical_instruments_fts` USING fts5(
+  `canonical_symbol`, `display_name`, `identity_key`,
+  content='canonical_instruments', content_rowid='rowid', tokenize='trigram');
+
+CREATE TRIGGER `canonical_instruments_fts_ai` AFTER INSERT ON `canonical_instruments` BEGIN
+  INSERT INTO `canonical_instruments_fts`(rowid, `canonical_symbol`, `display_name`, `identity_key`)
+  VALUES (new.rowid, new.`canonical_symbol`, new.`display_name`, new.`identity_key`);
+END;
+
+CREATE TRIGGER `canonical_instruments_fts_au`
+AFTER UPDATE OF `canonical_symbol`, `display_name`, `identity_key` ON `canonical_instruments` BEGIN
+  INSERT INTO `canonical_instruments_fts`(`canonical_instruments_fts`, rowid, `canonical_symbol`, `display_name`, `identity_key`)
+  VALUES ('delete', old.rowid, old.`canonical_symbol`, old.`display_name`, old.`identity_key`);
+  INSERT INTO `canonical_instruments_fts`(rowid, `canonical_symbol`, `display_name`, `identity_key`)
+  VALUES (new.rowid, new.`canonical_symbol`, new.`display_name`, new.`identity_key`);
+END;
+
+CREATE TRIGGER `canonical_instruments_fts_ad` AFTER DELETE ON `canonical_instruments` BEGIN
+  INSERT INTO `canonical_instruments_fts`(`canonical_instruments_fts`, rowid, `canonical_symbol`, `display_name`, `identity_key`)
+  VALUES ('delete', old.rowid, old.`canonical_symbol`, old.`display_name`, old.`identity_key`);
+END;
+
+INSERT INTO `canonical_instruments_fts`(`canonical_instruments_fts`) VALUES ('rebuild');
+```
+
+Design notes:
+
+- **`UPDATE OF` the three indexed columns only** (precedent: `0011` guard triggers). Taxonomy-link
+  updates (`updateInstrumentTaxonomyLink`, `catalog.ts:743-763`) touch only
+  `index_taxonomy_id`/`index_taxonomy_updated_by_run_id` and must not churn the FTS index.
+  Canonical-ID renames by repair passes do not change rowid or indexed columns → no FTS work
+  needed and none done. (If a future pass updates indexed columns via a path that bypasses
+  triggers — e.g. table rebuild — the migration comment must say triggers are dropped and must
+  be recreated, mirroring the `0011` NOTE.)
+- Trigger names are distinct from the existing `canonical_instruments_taxonomy_*_ck` guards;
+  both sets coexist.
+- **Backfill:** `rebuild` in the same migration (external-content rebuild reads the content
+  table). For 99,641 rows this is sub-second in-memory (§9); on-disk copy timing is a §9 gate.
+  Alternative `INSERT INTO … SELECT rowid, …` is equivalent; `rebuild` is preferred (single
+  canonical SQLite idiom, no column-list drift).
+
+### 5.2 Sync mechanism: triggers vs app dual-write (failure analysis)
+
+Triggers chosen (§3 Option B rejection). Failure modes considered:
+
+- *Trigger fires but FTS write fails* (disk full, corrupt index): the enclosing statement/
+  transaction fails — refresh apply aborts loudly rather than silently drifting. Acceptable:
+  loud failure on a local single-owner DB beats silent index corruption.
+- *Index corruption / drift* (e.g. manual SQL bypassing triggers is impossible — triggers are
+  in-DB; only a table rebuild drops them): startup integrity check (§5.4) + `rebuild` repair path.
+- *Bulk-write overhead:* quantified in §9; gate before merge.
+
+### 5.3 `searchInstruments` integration
+
+In `catalog.ts:895-954`, replace only the text-predicate construction (`:907-912`):
+
+- **FTS path** when `text.length >= 3` (after existing `trim()`) **and** the FTS table exists
+  (§5.4): predicate becomes
+  `rowid IN (SELECT rowid FROM canonical_instruments_fts WHERE canonical_instruments_fts MATCH ?)`
+  with the MATCH parameter built as a quoted phrase:
+  `'"' + text.replace(/"/g, '""') + '"'`.
+  Quoting is mandatory: verified unquoted `A%B` → `fts5: syntax error near "%"`; quoted
+  `"A%B"` matches literally. Double-quote doubling is the FTS5 phrase escape. No other
+  escaping is needed inside a quoted phrase (`%`, `_`, `\`, `|`, `:` are literal trigram
+  content — verified for `%`/`_` in-memory; `|`/`:` covered by parity tests §7).
+- **LIKE fallback** when `text.length < 3` (trigram minimum: verified `"RE"`/`"R"` return zero
+  rows — using FTS there would silently break short-query semantics; 320 live symbols are
+  <3 chars and 1–2-char queries are legitimate). Fallback is the existing predicate verbatim.
+  Consequence: 1–2-char searches keep today's ~40–125 ms cost. Accepted explicitly (§10.2);
+  the alternative (FTS prefix tricks) changes semantics.
+- **Empty text:** unchanged — no text predicate (category/family gate at `:905`).
+- Everything else byte-identical: category/family/cursor/F2-`EXISTS` conditions, both LEFT
+  JOINs, `ORDER BY canonical_id ASC` (FTS rowid order is **not** used; no relevance ranking —
+  §10.5), `LIMIT limit+1`, result mapping. The FTS subquery is a pure `WHERE` conjunct, so
+  pagination/lookahead semantics cannot shift.
+
+### 5.4 Availability detection and fallback safety
+
+- At repository construction (or first search), feature-detect:
+  `SELECT name FROM sqlite_master WHERE type='table' AND name='canonical_instruments_fts'`.
+  Absent → LIKE path for all queries + one structured warning log. Search must never fail
+  because the index is missing (this is also what makes rollback §5.5 code-safe).
+- Optional startup integrity check: `INSERT INTO canonical_instruments_fts(canonical_instruments_fts) VALUES('integrity-check')`
+  throws on corruption → log + fall back to LIKE (do not fail startup; search correctness
+  outranks index health). Cost is a full index scan at startup — measure on copy (§9); if
+  material, run it lazily on first FTS search instead.
+
+### 5.5 Migration and rollback
+
+- **Forward:** one Drizzle migration `0015` (§5.1 SQL). Applies on fresh DBs and on copies of
+  the live DB (gate §9). No `schema.ts` table definition (virtual tables are migration-owned,
+  `0011` precedent); add a comment in `schema.ts` near `canonicalInstruments` pointing at the
+  migration so future readers find the triggers.
+- **Rollback:** `DROP TRIGGER …` (×3) + `DROP TABLE canonical_instruments_fts;` — source table
+  untouched, no data loss (index is derived). Code needs no change to roll back (feature
+  detection falls back to LIKE), but the clean rollback is still: revert code + drop objects,
+  or drop objects alone (code tolerates absence). Never `DELETE` from the content table as a
+  "rollback".
+
+## 6. Performance verification method (gate before merge)
+
+On a **copy** of the live DB (never the live DB itself), in the implementation task:
+
+1. Apply `0015`; record wall time of migration (incl. `rebuild`) and resulting DB size delta
+   (trigram index size for 99,641 rows — owner decision §10.4 needs this number).
+2. `EXPLAIN QUERY PLAN` for the FTS-path search: must show FTS index usage
+   (`USING VIRTUAL TABLE` / MATCH-driven rowid lookup), not a scan of `canonical_instruments`.
+3. Timing harness (same queries as §1.2): RELIANCE, no-match, short-query fallback; FTS path
+   must be ≪ LIKE path (in-memory prior: MATCH <1 ms vs 125 ms no-match LIKE).
+4. **Refresh-overhead measurement:** time a bulk upsert of ~99k canonicals (the apply-loop
+   shape, `apply.ts:564` per-row upserts in one transaction) with triggers present vs absent
+   on the copy. Prior (in-memory, synthetic, this session): insert 99,641 rows with trigram
+   triggers **2.9 s**, update-all **3.3 s**, `rebuild` **0.4 s**, MATCH **<1 ms**. On-disk WAL
+   will differ; the gate is "refresh overhead is a small single-digit percentage of the ~90 s
+   apply" — if the copy measurement contradicts this, stop and revisit (e.g. deferred rebuild
+   after bulk apply) before merging.
+5. Result-set equality: FTS-path vs LIKE-path result sets identical for the §7 corpus
+   (modulo the documented §2.1 divergence).
+
+## 7. Correctness parity test matrix
+
+Dual-run tests (FTS path vs LIKE path on the same fixture DB) in the implementation task;
+existing suites `tests/mcp/catalog-search.test.ts` + catalog-search API tests must pass
+unchanged. Minimum corpus:
+
+| # | Case | Expected |
+|---|---|---|
+| 1 | Substring mid-word (`RELIA`, `LIAN`) | Match (both paths) |
+| 2 | Case: upper / lower / mixed query vs stored | Match (both paths) |
+| 3 | Literal `%` in query (`A%B`) | Literal match only; no wildcard broadening |
+| 4 | Literal `_` in query (`B_C`) | Literal match only |
+| 5 | Backslash in query | Literal match |
+| 6 | Unicode (`café` stored; query `café`, `CAFÉ`) | `café` matches both; `CAFÉ` matches **FTS only** — documented §2.1 divergence, asserted explicitly |
+| 7 | Empty text + category | No text predicate; category results (unchanged) |
+| 8 | 1-char and 2-char queries (`R`, `RE`) | LIKE fallback; results identical to today |
+| 9 | Exactly 3 chars (`REL`) | FTS path; identical results |
+| 10 | Punctuation in `identity_key` (`ISIN:INE…`, `\|NSE\|`) | Substring match across separators |
+| 11 | Multiword `display_name` phrase (`NIFTY 50`) | Substring match |
+| 12 | Quote char in query (`a"b`) | No error; literal-or-empty result, no crash |
+| 13 | No-match query | Empty result, fast (§6.3) |
+| 14 | `includeUnmapped` true/false × text | F2 visibility identical on both paths |
+| 15 | Category + family (`UNKNOWN` and named) × text | Identical filtering |
+| 16 | Cursor pagination (`afterCanonicalId`) across pages × text | Stable `canonical_id` order, no dupes/gaps, `limit+1` lookahead intact |
+| 17 | FTS table absent (dropped) | LIKE fallback, identical results, warning logged |
+| 18 | Write-path sync: insert/update/delete canonical → search reflects change immediately (triggers) | No stale/missing hits |
+
+## 8. Bun SQLite FTS5 / trigram availability
+
+**Verified on this build in this session** (correcting the study's **[UNVERIFIED]**):
+Bun 1.4.5 (Windows x64), SQLite 3.54.1, `PRAGMA compile_options` includes `ENABLE_FTS5`;
+in-memory `CREATE VIRTUAL TABLE … tokenize='trigram'` succeeds; quoted-phrase MATCH verified
+for substring/case/`%`/`_`/unicode; <3-char phrases return zero rows (no error); unquoted `%`
+errors as expected. Caveat: this verifies *this* machine/build. The implementation task must
+re-verify on the target DB copy (§6) — if trigram is unavailable there, Option A is unavailable
+and Option D (keep LIKE) applies. No custom SQLite build is in scope.
+
+## 9. Risks
+
+- **Trigger overhead on refresh bulk writes** (~90k+ row upserts/run via per-row Drizzle
+  upserts): in-memory prior +2.9 s insert / +3.3 s update-all per 99,641 rows (§6.4) — small
+  vs ~90 s apply, but must be confirmed on-disk on a copy before merge. `UPDATE OF` scoping
+  (§5.1) keeps taxonomy-link-only writes free of FTS work.
+- **Index size:** trigram indexes are larger than token indexes; 99,641 rows × 3 columns —
+  measure delta on copy (§6.1); owner accepts or rejects (§10.4).
+- **MATCH injection:** user text enters MATCH only as a quoted, quote-doubled phrase parameter
+  (bound parameter, never string-interpolated SQL). Parity case #12 guards this.
+- **Silent drift** if a future table-rebuild drops triggers: mitigated by the `0011`-style
+  migration NOTE (§5.1) + startup integrity check (§5.4) + write-path test #18.
+- **Short-query cliff:** 1–2-char searches stay on the slow LIKE path (§5.3). Accepted
+  explicitly; revisit only with a semantics-preserving design.
+
+## 10. Open owner decisions
+
+1. **Non-ASCII folding (§2.1):** accept trigram's broader case folding (`CAFÉ` matches `café`)
+   as an intentional semantics expansion, or require exact `lower()` parity (which would block
+   Option A)? Recommended: accept — zero live non-ASCII rows today, strictly more forgiving.
+2. **<3-char fallback:** accept that 1–2-char queries keep LIKE performance (~40–125 ms)?
+   Recommended: yes.
+3. **Refresh overhead budget:** accept up to ~3 s additional per refresh (to be confirmed
+   on-disk, §6.4), or set a hard budget that would force a deferred-rebuild design?
+4. **Index size:** accept the measured on-disk delta (§6.1) for the trigram index?
+5. **Ordering:** confirm `canonical_id` order with no relevance ranking (recommended; ranking
+   would be a separate product decision touching MCP/WebUI contracts).
+
+## Appendix — measurement method
+
+Read-only `bun:sqlite` against `data/markethub.sqlite` (2026-12-12): `EXPLAIN QUERY PLAN` for
+the production-shaped search (RELIANCE pattern + F2 `EXISTS` + `LIMIT 101`); timed SELECTs
+(3 reps) for RELIANCE / no-match / short queries with and without the `EXISTS` conjunct;
+data probes (non-ASCII count via `GLOB`, `%`/`_` symbol count, <3-char symbol count, rowid
+presence, existing triggers/indexes via `sqlite_master`). FTS/trigram checks and the
+insert/update/rebuild benchmark ran against `:memory:` databases with synthetic rows — priors
+for §6, not substitutes for the on-copy gate. No writes to the live DB were performed.
