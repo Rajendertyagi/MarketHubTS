@@ -48,6 +48,14 @@ Current live state (verified 2026-12-12 post-apply, readonly):
 
 Preconditions checklist:
 
+- [ ] **Freshness gate (BLOCKING):** the latest COMPLETED UPSTOX and FYERS runs
+      are NOT from the same IST day as execution. `CatalogMasterRefresh` skips
+      a provider whose last COMPLETED run's IST date equals today
+      (`SKIPPED/ALREADY_REFRESHED_TODAY`, `refresh.ts:410-413`); there is no
+      manual-refresh bypass endpoint. Both providers COMPLETED on 2026-12-12
+      IST, so earliest execution is **2026-12-13 IST** (after 00:00 IST
+      rollover = 2026-12-12 18:30 UTC). Verify by readonly query of the latest
+      COMPLETED `started_at` per provider converted to IST before starting.
 - [ ] API not running (nothing listening on 7070).
 - [ ] Fresh backup taken (§3.1) and integrity-verified.
 - [ ] Working tree clean except known untracked files
@@ -67,8 +75,17 @@ copy). This is the rollback point for the refresh (§6).
 
 `bun run dev:api` in a background shell. Expected startup sequence (observed
 2026-12-12): DB ready → migrations/repair passes skip via markers → listening
-→ ownership RESUME/RESERVED → UPSTOX refresh → ownership release →
-FYERS refresh → `catalog_master_refresh` REFRESHED/COMPLETED log per provider.
+→ ownership RESUME/RESERVED → refreshes → `catalog_master_refresh`
+REFRESHED/COMPLETED log per provider. Both providers are kicked off at
+startup and serialized by the child-manager queue + executor chain (observed
+Upstox first) — not a hard-coded sequential loop.
+**Startup side effects (acknowledge at execution approval):** starting the API
+also starts the FYERS live streaming driver (mode `live`, configured
+credentials/appId) and the streaming coordinator, plus the Upstox runtime
+(driver locked) — possible credential/network/stream activity unrelated to
+the catalog refresh. This matches how the 2026-12-12 refreshes were executed.
+If `SKIPPED/ALREADY_REFRESHED_TODAY` is observed for either provider, the
+freshness precondition was violated: stop, do not retry same IST day.
 Reference durations: Upstox ≈ 2 min, FYERS ≈ 3–4 min. Budget 15 minutes total.
 
 ### 3.3 Monitor (do not kill early)
@@ -114,7 +131,9 @@ All must pass; any failure = halt and diagnose before any further operation.
    NIFTY200QUALTY30 linked to the §1.1 entries with provenance = new runs;
    MIDCAP50 survivor link retained; retired canonicals still unlinked.
 4. **Reconciliation:** `getTaxonomyLinkReconciliationReport` → **0 issues**
-   (NIFTYNXT50 cleared). Any other issue = failure.
+   (NIFTYNXT50 cleared: the new FYERS run emits MATCHED `symTicker NIFTYNXT50`
+   evidence and the apply SET path updates the link provenance to the new run).
+   Any other issue = failure.
 5. **Evidence:** MATCHED rows exist for the new alias forms on the new runs
    (FYERS symTicker FINNIFTY/MIDCPNIFTY/NIFTYFPI150/NIFTYQUALITY30/
    NIFTY200QUALTY30/NIFTYNXT50; UPSTOX trading_symbol/name forms).
@@ -133,6 +152,8 @@ All must pass; any failure = halt and diagnose before any further operation.
 10. **Identity healing (informational):** count INDEX rows whose
     `identity_key` CODE suffix ≠ `canonical_id` suffix — expect a large drop
     from 143; report the number, investigate any *increase* or collision.
+    The 2 retired canonicals keep `retired|…` identity keys by design and are
+    counted/excluded explicitly in this metric.
 
 ## 6. Failure handling / rollback
 
@@ -142,8 +163,9 @@ All must pass; any failure = halt and diagnose before any further operation.
   applied (they are already committed history — do not attempt to undo them
   without a separate reviewed plan).
 - **Post-refresh verification failure (§5):** stop API (already stopped),
-  restore §3.1 backup over `data/markethub.sqlite` (with `-wal`/`-shm`
-  removed), verify integrity + counts on the restored file, and report.
+  copy the §3.1 backup over `data/markethub.sqlite`, delete
+  `data/markethub.sqlite-wal` and `data/markethub.sqlite-shm` if present,
+  then verify integrity + counts on the restored file, and report.
   Restore is itself a live write — execute only on verification failure and
   report immediately.
 - **API fails to start:** do not loop-restart; capture logs, check port/process
