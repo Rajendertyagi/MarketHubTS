@@ -45,22 +45,22 @@ describe("WP2 full NSE index catalogue import", () => {
     const rows = [
       {
         segment: "NSE_INDEX", name: "NIFTY 50", exchange: "NSE", instrument_type: "INDEX",
-        instrument_key: "NSE_INDEX|Nifty 50", exchange_token: "26000", tick_size: 0.05,
+        instrument_key: "NSE_INDEX|Nifty 50", exchange_token: "26000", tick_size: 5,
         trading_symbol: "NIFTY", short_name: "NIFTY"
       },
       {
         segment: "NSE_INDEX", name: "Nifty Sector Index", exchange: "NSE", instrument_type: "INDEX",
-        instrument_key: "NSE_INDEX|Nifty Sector", exchange_token: "26999", tick_size: 0.05,
+        instrument_key: "NSE_INDEX|Nifty Sector", exchange_token: "26999", tick_size: 5,
         trading_symbol: "NIFTYSECTOR", short_name: "NIFTYSECTOR"
       },
       {
         segment: "BSE_INDEX", name: "BANKEX", exchange: "BSE", instrument_type: "INDEX",
-        instrument_key: "BSE_INDEX|BANKEX", exchange_token: "12", tick_size: 0.05,
+        instrument_key: "BSE_INDEX|BANKEX", exchange_token: "12", tick_size: 5,
         trading_symbol: "BANKEX", short_name: "BANKEX"
       },
       {
         segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX",
-        instrument_key: "BSE_INDEX|SENSEX", exchange_token: "1", tick_size: 0.05,
+        instrument_key: "BSE_INDEX|SENSEX", exchange_token: "1", tick_size: 5,
         trading_symbol: "SENSEX", short_name: "SENSEX"
       }
     ];
@@ -101,7 +101,7 @@ describe("WP2 full NSE index catalogue import", () => {
   test("cross-provider: same index symbol from both providers shares one canonical ID", () => {
     const up = buildUpstoxImport([{
       segment: "NSE_INDEX", name: "NIFTY 50", exchange: "NSE", instrument_type: "INDEX",
-      instrument_key: "NSE_INDEX|Nifty 50", exchange_token: "26000", tick_size: 0.05,
+      instrument_key: "NSE_INDEX|Nifty 50", exchange_token: "26000", tick_size: 5,
       trading_symbol: "NIFTY", short_name: "NIFTY"
     }] as never, OPTS);
     const fy = buildFyersImport({

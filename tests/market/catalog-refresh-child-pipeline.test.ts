@@ -76,12 +76,12 @@ const fetchFn = async (url) => {
   if (SCENARIO === "large") {
     const rows = [];
     // P0 scope: BSE stock derivatives excluded; use in-scope SENSEX index options for BSE_FO coverage.
-    rows.push({ segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 0.05, trading_symbol: "SENSEX", short_name: "SENSEX" });
+    rows.push({ segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 5, trading_symbol: "SENSEX", short_name: "SENSEX" });
     for (let i = 0; i < 500; i++) {
       const key = "NSE_EQ|G0N" + i;
-      rows.push({ segment: "NSE_EQ", name: "NSE SYN " + i, exchange: "NSE", isin: "INEG0N" + String(i).padStart(5, "0"), instrument_type: "EQ", instrument_key: key, exchange_token: String(100000 + i), tick_size: 0.05, trading_symbol: "GSYN" + i, short_name: "GSYN" + i });
-      rows.push({ segment: "NSE_FO", name: "NSE SYN " + i, exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|G0N" + i + "-CE", underlying_key: key, underlying_type: "EQ", expiry: "2026-12-29T15:00:00+05:30", strike_price: 100 + i, lot_size: 250, tick_size: 0.05, freeze_quantity: 10000, trading_symbol: "GSYN" + i + "26DEC" + (100 + i) + "CE" });
-      rows.push({ segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|G0B" + i + "-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000 + i, lot_size: 20, tick_size: 0.05, freeze_quantity: 3000, trading_symbol: "SENSEX26DEC" + (80000 + i) + "PE" });
+      rows.push({ segment: "NSE_EQ", name: "NSE SYN " + i, exchange: "NSE", isin: "INEG0N" + String(i).padStart(5, "0"), instrument_type: "EQ", instrument_key: key, exchange_token: String(100000 + i), tick_size: 5, trading_symbol: "GSYN" + i, short_name: "GSYN" + i });
+      rows.push({ segment: "NSE_FO", name: "NSE SYN " + i, exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|G0N" + i + "-CE", underlying_key: key, underlying_type: "EQ", expiry: "2026-12-29T15:00:00+05:30", strike_price: 100 + i, lot_size: 250, tick_size: 5, freeze_quantity: 10000, trading_symbol: "GSYN" + i + "26DEC" + (100 + i) + "CE" });
+      rows.push({ segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|G0B" + i + "-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000 + i, lot_size: 20, tick_size: 5, freeze_quantity: 3000, trading_symbol: "SENSEX26DEC" + (80000 + i) + "PE" });
     }
     return new Response(JSON.stringify(rows));
   }

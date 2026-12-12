@@ -56,13 +56,13 @@ function masterRows(strike: number) {
     {
       segment: "NSE_EQ", name: "TECH MAHINDRA LTD", exchange: "NSE", isin: ISIN,
       instrument_type: "EQ", instrument_key: `NSE_EQ|${ISIN}`, lot_size: 1,
-      freeze_quantity: 100000, exchange_token: "11536", tick_size: 0.05,
+      freeze_quantity: 100000, exchange_token: "11536", tick_size: 5,
       trading_symbol: "TECHM", short_name: "TECHM"
     },
     {
       segment: "NSE_FO", name: "TECHM", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE",
       instrument_key: NATIVE, underlying_key: `NSE_EQ|${ISIN}`, underlying_type: "EQ",
-      expiry: "2026-12-29T15:00:00+05:30", strike_price: strike, lot_size: 600, tick_size: 0.05,
+      expiry: "2026-12-29T15:00:00+05:30", strike_price: strike, lot_size: 600, tick_size: 5,
       freeze_quantity: 10000, trading_symbol: `TECHM26DEC${strike}CE`, exchange_token: "45970"
     }
   ];
@@ -299,13 +299,13 @@ describe("WP3 refresh consumption of pending transitions", () => {
       ...masterRows(1020),
       {
         segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX",
-        instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 0.05,
+        instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 5,
         trading_symbol: "SENSEX", short_name: "SENSEX"
       },
       {
         segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE",
         instrument_key: "BSE_FO|SENSEX-PE-1", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX",
-        expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000, lot_size: 15, tick_size: 0.05,
+        expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000, lot_size: 15, tick_size: 5,
         freeze_quantity: 3000, trading_symbol: "SENSEX26DEC80000PE", exchange_token: "444"
       }
     ];

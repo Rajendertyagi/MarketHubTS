@@ -375,13 +375,13 @@ describe("WP1-B keyed importer lookups", () => {
     rows.push({
       segment: "NSE_EQ", name: "RELIANCE DUP", exchange: "NSE", isin: "INE002A01018",
       instrument_type: "EQ", instrument_key: "NSE_EQ|INE002A01018-DUP", lot_size: 1,
-      freeze_quantity: 100000, exchange_token: "2886", tick_size: 0.05,
+      freeze_quantity: 100000, exchange_token: "2886", tick_size: 5,
       trading_symbol: "RELIANCEDUP", short_name: "RELIANCEDUP"
     });
     rows.push({
       segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE",
       instrument_key: "NSE_FO|REL-CE-DUP", underlying_key: "NSE_EQ|INE002A01018-DUP", underlying_type: "EQ",
-      expiry: "2026-12-29T15:00:00+05:30", strike_price: 3100, lot_size: 250, tick_size: 0.05,
+      expiry: "2026-12-29T15:00:00+05:30", strike_price: 3100, lot_size: 250, tick_size: 5,
       freeze_quantity: 10000, trading_symbol: "RELIANCE26DEC3100CE", exchange_token: "112"
     });
 

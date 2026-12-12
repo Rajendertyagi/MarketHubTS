@@ -237,6 +237,23 @@ export interface TaxonomyMatchEvidenceRecord extends TaxonomyMatchEvidence {
   runId: string;
 }
 
+/** One taxonomy-link provenance finding from the reconciliation report. */
+export interface TaxonomyLinkReconciliationIssue {
+  canonicalId: string;
+  taxonomyId: string | null;
+  updatedByRunId: string | null;
+  issue: "missing_run_id" | "unknown_run" | "run_not_eligible" | "no_matching_evidence";
+}
+
+/** Deterministic taxonomy-link provenance reconciliation report. */
+export interface TaxonomyLinkReconciliationReport {
+  /** Instruments with a taxonomy link or a recorded link run. */
+  totalLinks: number;
+  /** Links with no issues. */
+  attributable: number;
+  issues: TaxonomyLinkReconciliationIssue[];
+}
+
 /** Exact provider/source/scope tuple for the latest-eligible-run lookup. */
 export interface LatestEligibleTaxonomyRunQuery {
   provider: ProviderId;
@@ -296,8 +313,20 @@ export interface CatalogRepositoryTx {
    * only. The taxonomy id is a database-internal link in Stage 3: it is not
    * part of the canonical-instrument contract and is never serialized by
    * search (Stage 5 exposes the joined family label only).
+   * `runId` records provenance (`index_taxonomy_updated_by_run_id`): the
+   * refresh apply path always passes its sync run id so the link write is
+   * attributable; omitting it leaves the link unattributable (legacy/direct
+   * writes), which the reconciliation report flags.
    */
-  updateInstrumentTaxonomyLink(canonicalId: string, taxonomyId: string | null): Promise<void>;
+  updateInstrumentTaxonomyLink(canonicalId: string, taxonomyId: string | null, runId?: string): Promise<void>;
+  /**
+   * Reconciliation report for taxonomy-link provenance: every instrument
+   * with a taxonomy link (or a recorded link run) is checked for a known,
+   * eligible attributing run and, for SET links, matching MATCHED evidence
+   * in that run. Optional: repositories that cannot report return undefined
+   * via absence of the method.
+   */
+  getTaxonomyLinkReconciliationReport?(): Promise<TaxonomyLinkReconciliationReport>;
   /** Transaction-scoped complete-snapshot reconciliation. Never a standalone cleanup action. */
   reconcileProviderMappings(input: ProviderMappingReconciliationInput): Promise<ProviderMappingReconciliationResult>;
 }

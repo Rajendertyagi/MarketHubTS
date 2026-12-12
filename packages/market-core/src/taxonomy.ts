@@ -459,8 +459,8 @@ export type TaxonomyDerivation =
   | { action: "UNCHANGED" };
 
 /**
- * Family-derivation truth table (apply-time, pure; not yet called from the
- * refresh path — Stage 4 wires it inside the apply transaction):
+ * Family-derivation truth table (apply-time, pure; called from the refresh
+ * apply path in sync/apply.ts inside the apply transaction, Stage 4):
  *  - all reporting providers MATCHED to the same id -> SET that id
  *  - any provider AMBIGUOUS / FIELD_CONFLICT -> CLEAR (NULL)
  *  - two providers MATCHED to different ids -> CLEAR

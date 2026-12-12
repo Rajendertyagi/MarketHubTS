@@ -43,81 +43,81 @@ function upstoxFuturesRows(): Row[] {
     {
       segment: "NSE_EQ", name: "RELIANCE INDUSTRIES LTD", exchange: "NSE", isin: "INE002A01018",
       instrument_type: "EQ", instrument_key: "NSE_EQ|INE002A01018", exchange_token: "2885",
-      tick_size: 0.05, trading_symbol: "RELIANCE", short_name: "RELIANCE"
+      tick_size: 5, trading_symbol: "RELIANCE", short_name: "RELIANCE"
     },
     {
       segment: "NSE_INDEX", name: "NIFTY 50", exchange: "NSE", instrument_type: "INDEX",
-      instrument_key: "NSE_INDEX|Nifty 50", exchange_token: "9999", tick_size: 0.05,
+      instrument_key: "NSE_INDEX|Nifty 50", exchange_token: "9999", tick_size: 5,
       trading_symbol: "NIFTY 50", short_name: "NIFTY"
     },
     // Futures-only underlying: no option row references it.
     {
       segment: "NSE_EQ", name: "INFOSYS LTD", exchange: "NSE", isin: "INE009A01021",
       instrument_type: "EQ", instrument_key: "NSE_EQ|INE009A01021", exchange_token: "4085",
-      tick_size: 0.05, trading_symbol: "INFY", short_name: "INFY"
+      tick_size: 5, trading_symbol: "INFY", short_name: "INFY"
     },
     {
       segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE",
       instrument_key: "NSE_FO|REL-CE-1", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ",
-      expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 0.05,
+      expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 5,
       freeze_quantity: 10000, trading_symbol: "RELIANCE31DEC3000CE", exchange_token: "111"
     },
     {
       segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "OPTIDX", option_type: "PE",
       instrument_key: "NSE_FO|NIFTY-PE-1", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX",
-      expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 0.05,
+      expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 5,
       freeze_quantity: 5000, trading_symbol: "NIFTY31DEC25000PE", exchange_token: "222"
     },
     // FUT (underlying_type EQUITY) -> STOCK_FUTURE. Lot/tick are per-row source values, not constants.
     {
       segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "FUT",
       instrument_key: "NSE_FO|REL-FUT-DEC", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQUITY",
-      expiry: "2026-12-31T15:00:00+05:30", lot_size: 250, tick_size: 0.05,
+      expiry: "2026-12-31T15:00:00+05:30", lot_size: 250, tick_size: 5,
       freeze_quantity: 10000, trading_symbol: "RELIANCE31DECFUT", exchange_token: "555"
     },
     // FUT (underlying_type INDEX) -> INDEX_FUTURE.
     {
       segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "FUT",
       instrument_key: "NSE_FO|NIFTY-FUT-DEC", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX",
-      expiry: "2026-12-31T15:00:00+05:30", lot_size: 75, tick_size: 0.05,
+      expiry: "2026-12-31T15:00:00+05:30", lot_size: 75, tick_size: 5,
       freeze_quantity: 5000, trading_symbol: "NIFTY31DECFUT", exchange_token: "666"
     },
     // Futures-only underlying's future: INFY is imported because of this row.
     {
       segment: "NSE_FO", name: "INFOSYS", exchange: "NSE", instrument_type: "FUT",
       instrument_key: "NSE_FO|INFY-FUT-DEC", underlying_key: "NSE_EQ|INE009A01021", underlying_type: "EQUITY",
-      expiry: "2026-12-31T15:00:00+05:30", lot_size: 200, tick_size: 0.05,
+      expiry: "2026-12-31T15:00:00+05:30", lot_size: 200, tick_size: 5,
       freeze_quantity: 8000, trading_symbol: "INFY31DECFUT", exchange_token: "777"
     },
     {
       segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX",
-      instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 0.05,
+      instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 5,
       trading_symbol: "SENSEX", short_name: "SENSEX"
     },
     {
       segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE",
       instrument_key: "BSE_FO|SENSEX-PE-1", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX",
-      expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 15, tick_size: 0.05,
+      expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 15, tick_size: 5,
       freeze_quantity: 3000, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "444"
     },
     // SENSEX monthly futures: lot 20 for Nov-Dec 2026, 25 from Jan 2027.
     {
       segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "FUT",
       instrument_key: "BSE_FO|SENSEX-FUT-DEC", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX",
-      expiry: "2026-12-31T15:00:00+05:30", lot_size: 20, tick_size: 0.05,
+      expiry: "2026-12-31T15:00:00+05:30", lot_size: 20, tick_size: 5,
       freeze_quantity: 3000, trading_symbol: "SENSEX31DECFUT", exchange_token: "888"
     },
     {
       segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "FUT",
       instrument_key: "BSE_FO|SENSEX-FUT-JAN", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX",
-      expiry: "2027-01-28T15:00:00+05:30", lot_size: 25, tick_size: 0.05,
+      expiry: "2027-01-28T15:00:00+05:30", lot_size: 25, tick_size: 5,
       freeze_quantity: 3000, trading_symbol: "SENSEX28JAN27FUT", exchange_token: "889"
     },
     // Weekly SENSEX future (24 Dec 2026 is a Thursday but not the last one): out of scope.
     {
       segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "FUT",
       instrument_key: "BSE_FO|SENSEX-FUT-WEEKLY", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX",
-      expiry: "2026-12-24T15:00:00+05:30", lot_size: 20, tick_size: 0.05,
+      expiry: "2026-12-24T15:00:00+05:30", lot_size: 20, tick_size: 5,
       trading_symbol: "SENSEX24DECFUT", exchange_token: "890"
     }
   ];
@@ -508,20 +508,20 @@ describe("WP5I futures catalogue import", () => {
       { segment: "BSE_INDEX", name: "SENSEX50", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX50", exchange_token: "9", trading_symbol: "SENSEX50" },
       { segment: "NSE_INDEX", name: "INDIA VIX", exchange: "NSE", instrument_type: "INDEX", instrument_key: "NSE_INDEX|India VIX", exchange_token: "10", trading_symbol: "INDIA VIX" },
       // Minimal options to satisfy complete-import validation (required segments/options).
-      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|N50-CE", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 0.05, trading_symbol: "NIFTY31DEC25000CE", exchange_token: "301" },
-      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
+      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|N50-CE", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 5, trading_symbol: "NIFTY31DEC25000CE", exchange_token: "301" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
       // Approved index futures - must be imported
-      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|N50-FUT", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 75, tick_size: 0.05, trading_symbol: "NIFTY31DECFUT", exchange_token: "101" },
-      { segment: "NSE_FO", name: "NIFTY BANK", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|NB-FUT", underlying_key: "NSE_INDEX|Nifty Bank", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 35, tick_size: 0.05, trading_symbol: "BANKNIFTY31DECFUT", exchange_token: "102" },
-      { segment: "NSE_FO", name: "FINNIFTY", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|FN-FUT", underlying_key: "NSE_INDEX|Nifty Fin Service", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 65, tick_size: 0.05, trading_symbol: "FINNIFTY31DECFUT", exchange_token: "103" },
-      { segment: "NSE_FO", name: "MIDCPNIFTY", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|MC-FUT", underlying_key: "NSE_INDEX|Nifty Midcap Select", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 140, tick_size: 0.05, trading_symbol: "MIDCPNIFTY31DECFUT", exchange_token: "104" },
-      { segment: "NSE_FO", name: "NIFTY NEXT 50", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|NN-FUT", underlying_key: "NSE_INDEX|Nifty Next 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 25, tick_size: 0.05, trading_symbol: "NIFTYNXT5031DECFUT", exchange_token: "105" },
-      { segment: "NSE_FO", name: "NIFTY INDIA FPI 150", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|FPI-FUT", underlying_key: "NSE_INDEX|Nifty India FPI 150", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 50, tick_size: 0.05, trading_symbol: "NIFTYFPI15031DECFUT", exchange_token: "106" },
-      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SX-FUT", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DECFUT", exchange_token: "107" },
+      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|N50-FUT", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 75, tick_size: 5, trading_symbol: "NIFTY31DECFUT", exchange_token: "101" },
+      { segment: "NSE_FO", name: "NIFTY BANK", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|NB-FUT", underlying_key: "NSE_INDEX|Nifty Bank", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 35, tick_size: 5, trading_symbol: "BANKNIFTY31DECFUT", exchange_token: "102" },
+      { segment: "NSE_FO", name: "FINNIFTY", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|FN-FUT", underlying_key: "NSE_INDEX|Nifty Fin Service", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 65, tick_size: 5, trading_symbol: "FINNIFTY31DECFUT", exchange_token: "103" },
+      { segment: "NSE_FO", name: "MIDCPNIFTY", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|MC-FUT", underlying_key: "NSE_INDEX|Nifty Midcap Select", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 140, tick_size: 5, trading_symbol: "MIDCPNIFTY31DECFUT", exchange_token: "104" },
+      { segment: "NSE_FO", name: "NIFTY NEXT 50", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|NN-FUT", underlying_key: "NSE_INDEX|Nifty Next 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 25, tick_size: 5, trading_symbol: "NIFTYNXT5031DECFUT", exchange_token: "105" },
+      { segment: "NSE_FO", name: "NIFTY INDIA FPI 150", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|FPI-FUT", underlying_key: "NSE_INDEX|Nifty India FPI 150", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 50, tick_size: 5, trading_symbol: "NIFTYFPI15031DECFUT", exchange_token: "106" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SX-FUT", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DECFUT", exchange_token: "107" },
       // Out-of-universe index futures - must be excluded at import
-      { segment: "BSE_FO", name: "BANKEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|BANKEX-FUT", underlying_key: "BSE_INDEX|BANKEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 30, tick_size: 0.05, trading_symbol: "BANKEX31DECFUT", exchange_token: "201" },
-      { segment: "BSE_FO", name: "SENSEX50", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SENSEX50-FUT", underlying_key: "BSE_INDEX|SENSEX50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 60, tick_size: 0.05, trading_symbol: "SENSEX5031DECFUT", exchange_token: "202" },
-      { segment: "NSE_FO", name: "INDIA VIX", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|VIX-FUT", underlying_key: "NSE_INDEX|India VIX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 1, tick_size: 0.05, trading_symbol: "INDIAVIX31DECFUT", exchange_token: "203" }
+      { segment: "BSE_FO", name: "BANKEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|BANKEX-FUT", underlying_key: "BSE_INDEX|BANKEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 30, tick_size: 5, trading_symbol: "BANKEX31DECFUT", exchange_token: "201" },
+      { segment: "BSE_FO", name: "SENSEX50", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SENSEX50-FUT", underlying_key: "BSE_INDEX|SENSEX50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 60, tick_size: 5, trading_symbol: "SENSEX5031DECFUT", exchange_token: "202" },
+      { segment: "NSE_FO", name: "INDIA VIX", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|VIX-FUT", underlying_key: "NSE_INDEX|India VIX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 1, tick_size: 5, trading_symbol: "INDIAVIX31DECFUT", exchange_token: "203" }
     ];
     const { batch, reconciliation, report } = buildUpstoxImport(rows, OPTS);
     expect(validateCompleteImportReport(report, "UPSTOX").ok).toBe(true);
@@ -548,12 +548,12 @@ describe("WP5I futures catalogue import", () => {
       { segment: "BSE_EQ", name: "TATA CONSULTANCY SERVICES LTD", exchange: "BSE", isin: "INE467B01029", instrument_type: "EQ", instrument_key: "BSE_EQ|INE467B01029", exchange_token: "500325", trading_symbol: "TCS" },
       { segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", trading_symbol: "SENSEX" },
       // Minimal options to satisfy complete-import validation.
-      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|REL-CE", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 0.05, trading_symbol: "RELIANCE31DEC3000CE", exchange_token: "301" },
-      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
+      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|REL-CE", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 5, trading_symbol: "RELIANCE31DEC3000CE", exchange_token: "301" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
       // NSE stock future: in scope (NSE F&O stock, dynamic membership from master).
-      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|REL-FUT", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQUITY", expiry: "2026-12-31T15:00:00+05:30", lot_size: 250, tick_size: 0.05, trading_symbol: "RELIANCE31DECFUT", exchange_token: "555" },
+      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|REL-FUT", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQUITY", expiry: "2026-12-31T15:00:00+05:30", lot_size: 250, tick_size: 5, trading_symbol: "RELIANCE31DECFUT", exchange_token: "555" },
       // BSE stock future: out of scope (PRODUCT_REQUIREMENTS.md §4.2).
-      { segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|TCS-FUT", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQUITY", expiry: "2026-12-31T15:00:00+05:30", lot_size: 100, tick_size: 0.05, trading_symbol: "TCS31DECFUT", exchange_token: "556" }
+      { segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|TCS-FUT", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQUITY", expiry: "2026-12-31T15:00:00+05:30", lot_size: 100, tick_size: 5, trading_symbol: "TCS31DECFUT", exchange_token: "556" }
     ];
     const { batch, reconciliation, report } = buildUpstoxImport(rows, OPTS);
     expect(validateCompleteImportReport(report, "UPSTOX").ok).toBe(true);
@@ -624,10 +624,10 @@ describe("WP5I futures catalogue import", () => {
     const upRows: Row[] = [
       { segment: "NSE_INDEX", name: "NIFTY INDIA FPI 150", exchange: "NSE", instrument_type: "INDEX", instrument_key: "NSE_INDEX|Nifty India FPI 150", exchange_token: "6", trading_symbol: "NIFTYFPI" },
       { segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX", exchange_token: "7", trading_symbol: "SENSEX" },
-      { segment: "NSE_FO", name: "NIFTYFPI", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|FPI-CE", underlying_key: "NSE_INDEX|Nifty India FPI 150", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 10000, lot_size: 50, tick_size: 0.05, trading_symbol: "NIFTYFPI31DEC10000CE", exchange_token: "301" },
-      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
+      { segment: "NSE_FO", name: "NIFTYFPI", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|FPI-CE", underlying_key: "NSE_INDEX|Nifty India FPI 150", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 10000, lot_size: 50, tick_size: 5, trading_symbol: "NIFTYFPI31DEC10000CE", exchange_token: "301" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
       // Real live Upstox JSON form: instrument_type FUT + underlying_type INDEX, underlying symbol NIFTYFPI.
-      { segment: "NSE_FO", name: "NIFTYFPI", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|FPI-FUT", underlying_key: "NSE_INDEX|Nifty India FPI 150", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 50, tick_size: 0.05, trading_symbol: "NIFTYFPI FUT 31 DEC 26", exchange_token: "106", underlying_symbol: "NIFTYFPI" }
+      { segment: "NSE_FO", name: "NIFTYFPI", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|FPI-FUT", underlying_key: "NSE_INDEX|Nifty India FPI 150", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 50, tick_size: 5, trading_symbol: "NIFTYFPI FUT 31 DEC 26", exchange_token: "106", underlying_symbol: "NIFTYFPI" }
     ];
     const up = buildUpstoxImport(upRows, OPTS);
     expect(validateCompleteImportReport(up.report, "UPSTOX").ok).toBe(true);
@@ -661,10 +661,10 @@ describe("WP5I futures catalogue import", () => {
     const upRows: Row[] = [
       { segment: "NSE_INDEX", name: "Nifty Next 50", exchange: "NSE", instrument_type: "INDEX", instrument_key: "NSE_INDEX|Nifty Next 50", exchange_token: "26013", trading_symbol: "NIFTYNXT50" },
       { segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX", exchange_token: "7", trading_symbol: "SENSEX" },
-      { segment: "NSE_FO", name: "NIFTYNXT50", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|NN-CE", underlying_key: "NSE_INDEX|Nifty Next 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 70000, lot_size: 25, tick_size: 0.05, trading_symbol: "NIFTYNXT5031DEC70000CE", exchange_token: "401" },
-      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "402" },
+      { segment: "NSE_FO", name: "NIFTYNXT50", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|NN-CE", underlying_key: "NSE_INDEX|Nifty Next 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 70000, lot_size: 25, tick_size: 5, trading_symbol: "NIFTYNXT5031DEC70000CE", exchange_token: "401" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "402" },
       // Real live Upstox complete.json.gz form (fetched 2026-11-28): instrument_type FUT, underlying_type INDEX, underlying_symbol NIFTYNXT50, trading_symbol "NIFTYNXT50 FUT 29 DEC 26".
-      { segment: "NSE_FO", name: "NIFTYNXT50", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|58877", underlying_key: "NSE_INDEX|Nifty Next 50", underlying_type: "INDEX", expiry: "2026-12-29T15:30:00+05:30", lot_size: 25, tick_size: 0.2, trading_symbol: "NIFTYNXT50 FUT 29 DEC 26", exchange_token: "58877", underlying_symbol: "NIFTYNXT50" }
+      { segment: "NSE_FO", name: "NIFTYNXT50", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|58877", underlying_key: "NSE_INDEX|Nifty Next 50", underlying_type: "INDEX", expiry: "2026-12-29T15:30:00+05:30", lot_size: 25, tick_size: 20, trading_symbol: "NIFTYNXT50 FUT 29 DEC 26", exchange_token: "58877", underlying_symbol: "NIFTYNXT50" }
     ];
     const up = buildUpstoxImport(upRows, OPTS);
     expect(validateCompleteImportReport(up.report, "UPSTOX").ok).toBe(true);
@@ -813,11 +813,11 @@ describe("WP5I futures catalogue import", () => {
       { segment: "BSE_EQ", name: "TATA CONSULTANCY SERVICES LTD", exchange: "BSE", isin: "INE467B01029", instrument_type: "EQ", instrument_key: "BSE_EQ|INE467B01029", exchange_token: "500325", trading_symbol: "TCS" },
       { segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX", instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", trading_symbol: "SENSEX" },
       // Minimal in-scope options so the snapshot is complete/valid.
-      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|REL-CE", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 0.05, trading_symbol: "RELIANCE31DEC3000CE", exchange_token: "301" },
-      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
+      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|REL-CE", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 5, trading_symbol: "RELIANCE31DEC3000CE", exchange_token: "301" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
       // Out-of-scope BSE stock future. Its underlying (TCS BSE_EQ) is referenced
       // ONLY by this row - no in-scope option/future references it.
-      { segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|TCS-FUT", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQUITY", expiry: "2026-12-31T15:00:00+05:30", lot_size: 100, tick_size: 0.05, trading_symbol: "TCS31DECFUT", exchange_token: "556" }
+      { segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|TCS-FUT", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQUITY", expiry: "2026-12-31T15:00:00+05:30", lot_size: 100, tick_size: 5, trading_symbol: "TCS31DECFUT", exchange_token: "556" }
     ];
     const { batch, reconciliation, report } = buildUpstoxImport(rows, OPTS);
     expect(validateCompleteImportReport(report, "UPSTOX").ok).toBe(true);
@@ -929,28 +929,28 @@ describe("WP5I futures catalogue import", () => {
       { segment: "BSE_EQ", name: "TATA CONSULTANCY SERVICES LTD", exchange: "BSE", isin: "INE467B01029", instrument_type: "EQ", instrument_key: "BSE_EQ|INE467B01029", exchange_token: "500325", trading_symbol: "TCS" },
 
       // Minimal in-scope options so snapshot is complete/valid
-      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|REL-CE", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 0.05, trading_symbol: "RELIANCE31DEC3000CE", exchange_token: "301" },
-      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
+      { segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "NSE_FO|REL-CE", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 5, trading_symbol: "RELIANCE31DEC3000CE", exchange_token: "301" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SX-PE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DEC80000PE", exchange_token: "302" },
 
       // Approved in-scope derivatives
-      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|NIFTY-CE", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 0.05, trading_symbol: "NIFTY31DEC25000CE", exchange_token: "303" },
-      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|NIFTY-FUT", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 75, tick_size: 0.05, trading_symbol: "NIFTY31DECFUT", exchange_token: "304" },
-      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "BSE_FO|SX-CE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000CE", exchange_token: "305" },
-      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SX-FUT", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DECFUT", exchange_token: "306" },
+      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|NIFTY-CE", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 5, trading_symbol: "NIFTY31DEC25000CE", exchange_token: "303" },
+      { segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "FUT", instrument_key: "NSE_FO|NIFTY-FUT", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 75, tick_size: 5, trading_symbol: "NIFTY31DECFUT", exchange_token: "304" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "BSE_FO|SX-CE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DEC80000CE", exchange_token: "305" },
+      { segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SX-FUT", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DECFUT", exchange_token: "306" },
 
       // Excluded: BSE stock option
-      { segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "BSE_FO|TCS-CE", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 4000, lot_size: 100, tick_size: 0.05, trading_symbol: "TCS31DEC4000CE", exchange_token: "401" },
+      { segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "OPTSTK", option_type: "CE", instrument_key: "BSE_FO|TCS-CE", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQ", expiry: "2026-12-31T15:00:00+05:30", strike_price: 4000, lot_size: 100, tick_size: 5, trading_symbol: "TCS31DEC4000CE", exchange_token: "401" },
       // Excluded: BANKEX option/future
-      { segment: "BSE_FO", name: "BANKEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "BSE_FO|BANKEX-CE", underlying_key: "BSE_INDEX|BANKEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 60000, lot_size: 30, tick_size: 0.05, trading_symbol: "BANKEX31DEC60000CE", exchange_token: "402" },
-      { segment: "BSE_FO", name: "BANKEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|BANKEX-FUT", underlying_key: "BSE_INDEX|BANKEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 30, tick_size: 0.05, trading_symbol: "BANKEX31DECFUT", exchange_token: "403" },
+      { segment: "BSE_FO", name: "BANKEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "BSE_FO|BANKEX-CE", underlying_key: "BSE_INDEX|BANKEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 60000, lot_size: 30, tick_size: 5, trading_symbol: "BANKEX31DEC60000CE", exchange_token: "402" },
+      { segment: "BSE_FO", name: "BANKEX", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|BANKEX-FUT", underlying_key: "BSE_INDEX|BANKEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 30, tick_size: 5, trading_symbol: "BANKEX31DECFUT", exchange_token: "403" },
       // Excluded: SENSEX50 option/future
-      { segment: "BSE_FO", name: "SENSEX50", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SENSEX50-PE", underlying_key: "BSE_INDEX|SENSEX50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 40000, lot_size: 60, tick_size: 0.05, trading_symbol: "SENSEX5031DEC40000PE", exchange_token: "404" },
-      { segment: "BSE_FO", name: "SENSEX50", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SENSEX50-FUT", underlying_key: "BSE_INDEX|SENSEX50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 60, tick_size: 0.05, trading_symbol: "SENSEX5031DECFUT", exchange_token: "405" },
+      { segment: "BSE_FO", name: "SENSEX50", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE", instrument_key: "BSE_FO|SENSEX50-PE", underlying_key: "BSE_INDEX|SENSEX50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 40000, lot_size: 60, tick_size: 5, trading_symbol: "SENSEX5031DEC40000PE", exchange_token: "404" },
+      { segment: "BSE_FO", name: "SENSEX50", exchange: "BSE", instrument_type: "FUT", instrument_key: "BSE_FO|SENSEX50-FUT", underlying_key: "BSE_INDEX|SENSEX50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", lot_size: 60, tick_size: 5, trading_symbol: "SENSEX5031DECFUT", exchange_token: "405" },
       // Excluded: unapproved NSE index option
-      { segment: "NSE_FO", name: "INDIA VIX", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|VIX-CE", underlying_key: "NSE_INDEX|India VIX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 15, lot_size: 1, tick_size: 0.05, trading_symbol: "INDIAVIX31DEC15CE", exchange_token: "406" },
+      { segment: "NSE_FO", name: "INDIA VIX", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|VIX-CE", underlying_key: "NSE_INDEX|India VIX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 15, lot_size: 1, tick_size: 5, trading_symbol: "INDIAVIX31DEC15CE", exchange_token: "406" },
       // Excluded: approved NSE index name on WRONG exchange
-      { segment: "BSE_FO", name: "NIFTY 50", exchange: "BSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "BSE_FO|NIFTY-WRONG-CE", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 0.05, trading_symbol: "NIFTY31DEC25000CE", exchange_token: "407" },
-      { segment: "NSE_FO", name: "SENSEX", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|SENSEX-WRONG-CE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 0.05, trading_symbol: "SENSEX31DEC80000CE", exchange_token: "408" }
+      { segment: "BSE_FO", name: "NIFTY 50", exchange: "BSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "BSE_FO|NIFTY-WRONG-CE", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 5, trading_symbol: "NIFTY31DEC25000CE", exchange_token: "407" },
+      { segment: "NSE_FO", name: "SENSEX", exchange: "NSE", instrument_type: "OPTIDX", option_type: "CE", instrument_key: "NSE_FO|SENSEX-WRONG-CE", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX", expiry: "2026-12-31T15:00:00+05:30", strike_price: 80000, lot_size: 20, tick_size: 5, trading_symbol: "SENSEX31DEC80000CE", exchange_token: "408" }
     ];
 
     const { batch, reconciliation, report } = buildUpstoxImport(rows, OPTS);

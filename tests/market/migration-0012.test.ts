@@ -397,6 +397,43 @@ describe("0012 COLLIDE merge", () => {
     } finally { await teardown(dir, handle); }
   }, 20_000);
 
+  test("6b: taxonomy evidence remap dedupes on the evidence key, then moves unique rows", async () => {
+    const { dir, handle, sql } = await migratedDb();
+    try {
+      seedIndex(sql);
+      const survivorId = seedSurvivor(sql);
+      const oldId = seedStale(sql);
+      seedMapping(sql, "FYERS", NATIVE, oldId);
+      sql.query(`INSERT INTO index_taxonomy (taxonomy_id, official_name, family, asset_scope, source_url, verified_at)
+        VALUES ('idx-alpha', 'ALPHA INDEX', 'BROAD_MARKET', 'EQUITY', 'https://example.test/alpha', '2026-12-09')`).run();
+      sql.query(`INSERT INTO catalog_sync_runs
+        (run_id, source, provider, scope_json, completeness, status, started_at, finished_at, counts_json, conflicts_json, taxonomy_evidence_eligible, taxonomy_snapshot_hash)
+        VALUES ('run-1', 'UPSTOX_BOD_MASTER', 'UPSTOX', '{}', 'COMPLETE', 'COMPLETED', ?, ?, '{}', '[]', 1, ?)`).run(NOW, NOW, "a".repeat(64));
+      const evidence = (canonicalId: string, nativeId: string) => sql.query(`INSERT INTO index_taxonomy_match_evidence
+        (run_id, canonical_id, provider, native_id, provider_instrument_id, source_field, raw_value, normalized_value, exchange, segment, outcome, taxonomy_id, snapshot_hash, observed_at)
+        VALUES ('run-1', ?, 'UPSTOX', ?, ?, 'trading_symbol', 'ALPHA', 'ALPHA', 'NSE', 'NSE_INDEX', 'MATCHED', 'idx-alpha', ?, ?)`).run(canonicalId, nativeId, nativeId, "a".repeat(64), NOW);
+      // Duplicate evidence key (run, provider, native, source_field): the
+      // stale row must be deduped away, not collide on the unique index.
+      // The unique index normally prevents this state; drop it in this
+      // temp DB to seed the impossible state the dedupe guards against
+      // (same technique as the authoritative-history conflict test).
+      sql.exec("DROP INDEX index_taxonomy_match_evidence_key_uq");
+      evidence(survivorId, "NSE_INDEX|ALPHA");
+      evidence(oldId, "NSE_INDEX|ALPHA");
+      // Unique key on the stale canonical: must move to the survivor.
+      evidence(oldId, "NSE_INDEX|ALPHA2");
+
+      runRepair(handle, mastersFor(NATIVE));
+
+      expect(countWhere(sql, "SELECT COUNT(*) n FROM index_taxonomy_match_evidence WHERE canonical_id = ?", oldId)).toBe(0);
+      expect(countWhere(sql, "SELECT COUNT(*) n FROM index_taxonomy_match_evidence WHERE canonical_id = ?", survivorId)).toBe(2);
+      expect(countWhere(sql, "SELECT COUNT(*) n FROM index_taxonomy_match_evidence")).toBe(2);
+      const natives = (sql.query("SELECT native_id FROM index_taxonomy_match_evidence WHERE canonical_id = ? ORDER BY native_id").all(survivorId) as Array<{ native_id: string }>).map((r) => r.native_id);
+      expect(natives).toEqual(["NSE_INDEX|ALPHA", "NSE_INDEX|ALPHA2"]);
+      expect(sql.query("PRAGMA foreign_key_check").all().length).toBe(0);
+    } finally { await teardown(dir, handle); }
+  }, 20_000);
+
   test("7: Upstox isolation — survivor contract/mapping and unrelated Upstox rows unchanged", async () => {
     const { dir, handle, sql } = await migratedDb();
     try {
@@ -718,6 +755,55 @@ describe("0012 audit fixes (fail-closed snapshot, injected-master hashes, captur
       const remapped = marker.plainTextRemapped as Record<string, number>;
       expect(remapped.option_chain_capture_configs).toBe(1);
       expect(remapped.provider_mapping_transitions).toBe(2);
+    } finally { await teardown(dir, handle); }
+  }, 20_000);
+
+  test("audit-3c: provider_mapping_transitions evidence_json canonical IDs are rewritten on COLLIDE merge", async () => {
+    const { dir, handle, sql } = await migratedDb();
+    try {
+      seedIndex(sql);
+      const survivorId = seedSurvivor(sql);
+      const oldId = seedStale(sql);
+      seedMapping(sql, "FYERS", NATIVE, oldId);
+      const transitionIdFor = (oldC: string, newC: string) =>
+        "sha256:" + createHash("sha256").update(`FYERS|${NATIVE}|${oldC}|${newC}`, "utf8").digest("hex").slice(0, 32);
+      const tid = transitionIdFor(oldId, survivorId);
+      const evidence = {
+        transitionId: tid,
+        provider: "FYERS",
+        nativeIdentifier: NATIVE,
+        expectedPreviousCanonicalId: oldId,
+        newCanonicalId: survivorId,
+        effectiveAt: NOW,
+        corporateActionEvidence: { source: "test", reference: "ref-1", effectiveAt: NOW },
+        providerMasterEvidence: {
+          previous: { nativeIdentifier: NATIVE, canonicalId: oldId },
+          current: { nativeIdentifier: NATIVE, canonicalId: survivorId }
+        }
+      };
+      sql.query(`INSERT INTO provider_mapping_transitions (provider, native_identifier, transition_id, old_canonical_id, new_canonical_id, effective_at, evidence_json, created_at) VALUES ('FYERS', ?, ?, ?, ?, ?, ?, ?)`).run(
+        NATIVE, tid, oldId, survivorId, NOW, JSON.stringify(evidence), NOW
+      );
+
+      runRepair(handle, mastersFor(NATIVE));
+
+      const row = sql.query("SELECT old_canonical_id, new_canonical_id, transition_id, evidence_json FROM provider_mapping_transitions WHERE native_identifier = ?").get(NATIVE) as {
+        old_canonical_id: string; new_canonical_id: string; transition_id: string; evidence_json: string;
+      };
+      expect(row.old_canonical_id).toBe(survivorId);
+      expect(row.new_canonical_id).toBe(survivorId);
+      // No trace of the merged canonical remains anywhere in the evidence.
+      expect(row.evidence_json).not.toContain(oldId);
+      const parsed = JSON.parse(row.evidence_json) as Record<string, any>;
+      expect(parsed.expectedPreviousCanonicalId).toBe(survivorId);
+      expect(parsed.newCanonicalId).toBe(survivorId);
+      expect(parsed.providerMasterEvidence.previous.canonicalId).toBe(survivorId);
+      expect(parsed.providerMasterEvidence.current.canonicalId).toBe(survivorId);
+      // Deterministic transition id follows the remapped pair.
+      expect(parsed.transitionId).toBe(transitionIdFor(survivorId, survivorId));
+      expect(row.transition_id).toBe(transitionIdFor(survivorId, survivorId));
+      const marker = getMarker(sql)!;
+      expect(marker.transitionEvidenceRewritten).toBe(1);
     } finally { await teardown(dir, handle); }
   }, 20_000);
 

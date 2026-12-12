@@ -50,6 +50,13 @@ export const canonicalInstruments = sqliteTable(
     stableIdentifier: text("stable_identifier"),
     underlyingCanonicalId: text("underlying_canonical_id"),
     indexTaxonomyId: text("index_taxonomy_id").references(() => indexTaxonomy.taxonomyId, { onDelete: "restrict", onUpdate: "restrict" }),
+    // Provenance for the taxonomy link above: the catalog sync run that
+    // last set/cleared it (0013). NULL means unattributable (legacy rows
+    // written before 0013, or direct writes without a run id); the
+    // reconciliation report flags those. Plain text (no FK) so a link
+    // written in the same transaction as its run row cannot deadlock on
+    // FK ordering, and orphan run ids remain visible to reconciliation.
+    indexTaxonomyUpdatedByRunId: text("index_taxonomy_updated_by_run_id"),
     isin: text("isin"),
     exchangeSecurityId: text("exchange_security_id"),
     tradingStatus: text("trading_status").notNull(),
@@ -71,7 +78,8 @@ export const canonicalInstruments = sqliteTable(
     index("canonical_instruments_isin_idx").on(t.isin),
     index("canonical_instruments_exchange_security_id_idx").on(t.exchangeSecurityId),
     index("canonical_instruments_underlying_idx").on(t.underlyingCanonicalId),
-    index("canonical_instruments_taxonomy_idx").on(t.indexTaxonomyId)
+    index("canonical_instruments_taxonomy_idx").on(t.indexTaxonomyId),
+    index("canonical_instruments_taxonomy_run_idx").on(t.indexTaxonomyUpdatedByRunId)
   ]
 );
 

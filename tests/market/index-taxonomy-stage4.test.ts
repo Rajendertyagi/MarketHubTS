@@ -176,7 +176,7 @@ describe("Stage 4 importer evidence (Upstox)", () => {
       a.instrument_key = "NSE_INDEX|SHARED-A";
       rs.push({
         segment: "NSE_INDEX", name: "SHARED", exchange: "NSE", instrument_type: "INDEX",
-        instrument_key: "NSE_INDEX|SHARED-B", exchange_token: "8888", tick_size: 0.05,
+        instrument_key: "NSE_INDEX|SHARED-B", exchange_token: "8888", tick_size: 5,
         trading_symbol: "OTHERIDX", short_name: "OTHERIDX"
       });
     });

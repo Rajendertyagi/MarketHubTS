@@ -165,11 +165,11 @@ describe("WP4A provider master parsers", () => {
       {
         segment: "NSE_EQ", name: "UNRELATED LTD", exchange: "NSE", isin: "INE999A01020",
         instrument_type: "EQ", instrument_key: "NSE_EQ|UNRELATED", lot_size: 1,
-        exchange_token: "7777", tick_size: 0.05, trading_symbol: "UNRELATED", short_name: "UNRELATED"
+        exchange_token: "7777", tick_size: 5, trading_symbol: "UNRELATED", short_name: "UNRELATED"
       },
       {
         segment: "NSE_INDEX", name: "UNRELATED INDEX", exchange: "NSE", instrument_type: "INDEX",
-        instrument_key: "NSE_INDEX|Unrelated Index", exchange_token: "7778", tick_size: 0.05,
+        instrument_key: "NSE_INDEX|Unrelated Index", exchange_token: "7778", tick_size: 5,
         trading_symbol: "UNRELATEDIDX", short_name: "UIDX"
       }
     ];

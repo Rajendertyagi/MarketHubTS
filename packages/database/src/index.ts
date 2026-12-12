@@ -24,6 +24,8 @@ export interface OpenDatabaseOptions {
   fyersMasters?: Partial<Record<FyersMasterKey, unknown>>;
   fyersMasterExpectedHashes?: Partial<Record<FyersMasterKey, string>>;
   repair0012?: Repair0012Options | false;
+  repairUpstoxTickSize?: UpstoxTickSizeCorrectionOptions | false;
+  repairUpstoxMappingDaResidue?: UpstoxMappingDaResidueCleanupOptions | false;
 }
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
@@ -61,7 +63,9 @@ export function openDatabase(options: OpenDatabaseOptions | string = {}): Databa
       ...(opts.fyersMasterDir !== undefined ? { fyersMasterDir: opts.fyersMasterDir } : {}),
       ...(opts.fyersMasters !== undefined ? { fyersMasters: opts.fyersMasters } : {}),
       ...(opts.fyersMasterExpectedHashes !== undefined ? { fyersMasterExpectedHashes: opts.fyersMasterExpectedHashes } : {}),
-      ...(opts.repair0012 !== undefined ? { repair0012: opts.repair0012 } : {})
+      ...(opts.repair0012 !== undefined ? { repair0012: opts.repair0012 } : {}),
+      ...(opts.repairUpstoxTickSize !== undefined ? { repairUpstoxTickSize: opts.repairUpstoxTickSize } : {}),
+      ...(opts.repairUpstoxMappingDaResidue !== undefined ? { repairUpstoxMappingDaResidue: opts.repairUpstoxMappingDaResidue } : {})
     });
   }
 
@@ -86,6 +90,8 @@ export interface RunMigrationsOptions {
   fyersMasters?: Partial<Record<FyersMasterKey, unknown>>;
   fyersMasterExpectedHashes?: Partial<Record<FyersMasterKey, string>>;
   repair0012?: Repair0012Options | false;
+  repairUpstoxTickSize?: UpstoxTickSizeCorrectionOptions | false;
+  repairUpstoxMappingDaResidue?: UpstoxMappingDaResidueCleanupOptions | false;
 }
 
 type MigrationJournalEntry = { idx: number; when: number; tag: string; breakpoints?: boolean };
@@ -95,6 +101,80 @@ function readMigrationJournal(migrationsFolder: string): MigrationJournal {
   const journalPath = resolve(migrationsFolder, "meta/_journal.json");
   if (!existsSync(journalPath)) throw new Error(`Can't find meta/_journal.json file in ${migrationsFolder}`);
   return JSON.parse(readFileSync(journalPath, "utf8")) as MigrationJournal;
+}
+
+/**
+ * Fail-closed journal guard (M1 audit): drizzle only applies entries whose
+ * `when` is greater than the last applied `created_at`, so a future-dated
+ * or non-monotonic journal entry can silently skip a later migration.
+ * The journal must be strictly increasing by `when`, idx must match the
+ * entry position, and no entry may be dated in the future.
+ */
+export function assertMigrationJournalValid(journal: MigrationJournal, nowMs: number = Date.now()): void {
+  const problems: Array<{ check: string; detail: Record<string, unknown> }> = [];
+  const entries = (journal as MigrationJournal)?.entries;
+  if (!Array.isArray(entries) || entries.length === 0) {
+    problems.push({ check: "empty_journal", detail: {} });
+  } else {
+    let prevWhen: number | null = null;
+    entries.forEach((entry, i) => {
+      const ref = { position: i, idx: entry?.idx ?? null, tag: entry?.tag ?? null, when: entry?.when ?? null };
+      if (!entry || !Number.isFinite(entry.when) || !Number.isInteger(entry.when) || entry.when <= 0) {
+        problems.push({ check: "invalid_when", detail: ref });
+      } else {
+        if (entry.idx !== i) problems.push({ check: "idx_mismatch", detail: ref });
+        if (prevWhen !== null && entry.when <= prevWhen) {
+          problems.push({ check: "not_strictly_increasing", detail: { ...ref, previousWhen: prevWhen } });
+        }
+        if (entry.when > nowMs) {
+          problems.push({ check: "future_entry", detail: { ...ref, nowMs } });
+        }
+        prevWhen = entry.when;
+      }
+    });
+  }
+  if (problems.length > 0) {
+    const err = new Error(`MIGRATION_JOURNAL_INVALID: ${problems.length} issue(s)`);
+    (err as Error & { code?: string; problems?: unknown }).code = "MIGRATION_JOURNAL_INVALID";
+    (err as Error & { code?: string; problems?: unknown }).problems = problems;
+    throw err;
+  }
+}
+
+/**
+ * Fail-closed applied-history guard: the timestamps already recorded in
+ * `__drizzle_migrations` must be an exact prefix of the journal (in
+ * order). A gap, substitution, reordering, or extra applied migration
+ * means drizzle's `folderMillis > last applied` rule could skip or
+ * misapply entries, so startup stops before any migration runs.
+ */
+export function assertAppliedMigrationsMatchJournalPrefix(sqlite: Database, journal: MigrationJournal): void {
+  const hasTable = sqlite
+    .query("SELECT name FROM sqlite_master WHERE type='table' AND name='__drizzle_migrations'")
+    .get() as { name: string } | null;
+  if (!hasTable) return;
+  const applied = (sqlite
+    .query("SELECT created_at FROM __drizzle_migrations ORDER BY created_at ASC, id ASC")
+    .all() as Array<{ created_at: number | string }>).map((r) => Number(r.created_at));
+  const problems: Array<{ check: string; detail: Record<string, unknown> }> = [];
+  if (applied.length > journal.entries.length) {
+    problems.push({ check: "applied_exceeds_journal", detail: { applied: applied.length, journal: journal.entries.length } });
+  }
+  const n = Math.min(applied.length, journal.entries.length);
+  for (let i = 0; i < n; i++) {
+    if (applied[i] !== journal.entries[i]!.when) {
+      problems.push({
+        check: "applied_prefix_mismatch",
+        detail: { position: i, tag: journal.entries[i]!.tag, expectedWhen: journal.entries[i]!.when, actualWhen: applied[i] }
+      });
+    }
+  }
+  if (problems.length > 0) {
+    const err = new Error(`MIGRATION_JOURNAL_INVALID: applied migration history does not match journal prefix (${problems.length} issue(s))`);
+    (err as Error & { code?: string; problems?: unknown }).code = "MIGRATION_JOURNAL_INVALID";
+    (err as Error & { code?: string; problems?: unknown }).problems = problems;
+    throw err;
+  }
 }
 
 function isMigrationPending(sqlite: Database, entry: MigrationJournalEntry): boolean {
@@ -436,6 +516,8 @@ export interface Repair0012Result {
   historyDeduped: number;
   aliasesMoved: number;
   aliasesDeduped: number;
+  /** provider_mapping_transitions rows whose evidence_json canonical IDs were rewritten. */
+  transitionEvidenceRewritten: number;
   survivorDisagreements: {
     byField: Record<string, number>;
     byFieldNote: Record<string, number>;
@@ -460,6 +542,45 @@ function countTable0012(sqlite: Database, name: string): number {
 function runChanges0012(sqlite: Database, sql: string, params: unknown[]): number {
   const result = sqlite.query(sql).run(...(params as never[])) as unknown as { changes?: number } | null;
   return typeof result?.changes === "number" ? result.changes : 0;
+}
+
+/** Deterministic transition id, mirroring market-core computeMappingTransitionId. */
+function computeTransitionId0012(provider: string, nativeIdentifier: string, oldCanonicalId: string, newCanonicalId: string): string {
+  const hex = createHash("sha256").update(`${provider}|${nativeIdentifier}|${oldCanonicalId}|${newCanonicalId}`, "utf8").digest("hex");
+  return `sha256:${hex.slice(0, 32)}`;
+}
+
+/**
+ * Recursively rewrite canonical IDs inside parsed evidence JSON: any
+ * string exactly equal to oldId, or containing oldId as a substring, is
+ * rewritten to targetId. Returns the rewritten value and whether it changed.
+ */
+function rewriteEvidenceValue0012(value: unknown, oldId: string, targetId: string): { value: unknown; changed: boolean } {
+  if (typeof value === "string") {
+    if (value === oldId) return { value: targetId, changed: true };
+    if (value.includes(oldId)) return { value: value.split(oldId).join(targetId), changed: true };
+    return { value, changed: false };
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((v) => {
+      const r = rewriteEvidenceValue0012(v, oldId, targetId);
+      if (r.changed) changed = true;
+      return r.value;
+    });
+    return { value: out, changed };
+  }
+  if (value !== null && typeof value === "object") {
+    let changed = false;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const r = rewriteEvidenceValue0012(v, oldId, targetId);
+      if (r.changed) changed = true;
+      out[k] = r.value;
+    }
+    return { value: out, changed };
+  }
+  return { value, changed: false };
 }
 
 function decNumber0012(v: unknown): number | null {
@@ -560,9 +681,11 @@ function resolveFyersMasterDir0012(opts: Repair0012Options): string | null {
   // instead of silently falling back to a different directory.
   const explicit = opts.fyersMasterDir ?? process.env.MARKETHUB_FYERS_MASTER_DIR ?? process.env.MARKETHUB_0012_MASTER_DIR;
   if (explicit) return isAbsolute(explicit) ? explicit : resolve(repoRoot, explicit);
-  for (const c of ["D:\\Coding\\OpenCode\\user\\tmp\\opencode", resolve(repoRoot, "data/fyers-masters")]) {
-    if (existsSync(c)) return c;
-  }
+  // Repo-relative default only; no developer-machine absolute paths. When
+  // neither explicit configuration nor the repo-relative directory exists,
+  // return null and the caller fails closed (MIGRATION_0012_MASTER_MISSING).
+  const repoRelative = resolve(repoRoot, "data/fyers-masters");
+  if (existsSync(repoRelative)) return repoRelative;
   return null;
 }
 
@@ -751,6 +874,7 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
     historyDeduped: 0,
     aliasesMoved: 0,
     aliasesDeduped: 0,
+    transitionEvidenceRewritten: 0,
     survivorDisagreements: { byField: {}, byFieldNote: {}, rowsWithDisagreements: 0, masterMissingRows: 0 }
   });
 
@@ -1108,6 +1232,7 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
   let historyDeduped = 0;
   let aliasesMoved = 0;
   let aliasesDeduped = 0;
+  let transitionEvidenceRewritten = 0;
   const oldCodes = [...new Set(plans.map((p) => p.oldCode))];
 
   sqlite.exec("BEGIN IMMEDIATE");
@@ -1136,6 +1261,59 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
         if (n > 0) plainTextRemapped["option_chain_capture_configs"] = (plainTextRemapped["option_chain_capture_configs"] ?? 0) + n;
       }
       if (tableExists0012(sqlite, "provider_mapping_transitions")) {
+        // Rewrite canonical IDs inside evidence_json as well as the columns:
+        // pending-transition consumers parse evidence_json (expectedPrevious /
+        // new / providerMasterEvidence canonicals), so leaving the merged ID
+        // there would resurrect a deleted canonical on the next refresh.
+        const rows = sqlite.query(
+          "SELECT id, provider, native_identifier, transition_id, old_canonical_id, new_canonical_id, evidence_json FROM provider_mapping_transitions WHERE old_canonical_id = ? OR new_canonical_id = ? OR instr(evidence_json, ?) > 0"
+        ).all(oldId, oldId, oldId) as Array<Record<string, unknown>>;
+        for (const row of rows) {
+          const rawEvidence = String(row.evidence_json ?? "");
+          const provider = String(row.provider ?? "");
+          const native = String(row.native_identifier ?? "");
+          const oldCol = String(row.old_canonical_id ?? "");
+          const newCol = String(row.new_canonical_id ?? "");
+          const mappedOld = oldCol === oldId ? targetId : oldCol;
+          const mappedNew = newCol === oldId ? targetId : newCol;
+          const oldTransitionId = computeTransitionId0012(provider, native, oldCol, newCol);
+          const newTransitionId = computeTransitionId0012(provider, native, mappedOld, mappedNew);
+          let newEvidence = rawEvidence;
+          let changed = false;
+          try {
+            const parsed = JSON.parse(rawEvidence) as unknown;
+            const rewritten = rewriteEvidenceValue0012(parsed, oldId, targetId);
+            let value = rewritten.value;
+            changed = rewritten.changed;
+            // Keep a deterministic transitionId consistent when it was the
+            // computed hash of the pre-remap pair; arbitrary labels are left.
+            if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+              const obj = value as Record<string, unknown>;
+              if (obj.transitionId === oldTransitionId && newTransitionId !== oldTransitionId) {
+                obj.transitionId = newTransitionId;
+                changed = true;
+              }
+            }
+            if (changed) newEvidence = JSON.stringify(value);
+          } catch {
+            if (rawEvidence.includes(oldId)) {
+              newEvidence = rawEvidence.split(oldId).join(targetId);
+              changed = true;
+            }
+          }
+          const storedTransitionId = String(row.transition_id ?? "");
+          let targetTransitionId = storedTransitionId;
+          if (storedTransitionId === oldTransitionId && newTransitionId !== oldTransitionId) {
+            const clash = sqlite.query(
+              "SELECT 1 AS x FROM provider_mapping_transitions WHERE provider = ? AND native_identifier = ? AND transition_id = ? AND id <> ? LIMIT 1"
+            ).get(provider, native, newTransitionId, Number(row.id)) as { x: number } | null;
+            if (!clash) targetTransitionId = newTransitionId;
+          }
+          if (changed || targetTransitionId !== storedTransitionId) {
+            runChanges0012(sqlite, "UPDATE provider_mapping_transitions SET evidence_json = ?, transition_id = ? WHERE id = ?", [newEvidence, targetTransitionId, row.id]);
+            if (changed) transitionEvidenceRewritten += 1;
+          }
+        }
         const a = runChanges0012(sqlite, "UPDATE provider_mapping_transitions SET old_canonical_id = ? WHERE old_canonical_id = ?", [targetId, oldId]);
         const b = runChanges0012(sqlite, "UPDATE provider_mapping_transitions SET new_canonical_id = ? WHERE new_canonical_id = ?", [targetId, oldId]);
         if (a + b > 0) plainTextRemapped["provider_mapping_transitions"] = (plainTextRemapped["provider_mapping_transitions"] ?? 0) + a + b;
@@ -1224,6 +1402,7 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
       historyDeduped,
       aliasesMoved,
       aliasesDeduped,
+      transitionEvidenceRewritten,
       survivorDisagreements: {
         byField: disagreeByField,
         byFieldNote: disagreeByFieldNote,
@@ -1248,6 +1427,7 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
       historyDeduped,
       aliasesMoved,
       aliasesDeduped,
+      transitionEvidenceRewritten,
       survivorDisagreements: marker.survivorDisagreements
     };
   } catch (e) {
@@ -1256,6 +1436,1234 @@ export function repair0012(sqlite: Database, opts: Repair0012Options = {}): Repa
   }
 }
 
+/**
+ * Upstox tick-size unit correction (forward-only, startup-idempotent):
+ * the Upstox importer historically stored BOD `tick_size` (paise, e.g. 5
+ * meaning Rs 0.05) verbatim in `derivative_contracts.tick_size`, while
+ * FYERS-sourced rows already store rupees. The importer now converts
+ * paise to rupees, but already-stored rows keep mixed units. This pass,
+ * run on EVERY startup after migrate() (not gated by the drizzle
+ * journal, like repair0012) and gated by its own app_meta marker
+ * written in the same transaction, converts ONLY rows provably recorded
+ * from Upstox in paise:
+ *  - provenance: `contract_source = 'UPSTOX_BOD_MASTER'` (or, when that
+ *    is absent, canonical provenance provider/source UPSTOX), AND
+ *  - the row's own preserved raw provider value: `tick_size_raw` in the
+ *    canonical/mapping/supplemental source_meta (authoritative paise),
+ *    or, when no tick_size_raw exists, the Upstox mapping's
+ *    `derivativeAttributes.tickSize` recorded at import time (paise in
+ *    pre-fix databases), such that stored == rawPaise (convert) or
+ *    stored == rawPaise/100 (already rupees, untouched).
+ * NEVER converts based on magnitude alone. FYERS-sourced rows,
+ * already-rupee rows and rows without trustworthy evidence are reported
+ * and left untouched. A candidate row whose stored value matches
+ * neither rawPaise nor rawPaise/100, or whose evidence values conflict,
+ * is ambiguous and STOPs the real run (fail-closed, no writes);
+ * dry-run reports it without writing. Conversion is an exact decimal
+ * shift (5->0.05, 1->0.01, 10->0.1, 50->0.5, 0.25->0.0025), never float
+ * division. Upstox mapping `derivativeAttributes.tickSize` values equal
+ * to the raw paise value are normalized to rupees in the same
+ * transaction so stored row and attributes agree; `tick_size_raw`
+ * itself is preserved verbatim as audit evidence.
+ * An ambiguous row may additionally be resolved ONLY by an explicit,
+ * owner-approved, versioned+checksummed resolution file passed via
+ * `explicitResolution` (path or parsed object): every listed field
+ * must exactly match current DB state, every ambiguous row must be
+ * listed, and any mismatch/unlisted row STOPs the real run with no
+ * writes. Listed rows convert stored->target exactly (e.g. 1->0.05)
+ * with the same mapping normalization; unlisted rows never convert.
+ */
+export const UPSTOX_TICK_SIZE_CORRECTION_MARKER_KEY = "upstox_tick_size_paise_to_rupees_correction";
+
+export interface UpstoxTickSizeCorrectionOptions {
+  now?: string;
+  /** Report every row that would change, without writing anything. */
+  dryRun?: boolean;
+  /**
+   * Owner-approved explicit resolution for ambiguous rows: a file path
+   * to a versioned, checksummed resolution JSON (see
+   * UpstoxTickAmbiguousResolutionFile) or the parsed object itself.
+   * Every listed row must exactly match current DB state and every
+   * ambiguous row must be listed, otherwise the real run STOPs
+   * (fail-closed, no writes). Structural/checksum/version errors throw
+   * UpstoxTickAmbiguousResolutionError before any DB work.
+   */
+  explicitResolution?: string | UpstoxTickAmbiguousResolutionFile;
+  /**
+   * Test/ops hook invoked inside the transaction after updates and
+   * before the marker insert/commit. Throwing rolls back the whole
+   * correction (used to prove rollback on forced failure).
+   */
+  beforeCommit?: () => void;
+}
+
+export interface UpstoxTickSizeWouldChange {
+  canonicalId: string;
+  oldTickSize: string;
+  newTickSize: string;
+  rawPaise: string;
+  evidenceKind: "tick_size_raw" | "derivativeAttributes" | "explicit_resolution";
+  contractSource: string | null;
+}
+
+export interface UpstoxTickSizeAmbiguousRow {
+  canonicalId: string;
+  tickSize: string | null;
+  contractSource: string | null;
+  rawPaise: string | null;
+  evidenceKind: string | null;
+  reason: string;
+}
+
+export interface UpstoxTickSizeNoEvidenceRow {
+  canonicalId: string;
+  tickSize: string | null;
+  contractSource: string | null;
+  reason: string;
+}
+
+export interface UpstoxTickSizeCorrectionPlan {
+  totalContracts: number;
+  convertible: UpstoxTickSizeWouldChange[];
+  alreadyCorrect: number;
+  fyersSourced: number;
+  unknownSource: number;
+  nullTick: number;
+  noEvidence: UpstoxTickSizeNoEvidenceRow[];
+  ambiguous: UpstoxTickSizeAmbiguousRow[];
+  byOldToNew: Record<string, number>;
+  byOldValue: Record<string, number>;
+  projectedByValue: Record<string, number>;
+  beforeCountsByValue: Record<string, number>;
+  beforeCountsBySource: Record<string, number>;
+  mappingsToNormalize: Array<{ mappingId: number; canonicalId: string; newSourceMetaJson: string }>;
+  problems: Array<{ check: string; detail: Record<string, unknown> }>;
+  explicitResolution: { version: number; checksum: string; rows: number; resolved: number } | null;
+}
+
+export interface UpstoxTickSizeCorrectionPlanOptions {
+  explicitResolution?: string | UpstoxTickAmbiguousResolutionFile;
+}
+
+export interface UpstoxTickSizeCorrectionResult {
+  skipped: boolean;
+  reason: string | null;
+  dryRun: boolean;
+  marker: unknown;
+  totalContracts: number;
+  convertible: number;
+  wouldChange: UpstoxTickSizeWouldChange[];
+  alreadyCorrect: number;
+  fyersSourced: number;
+  unknownSource: number;
+  nullTick: number;
+  noEvidence: UpstoxTickSizeNoEvidenceRow[];
+  ambiguous: UpstoxTickSizeAmbiguousRow[];
+  mappingsNormalized: number;
+  byOldToNew: Record<string, number>;
+  byOldValue: Record<string, number>;
+  byNewValue: Record<string, number>;
+  beforeCountsByValue: Record<string, number>;
+  afterCountsByValue: Record<string, number>;
+  beforeCountsBySource: Record<string, number>;
+  problems: Array<{ check: string; detail: Record<string, unknown> }>;
+  explicitResolutionResolved: number;
+  explicitResolutionChecksum: string | null;
+}
+
+interface TickDecimalParts { negative: boolean; digits: string; exp10: number }
+
+function parseTickDecimal(value: unknown): TickDecimalParts | null {
+  let text: string;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    text = String(value);
+  } else if (typeof value === "string") {
+    text = value.trim();
+  } else {
+    return null;
+  }
+  const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (!m || (!m[2] && !m[3])) return null;
+  const intPart = m[2] ?? "";
+  const fracPart = m[3] ?? "";
+  let exp10 = (m[4] ? Number(m[4]) : 0) - fracPart.length;
+  let digits = intPart + fracPart;
+  digits = digits.replace(/^0+/, "");
+  if (!digits) return { negative: false, digits: "0", exp10: 0 };
+  const trailing = /0+$/.exec(digits);
+  if (trailing) {
+    exp10 += trailing[0].length;
+    digits = digits.slice(0, digits.length - trailing[0].length);
+  }
+  return { negative: m[1] === "-", digits, exp10 };
+}
+
+function renderTickDecimal(parts: TickDecimalParts): string {
+  if (parts.digits === "0") return "0";
+  const sign = parts.negative ? "-" : "";
+  const { digits, exp10 } = parts;
+  if (exp10 >= 0) return `${sign}${digits}${"0".repeat(exp10)}`;
+  const point = digits.length + exp10;
+  if (point > 0) return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+  return `${sign}0.${"0".repeat(-point)}${digits}`;
+}
+
+/** Exact normalized decimal string (no exponent, no redundant zeros), or null. */
+export function normalizeTickDecimalString(value: unknown): string | null {
+  const parts = parseTickDecimal(value);
+  return parts ? renderTickDecimal(parts) : null;
+}
+
+/** Exact decimal-point shift by `shift` places (negative = divide by 10^-shift). */
+export function shiftTickDecimalString(value: unknown, shift: number): string | null {
+  const parts = parseTickDecimal(value);
+  if (!parts) return null;
+  return renderTickDecimal({ ...parts, exp10: parts.exp10 + shift });
+}
+
+/** Upstox paise -> rupees as an exact decimal string (5->"0.05", 0.25->"0.0025"). */
+export function paiseToRupeesDecimalString(value: unknown): string | null {
+  return shiftTickDecimalString(value, -2);
+}
+
+/**
+ * Owner-approved explicit resolution for ambiguous Upstox tick rows.
+ * An external, versioned, checksummed JSON file (same pattern as the
+ * taxonomy seed / mapping-transition / expiry-retirement artifacts:
+ * `checksum` is `sha256:<hex>` over JSON.stringify of the canonical
+ * payload without the checksum key, fixed key order). It lists, per
+ * row, the exact DB state that was reviewed (canonical id, Upstox and
+ * FYERS native identifiers, stored tick, Upstox derivativeAttributes
+ * tickSize, FYERS derivativeAttributes tickSize, target tick) plus a
+ * per-row reason. It is NOT a heuristic: the correction only converts
+ * a listed ambiguous row when every listed field exactly matches the
+ * current DB state, and STOPs (fail-closed, no writes) on any mismatch
+ * or any unlisted ambiguous row. Unlisted rows are never converted.
+ */
+export const SUPPORTED_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_VERSION = 1;
+
+export interface UpstoxTickAmbiguousResolutionRow {
+  canonicalId: string;
+  nativeIdentifiers: string[];
+  fyersNativeIdentifiers: string[];
+  storedTickSize: string;
+  upstoxTickSize: string;
+  fyersTickSize: string;
+  targetTickSize: string;
+  reason: string;
+}
+
+export interface UpstoxTickAmbiguousResolutionFile {
+  version: number;
+  generatedAt: string;
+  basis: string;
+  counts: { rows: number };
+  rows: UpstoxTickAmbiguousResolutionRow[];
+  checksum: string;
+}
+
+export class UpstoxTickAmbiguousResolutionError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "UpstoxTickAmbiguousResolutionError";
+    this.code = code;
+  }
+}
+
+function failUpstoxTickAmbiguousResolution(code: string, message: string): never {
+  throw new UpstoxTickAmbiguousResolutionError(code, message);
+}
+
+const UPSTOX_TICK_AMBIGUOUS_RESOLUTION_CHECKSUM_RE = /^sha256:[0-9a-f]{64}$/;
+const UPSTOX_TICK_AMBIGUOUS_RESOLUTION_KEYS = new Set(["version", "generatedAt", "basis", "counts", "rows", "checksum"]);
+const UPSTOX_TICK_AMBIGUOUS_RESOLUTION_ROW_KEYS = new Set([
+  "canonicalId", "nativeIdentifiers", "fyersNativeIdentifiers",
+  "storedTickSize", "upstoxTickSize", "fyersTickSize", "targetTickSize", "reason"
+]);
+
+/** SHA-256 (hex) over the UTF-8 of JSON.stringify(payload without the checksum key). */
+export function computeUpstoxTickAmbiguousResolutionChecksum(payloadWithoutChecksum: unknown): string {
+  const hex = createHash("sha256").update(JSON.stringify(payloadWithoutChecksum), "utf8").digest("hex");
+  return `sha256:${hex}`;
+}
+
+function canonicalUpstoxTickAmbiguousResolutionRow(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    canonicalId: raw.canonicalId,
+    nativeIdentifiers: raw.nativeIdentifiers,
+    fyersNativeIdentifiers: raw.fyersNativeIdentifiers,
+    storedTickSize: raw.storedTickSize,
+    upstoxTickSize: raw.upstoxTickSize,
+    fyersTickSize: raw.fyersTickSize,
+    targetTickSize: raw.targetTickSize,
+    reason: raw.reason
+  };
+}
+
+/** Canonical payload (fixed key order) used for checksum computation and verification. */
+function canonicalUpstoxTickAmbiguousResolutionPayload(raw: Record<string, unknown>): Record<string, unknown> {
+  const rows = Array.isArray(raw.rows)
+    ? raw.rows.map((r) => (r && typeof r === "object" && !Array.isArray(r) ? canonicalUpstoxTickAmbiguousResolutionRow(r as Record<string, unknown>) : r))
+    : raw.rows;
+  const counts = raw.counts && typeof raw.counts === "object" && !Array.isArray(raw.counts)
+    ? { rows: (raw.counts as Record<string, unknown>).rows }
+    : raw.counts;
+  return {
+    version: raw.version,
+    generatedAt: raw.generatedAt,
+    basis: raw.basis,
+    counts,
+    rows
+  };
+}
+
+function reqUpstoxTickResolutionString(obj: Record<string, unknown>, field: string, ctx: string): string {
+  const value = obj[field];
+  if (typeof value !== "string" || value.trim().length === 0) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: field "${field}" must be a non-empty string`);
+  }
+  return value as string;
+}
+
+function reqNormalizedTickString(obj: Record<string, unknown>, field: string, ctx: string): string {
+  const value = reqUpstoxTickResolutionString(obj, field, ctx);
+  const normalized = normalizeTickDecimalString(value);
+  if (normalized === null || normalized !== value || normalized === "0" || normalized.startsWith("-")) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: field "${field}" must be a normalized positive decimal string (got "${value}")`);
+  }
+  return value;
+}
+
+function reqNativeIdentifierList(obj: Record<string, unknown>, field: string, ctx: string): string[] {
+  const value = obj[field];
+  if (!Array.isArray(value) || value.length === 0) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: field "${field}" must be a non-empty array`);
+  }
+  const out: string[] = [];
+  for (const item of value as unknown[]) {
+    if (typeof item !== "string" || item.trim().length === 0) {
+      failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: field "${field}" must contain only non-empty strings`);
+    }
+    if (out.includes(item as string)) {
+      failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: field "${field}" contains duplicate "${item as string}"`);
+    }
+    out.push(item as string);
+  }
+  return out;
+}
+
+function validateUpstoxTickAmbiguousResolutionRecord(parsed: unknown): UpstoxTickAmbiguousResolutionFile {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", "Resolution file must contain a JSON object");
+  }
+  const record = parsed as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!UPSTOX_TICK_AMBIGUOUS_RESOLUTION_KEYS.has(key)) {
+      failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `resolution: unknown field "${key}"`);
+    }
+  }
+  const checksum = record.checksum;
+  if (typeof checksum !== "string" || !UPSTOX_TICK_AMBIGUOUS_RESOLUTION_CHECKSUM_RE.test(checksum)) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", 'Resolution field "checksum" must be a "sha256:<64 hex>" string');
+  }
+  const computed = computeUpstoxTickAmbiguousResolutionChecksum(canonicalUpstoxTickAmbiguousResolutionPayload(record));
+  if (computed !== checksum) {
+    failUpstoxTickAmbiguousResolution("CHECKSUM_MISMATCH", `Resolution checksum mismatch: file declares ${checksum}, computed ${computed}`);
+  }
+  if (record.version !== SUPPORTED_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_VERSION) {
+    failUpstoxTickAmbiguousResolution(
+      "UNSUPPORTED_VERSION",
+      `Unsupported Upstox tick ambiguous-resolution version: ${JSON.stringify(record.version)} (supported: ${SUPPORTED_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_VERSION})`
+    );
+  }
+  const generatedAt = reqUpstoxTickResolutionString(record, "generatedAt", "resolution");
+  if (!isIsoUtc(generatedAt)) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `resolution: generatedAt "${generatedAt}" must be an ISO-8601 UTC timestamp`);
+  }
+  const basis = reqUpstoxTickResolutionString(record, "basis", "resolution");
+  if (!record.counts || typeof record.counts !== "object" || Array.isArray(record.counts)) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", 'Resolution field "counts" must be an object');
+  }
+  const declaredRows = (record.counts as Record<string, unknown>).rows;
+  if (typeof declaredRows !== "number" || !Number.isInteger(declaredRows) || declaredRows < 0) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", 'Resolution field "counts.rows" must be a non-negative integer');
+  }
+  if (!Array.isArray(record.rows)) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", 'Resolution field "rows" must be an array');
+  }
+  if (declaredRows !== record.rows.length) {
+    failUpstoxTickAmbiguousResolution("COUNTS_MISMATCH", `Resolution counts.rows ${declaredRows} does not match rows length ${record.rows.length}`);
+  }
+  const rows: UpstoxTickAmbiguousResolutionRow[] = [];
+  const seenCanonical = new Set<string>();
+  const seenUpstoxNative = new Set<string>();
+  record.rows.forEach((rawRow: unknown, i: number) => {
+    const ctx = `rows[${i}]`;
+    if (!rawRow || typeof rawRow !== "object" || Array.isArray(rawRow)) {
+      failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx} must be an object`);
+    }
+    const rowRecord = rawRow as Record<string, unknown>;
+    for (const key of Object.keys(rowRecord)) {
+      if (!UPSTOX_TICK_AMBIGUOUS_RESOLUTION_ROW_KEYS.has(key)) {
+        failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: unknown field "${key}"`);
+      }
+    }
+    const canonicalId = reqUpstoxTickResolutionString(rowRecord, "canonicalId", ctx);
+    const nativeIdentifiers = reqNativeIdentifierList(rowRecord, "nativeIdentifiers", ctx);
+    const fyersNativeIdentifiers = reqNativeIdentifierList(rowRecord, "fyersNativeIdentifiers", ctx);
+    const storedTickSize = reqNormalizedTickString(rowRecord, "storedTickSize", ctx);
+    const upstoxTickSize = reqNormalizedTickString(rowRecord, "upstoxTickSize", ctx);
+    const fyersTickSize = reqNormalizedTickString(rowRecord, "fyersTickSize", ctx);
+    const targetTickSize = reqNormalizedTickString(rowRecord, "targetTickSize", ctx);
+    const reason = reqUpstoxTickResolutionString(rowRecord, "reason", ctx);
+    const expectedTarget = paiseToRupeesDecimalString(upstoxTickSize);
+    if (targetTickSize !== expectedTarget) {
+      failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: targetTickSize "${targetTickSize}" must equal Upstox tickSize/100 "${expectedTarget}"`);
+    }
+    if (targetTickSize !== fyersTickSize) {
+      failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: targetTickSize "${targetTickSize}" must equal FYERS tickSize "${fyersTickSize}"`);
+    }
+    if (seenCanonical.has(canonicalId)) {
+      failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: duplicate canonicalId "${canonicalId}"`);
+    }
+    seenCanonical.add(canonicalId);
+    for (const native of nativeIdentifiers) {
+      if (seenUpstoxNative.has(native)) {
+        failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `${ctx}: duplicate Upstox nativeIdentifier "${native}"`);
+      }
+      seenUpstoxNative.add(native);
+    }
+    rows.push({ canonicalId, nativeIdentifiers, fyersNativeIdentifiers, storedTickSize, upstoxTickSize, fyersTickSize, targetTickSize, reason });
+  });
+  return {
+    version: record.version as number,
+    generatedAt,
+    basis,
+    counts: { rows: declaredRows },
+    rows,
+    checksum
+  };
+}
+
+/** Parses and structurally validates resolution file text (checksum first). */
+export function parseUpstoxTickAmbiguousResolution(raw: string): UpstoxTickAmbiguousResolutionFile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `Resolution file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return validateUpstoxTickAmbiguousResolutionRecord(parsed);
+}
+
+/** Validates a parsed resolution object (checksum first). */
+export function validateUpstoxTickAmbiguousResolutionObject(value: unknown): UpstoxTickAmbiguousResolutionFile {
+  return validateUpstoxTickAmbiguousResolutionRecord(value);
+}
+
+/** Loads and validates a resolution file from disk. */
+export function loadUpstoxTickAmbiguousResolutionFromFile(path: string): UpstoxTickAmbiguousResolutionFile {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    failUpstoxTickAmbiguousResolution("INVALID_RESOLUTION", `Cannot read Upstox tick ambiguous-resolution file "${path}": ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return parseUpstoxTickAmbiguousResolution(text!);
+}
+
+/** Builds a checksummed resolution file from rows (generator output). Rows and native lists are sorted for determinism. */
+export function buildUpstoxTickAmbiguousResolution(args: {
+  generatedAt: string;
+  basis: string;
+  rows: UpstoxTickAmbiguousResolutionRow[];
+}): UpstoxTickAmbiguousResolutionFile {
+  const rows = [...args.rows]
+    .sort((a, b) => (a.canonicalId < b.canonicalId ? -1 : a.canonicalId > b.canonicalId ? 1 : 0))
+    .map((r) => ({
+      canonicalId: r.canonicalId,
+      nativeIdentifiers: [...new Set(r.nativeIdentifiers)].sort(),
+      fyersNativeIdentifiers: [...new Set(r.fyersNativeIdentifiers)].sort(),
+      storedTickSize: normalizeTickDecimalString(r.storedTickSize) ?? r.storedTickSize,
+      upstoxTickSize: normalizeTickDecimalString(r.upstoxTickSize) ?? r.upstoxTickSize,
+      fyersTickSize: normalizeTickDecimalString(r.fyersTickSize) ?? r.fyersTickSize,
+      targetTickSize: normalizeTickDecimalString(r.targetTickSize) ?? r.targetTickSize,
+      reason: r.reason
+    }));
+  const payload: Record<string, unknown> = {
+    version: SUPPORTED_UPSTOX_TICK_AMBIGUOUS_RESOLUTION_VERSION,
+    generatedAt: args.generatedAt,
+    basis: args.basis,
+    counts: { rows: rows.length },
+    rows
+  };
+  return { ...payload, rows, checksum: computeUpstoxTickAmbiguousResolutionChecksum(payload) } as UpstoxTickAmbiguousResolutionFile;
+}
+
+function resolveUpstoxTickAmbiguousResolutionInput(
+  input: string | UpstoxTickAmbiguousResolutionFile
+): UpstoxTickAmbiguousResolutionFile {
+  if (typeof input === "string") return loadUpstoxTickAmbiguousResolutionFromFile(input);
+  return validateUpstoxTickAmbiguousResolutionRecord(input);
+}
+
+function parseJsonObjectTick(text: string | null | undefined): Record<string, unknown> | null {
+  if (text == null || text === "") return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+function tickEvidenceValues(...values: unknown[]): string[] {
+  const out: string[] = [];
+  for (const v of values) {
+    if (v === undefined || v === null) continue;
+    const n = normalizeTickDecimalString(v);
+    if (n !== null && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+export function planUpstoxTickSizeCorrection(sqlite: Database, opts: UpstoxTickSizeCorrectionPlanOptions = {}): UpstoxTickSizeCorrectionPlan {
+  // Structural/checksum/version validation of an explicit resolution
+  // throws before any DB work (fail-closed); DB-state exact-match
+  // validation below is collected into `problems` so a real run STOPs
+  // via the existing validation-failed path and a dry run reports it.
+  const resolutionFile = opts.explicitResolution !== undefined
+    ? resolveUpstoxTickAmbiguousResolutionInput(opts.explicitResolution)
+    : null;
+  const problems: Array<{ check: string; detail: Record<string, unknown> }> = [];
+  const empty: UpstoxTickSizeCorrectionPlan = {
+    totalContracts: 0, convertible: [], alreadyCorrect: 0, fyersSourced: 0,
+    unknownSource: 0, nullTick: 0, noEvidence: [], ambiguous: [],
+    byOldToNew: {}, byOldValue: {}, projectedByValue: {},
+    beforeCountsByValue: {}, beforeCountsBySource: {},
+    mappingsToNormalize: [], problems, explicitResolution: null
+  };
+  if (!tableExists0012(sqlite, "derivative_contracts") || !tableExists0012(sqlite, "canonical_instruments")
+    || !tableExists0012(sqlite, "provider_instrument_mappings") || !tableExists0012(sqlite, "app_meta")) {
+    return empty;
+  }
+
+  const integrityRows = sqlite.query("PRAGMA integrity_check").all() as Row0012[];
+  const integrityValues = integrityRows.map((r) => String(Object.values(r)[0] ?? ""));
+  if (!(integrityValues.length === 1 && integrityValues[0] === "ok")) {
+    problems.push({ check: "integrity_check", detail: { values: integrityValues } });
+  }
+  const fkRows = sqlite.query("PRAGMA foreign_key_check").all() as Row0012[];
+  if (fkRows.length > 0) problems.push({ check: "foreign_key_check", detail: { count: fkRows.length } });
+
+  const contracts = sqlite.query(`
+    SELECT dc.canonical_id, dc.tick_size, dc.contract_source, dc.supplemental_meta_json,
+           ci.source_meta_json AS canonical_source_meta_json, ci.provenance_json AS canonical_provenance_json
+    FROM derivative_contracts dc
+    JOIN canonical_instruments ci ON ci.canonical_id = dc.canonical_id
+    ORDER BY dc.canonical_id
+  `).all() as Row0012[];
+
+  const upstoxMappingsByCanonical = new Map<string, Row0012[]>();
+  for (const r of sqlite.query("SELECT id, canonical_id, source_meta_json FROM provider_instrument_mappings WHERE provider = 'UPSTOX' ORDER BY id").all() as Row0012[]) {
+    const cid = String(r.canonical_id);
+    if (!upstoxMappingsByCanonical.has(cid)) upstoxMappingsByCanonical.set(cid, []);
+    upstoxMappingsByCanonical.get(cid)!.push(r);
+  }
+  const fyersDaByCanonical = new Map<string, string[]>();
+  for (const r of sqlite.query("SELECT canonical_id, source_meta_json FROM provider_instrument_mappings WHERE provider = 'FYERS'").all() as Row0012[]) {
+    const meta = parseJsonObjectTick(r.source_meta_json as string | null);
+    const da = meta?.derivativeAttributes as Record<string, unknown> | undefined;
+    const vals = tickEvidenceValues(da?.tickSize);
+    if (vals.length === 0) continue;
+    const cid = String(r.canonical_id);
+    const existing = fyersDaByCanonical.get(cid) ?? [];
+    for (const v of vals) if (!existing.includes(v)) existing.push(v);
+    fyersDaByCanonical.set(cid, existing);
+  }
+
+  const plan: UpstoxTickSizeCorrectionPlan = { ...empty, problems, totalContracts: contracts.length };
+
+  for (const row of contracts) {
+    const canonicalId = String(row.canonical_id);
+    const storedRaw = row.tick_size as string | null;
+    const contractSource = (row.contract_source as string | null) ?? null;
+    const bySourceKey = contractSource ?? "(null)";
+    plan.beforeCountsBySource[bySourceKey] = (plan.beforeCountsBySource[bySourceKey] ?? 0) + 1;
+    if (storedRaw != null) {
+      plan.beforeCountsByValue[storedRaw] = (plan.beforeCountsByValue[storedRaw] ?? 0) + 1;
+      plan.byOldValue[storedRaw] = (plan.byOldValue[storedRaw] ?? 0) + 1;
+    }
+    if (storedRaw == null || String(storedRaw).trim() === "") { plan.nullTick += 1; continue; }
+
+    const stored = normalizeTickDecimalString(storedRaw);
+    if (stored === null || stored === "0" || stored.startsWith("-")) {
+      plan.ambiguous.push({ canonicalId, tickSize: storedRaw, contractSource, rawPaise: null, evidenceKind: null, reason: "invalid_stored_tick_size" });
+      continue;
+    }
+
+    const canonicalMeta = parseJsonObjectTick(row.canonical_source_meta_json as string | null);
+    const supplementalMeta = parseJsonObjectTick(row.supplemental_meta_json as string | null);
+    const canonicalProvenance = parseJsonObjectTick(row.canonical_provenance_json as string | null);
+    const provenanceUpstox = canonicalProvenance?.provider === "UPSTOX" || canonicalProvenance?.source === "UPSTOX_BOD_MASTER";
+
+    if (contractSource === "FYERS_SYMBOL_MASTER") { plan.fyersSourced += 1; continue; }
+    const isCandidate = contractSource === "UPSTOX_BOD_MASTER" || (contractSource == null && provenanceUpstox);
+    if (!isCandidate) { plan.unknownSource += 1; continue; }
+
+    const mappings = upstoxMappingsByCanonical.get(canonicalId) ?? [];
+    const mappingMetas = mappings.map((m) => ({ row: m, meta: parseJsonObjectTick(m.source_meta_json as string | null) }));
+    const rawValues = tickEvidenceValues(
+      canonicalMeta?.tick_size_raw,
+      supplementalMeta?.tick_size_raw,
+      ...mappingMetas.map((x) => x.meta?.tick_size_raw)
+    );
+    const daValues = tickEvidenceValues(
+      ...mappingMetas.map((x) => (x.meta?.derivativeAttributes as Record<string, unknown> | undefined)?.tickSize)
+    );
+
+    let rawPaise: string | null = null;
+    let evidenceKind: "tick_size_raw" | "derivativeAttributes" | null = null;
+    if (rawValues.length > 1) {
+      plan.ambiguous.push({ canonicalId, tickSize: storedRaw, contractSource, rawPaise: rawValues[0] ?? null, evidenceKind: "tick_size_raw", reason: "conflicting_tick_size_raw_evidence" });
+      continue;
+    }
+    if (rawValues.length === 1) {
+      rawPaise = rawValues[0]!;
+      evidenceKind = "tick_size_raw";
+      const rupees = paiseToRupeesDecimalString(rawPaise)!;
+      if (daValues.some((da) => da !== rawPaise && da !== rupees)) {
+        plan.ambiguous.push({ canonicalId, tickSize: storedRaw, contractSource, rawPaise, evidenceKind, reason: "derivativeAttributes_conflicts_with_tick_size_raw" });
+        continue;
+      }
+    } else if (daValues.length > 1) {
+      plan.ambiguous.push({ canonicalId, tickSize: storedRaw, contractSource, rawPaise: daValues[0] ?? null, evidenceKind: "derivativeAttributes", reason: "conflicting_derivativeAttributes_evidence" });
+      continue;
+    } else if (daValues.length === 1) {
+      rawPaise = daValues[0]!;
+      evidenceKind = "derivativeAttributes";
+      // Da-only fallback disambiguation: if a FYERS mapping records the
+      // same numeric tickSize, the Upstox value may already be rupees
+      // (post-fix imports carry tick_size_raw, so this only fires on
+      // genuinely ambiguous data) — fail closed instead of guessing.
+      const fyersDa = fyersDaByCanonical.get(canonicalId) ?? [];
+      if (fyersDa.includes(rawPaise) && stored === rawPaise) {
+        plan.ambiguous.push({ canonicalId, tickSize: storedRaw, contractSource, rawPaise, evidenceKind, reason: "derivativeAttributes_ambiguous_rupees_or_paise" });
+        continue;
+      }
+    } else {
+      plan.noEvidence.push({ canonicalId, tickSize: storedRaw, contractSource, reason: "no_upstox_raw_evidence" });
+      continue;
+    }
+
+    const rupees = paiseToRupeesDecimalString(rawPaise)!;
+    if (stored === rupees) { plan.alreadyCorrect += 1; continue; }
+    if (stored !== rawPaise) {
+      plan.ambiguous.push({ canonicalId, tickSize: storedRaw, contractSource, rawPaise, evidenceKind, reason: "stored_matches_neither_raw_nor_raw_div_100" });
+      continue;
+    }
+
+    // Provably paise: stored == rawPaise, Upstox-sourced.
+    plan.convertible.push({ canonicalId, oldTickSize: storedRaw, newTickSize: rupees, rawPaise: rawPaise!, evidenceKind: evidenceKind!, contractSource });
+    const pairKey = `${storedRaw}->${rupees}`;
+    plan.byOldToNew[pairKey] = (plan.byOldToNew[pairKey] ?? 0) + 1;
+    for (const { row: mRow, meta } of mappingMetas) {
+      const daObj = meta?.derivativeAttributes as Record<string, unknown> | undefined;
+      if (!meta || !daObj || daObj.tickSize === undefined) continue;
+      const daNorm = normalizeTickDecimalString(daObj.tickSize);
+      if (daNorm !== rawPaise) continue; // already rupees (or checked above)
+      const newDaValue = typeof daObj.tickSize === "number" ? Number(rupees) : rupees;
+      const newMeta = { ...meta, derivativeAttributes: { ...daObj, tickSize: newDaValue } };
+      plan.mappingsToNormalize.push({ mappingId: Number(mRow.id), canonicalId, newSourceMetaJson: JSON.stringify(newMeta) });
+    }
+  }
+
+  if (resolutionFile) {
+    let resolvedCount = 0;
+    const arraysEqual = (a: string[], b: string[]): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+    for (const row of resolutionFile.rows) {
+      const ambIndex = plan.ambiguous.findIndex((a) => a.canonicalId === row.canonicalId);
+      if (ambIndex === -1) {
+        problems.push({
+          check: "explicit_resolution_row_not_ambiguous",
+          detail: {
+            canonicalId: row.canonicalId, storedTickSize: row.storedTickSize,
+            upstoxTickSize: row.upstoxTickSize, fyersTickSize: row.fyersTickSize, targetTickSize: row.targetTickSize
+          }
+        });
+        continue;
+      }
+      const amb = plan.ambiguous[ambIndex]!;
+      const upMappings = sqlite.query(
+        "SELECT id, native_identifier, source_meta_json FROM provider_instrument_mappings WHERE provider = 'UPSTOX' AND canonical_id = ? ORDER BY native_identifier, id"
+      ).all(row.canonicalId) as Row0012[];
+      const fyMappings = sqlite.query(
+        "SELECT id, native_identifier, source_meta_json FROM provider_instrument_mappings WHERE provider = 'FYERS' AND canonical_id = ? ORDER BY native_identifier, id"
+      ).all(row.canonicalId) as Row0012[];
+      const dbUpNatives = [...new Set(upMappings.map((m) => String(m.native_identifier)))].sort();
+      const dbFyNatives = [...new Set(fyMappings.map((m) => String(m.native_identifier)))].sort();
+      const dbUpDa = tickEvidenceValues(...upMappings.map((m) => {
+        const meta = parseJsonObjectTick(m.source_meta_json as string | null);
+        return (meta?.derivativeAttributes as Record<string, unknown> | undefined)?.tickSize;
+      }));
+      const dbFyDa = tickEvidenceValues(...fyMappings.map((m) => {
+        const meta = parseJsonObjectTick(m.source_meta_json as string | null);
+        return (meta?.derivativeAttributes as Record<string, unknown> | undefined)?.tickSize;
+      }));
+      const mismatches: string[] = [];
+      if (!arraysEqual(dbUpNatives, [...row.nativeIdentifiers].sort())) mismatches.push("nativeIdentifiers");
+      if (!arraysEqual(dbFyNatives, [...row.fyersNativeIdentifiers].sort())) mismatches.push("fyersNativeIdentifiers");
+      if (amb.tickSize !== row.storedTickSize) mismatches.push("storedTickSize");
+      if (!(dbUpDa.length === 1 && dbUpDa[0] === row.upstoxTickSize)) mismatches.push("upstoxTickSize");
+      if (!(dbFyDa.length === 1 && dbFyDa[0] === row.fyersTickSize)) mismatches.push("fyersTickSize");
+      if (row.targetTickSize !== paiseToRupeesDecimalString(row.upstoxTickSize)) mismatches.push("targetTickSize");
+      if (amb.rawPaise !== null && amb.rawPaise !== row.upstoxTickSize) mismatches.push("rawPaise");
+      if (mismatches.length > 0) {
+        problems.push({
+          check: "explicit_resolution_mismatch",
+          detail: {
+            canonicalId: row.canonicalId,
+            mismatches,
+            expected: {
+              nativeIdentifiers: row.nativeIdentifiers, fyersNativeIdentifiers: row.fyersNativeIdentifiers,
+              storedTickSize: row.storedTickSize, upstoxTickSize: row.upstoxTickSize,
+              fyersTickSize: row.fyersTickSize, targetTickSize: row.targetTickSize
+            },
+            actual: {
+              nativeIdentifiers: dbUpNatives, fyersNativeIdentifiers: dbFyNatives,
+              storedTickSize: amb.tickSize, upstoxTickSize: dbUpDa, fyersTickSize: dbFyDa, rawPaise: amb.rawPaise
+            }
+          }
+        });
+        continue;
+      }
+      // Exact match: resolve this ambiguous row exactly as listed.
+      plan.ambiguous.splice(ambIndex, 1);
+      resolvedCount += 1;
+      plan.convertible.push({
+        canonicalId: row.canonicalId, oldTickSize: row.storedTickSize, newTickSize: row.targetTickSize,
+        rawPaise: row.upstoxTickSize, evidenceKind: "explicit_resolution", contractSource: amb.contractSource
+      });
+      const pairKey = `${row.storedTickSize}->${row.targetTickSize}`;
+      plan.byOldToNew[pairKey] = (plan.byOldToNew[pairKey] ?? 0) + 1;
+      for (const mRow of upMappings) {
+        const meta = parseJsonObjectTick(mRow.source_meta_json as string | null);
+        const daObj = meta?.derivativeAttributes as Record<string, unknown> | undefined;
+        if (!meta || !daObj || daObj.tickSize === undefined) continue;
+        const daNorm = normalizeTickDecimalString(daObj.tickSize);
+        if (daNorm !== row.upstoxTickSize) continue;
+        const newDaValue = typeof daObj.tickSize === "number" ? Number(row.targetTickSize) : row.targetTickSize;
+        const newMeta = { ...meta, derivativeAttributes: { ...daObj, tickSize: newDaValue } };
+        plan.mappingsToNormalize.push({ mappingId: Number(mRow.id), canonicalId: row.canonicalId, newSourceMetaJson: JSON.stringify(newMeta) });
+      }
+    }
+    plan.convertible.sort((a, b) => (a.canonicalId < b.canonicalId ? -1 : a.canonicalId > b.canonicalId ? 1 : 0));
+    plan.explicitResolution = {
+      version: resolutionFile.version, checksum: resolutionFile.checksum,
+      rows: resolutionFile.rows.length, resolved: resolvedCount
+    };
+  }
+
+  plan.projectedByValue = { ...plan.beforeCountsByValue };
+  for (const c of plan.convertible) {
+    plan.projectedByValue[c.oldTickSize] = (plan.projectedByValue[c.oldTickSize] ?? 0) - 1;
+    if (plan.projectedByValue[c.oldTickSize] === 0) delete plan.projectedByValue[c.oldTickSize];
+    plan.projectedByValue[c.newTickSize] = (plan.projectedByValue[c.newTickSize] ?? 0) + 1;
+  }
+  for (const a of plan.ambiguous) {
+    problems.push({ check: "ambiguous_row", detail: { canonicalId: a.canonicalId, tickSize: a.tickSize, contractSource: a.contractSource, rawPaise: a.rawPaise, evidenceKind: a.evidenceKind, reason: a.reason } });
+  }
+  return plan;
+}
+
+export function repairUpstoxTickSizePaise(sqlite: Database, opts: UpstoxTickSizeCorrectionOptions = {}): UpstoxTickSizeCorrectionResult {
+  const dryRun = opts.dryRun === true;
+  const baseResult = (over: Partial<UpstoxTickSizeCorrectionResult>): UpstoxTickSizeCorrectionResult => ({
+    skipped: false, reason: null, dryRun, marker: null,
+    totalContracts: 0, convertible: 0, wouldChange: [],
+    alreadyCorrect: 0, fyersSourced: 0, unknownSource: 0, nullTick: 0,
+    noEvidence: [], ambiguous: [], mappingsNormalized: 0,
+    byOldToNew: {}, byOldValue: {}, byNewValue: {},
+    beforeCountsByValue: {}, afterCountsByValue: {}, beforeCountsBySource: {},
+    problems: [], explicitResolutionResolved: 0, explicitResolutionChecksum: null, ...over
+  });
+
+  if (!tableExists0012(sqlite, "derivative_contracts") || !tableExists0012(sqlite, "canonical_instruments")
+    || !tableExists0012(sqlite, "provider_instrument_mappings") || !tableExists0012(sqlite, "app_meta")) {
+    return baseResult({ skipped: true, reason: "no-tables" });
+  }
+
+  const markerRow = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(UPSTOX_TICK_SIZE_CORRECTION_MARKER_KEY) as { value: string } | null;
+  if (markerRow) {
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(markerRow.value) as unknown; } catch { parsed = markerRow.value; }
+    return baseResult({ skipped: true, reason: "marker-exists", marker: parsed });
+  }
+
+  const plan = planUpstoxTickSizeCorrection(sqlite, opts.explicitResolution !== undefined ? { explicitResolution: opts.explicitResolution } : {});
+  const planResult = (over: Partial<UpstoxTickSizeCorrectionResult>): UpstoxTickSizeCorrectionResult => baseResult({
+    totalContracts: plan.totalContracts,
+    convertible: plan.convertible.length,
+    wouldChange: plan.convertible,
+    alreadyCorrect: plan.alreadyCorrect,
+    fyersSourced: plan.fyersSourced,
+    unknownSource: plan.unknownSource,
+    nullTick: plan.nullTick,
+    noEvidence: plan.noEvidence,
+    ambiguous: plan.ambiguous,
+    byOldToNew: plan.byOldToNew,
+    byOldValue: plan.byOldValue,
+    byNewValue: plan.projectedByValue,
+    beforeCountsByValue: plan.beforeCountsByValue,
+    afterCountsByValue: plan.projectedByValue,
+    beforeCountsBySource: plan.beforeCountsBySource,
+    problems: plan.problems,
+    explicitResolutionResolved: plan.explicitResolution?.resolved ?? 0,
+    explicitResolutionChecksum: plan.explicitResolution?.checksum ?? null,
+    ...over
+  });
+
+  if (dryRun) {
+    // Report the planned mapping count (not 0): dry-run writes nothing,
+    // but callers must see how many mappings a real run would normalize.
+    return planResult({ skipped: false, reason: "dry-run", mappingsNormalized: plan.mappingsToNormalize.length });
+  }
+
+  if (plan.problems.length > 0) {
+    const err = new Error(`UPSTOX_TICK_SIZE_CORRECTION_VALIDATION_FAILED: ${plan.problems.length} issue(s)`);
+    (err as Error & { code?: string; problems?: unknown }).code = "UPSTOX_TICK_SIZE_CORRECTION_VALIDATION_FAILED";
+    (err as Error & { code?: string; problems?: unknown }).problems = plan.problems;
+    throw err;
+  }
+
+  if (plan.convertible.length === 0 && plan.mappingsToNormalize.length === 0) {
+    // Nothing provably paise (fresh DB / already-rupee DB): no marker,
+    // mirroring repair0012's no-stale-rows behaviour, so a later
+    // pre-fix-shaped import would still be corrected. Post-fix imports
+    // carry tick_size_raw and classify as alreadyCorrect above.
+    return planResult({ skipped: true, reason: "no-convertible-rows" });
+  }
+
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    const markerInside = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(UPSTOX_TICK_SIZE_CORRECTION_MARKER_KEY) as { value: string } | null;
+    if (markerInside) {
+      sqlite.exec("ROLLBACK");
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(markerInside.value) as unknown; } catch { parsed = markerInside.value; }
+      return baseResult({ skipped: true, reason: "marker-exists", marker: parsed });
+    }
+
+    for (const c of plan.convertible) {
+      const n = runChanges0012(sqlite, "UPDATE derivative_contracts SET tick_size = ? WHERE canonical_id = ? AND tick_size = ?", [c.newTickSize, c.canonicalId, c.oldTickSize]);
+      if (n !== 1) throw Object.assign(new Error(`UPSTOX_TICK_SIZE_CORRECTION_UPDATE_FAILED: ${c.canonicalId}`), { code: "UPSTOX_TICK_SIZE_CORRECTION_UPDATE_FAILED" });
+    }
+    for (const m of plan.mappingsToNormalize) {
+      const n = runChanges0012(sqlite, "UPDATE provider_instrument_mappings SET source_meta_json = ? WHERE id = ?", [m.newSourceMetaJson, m.mappingId]);
+      if (n !== 1) throw Object.assign(new Error(`UPSTOX_TICK_SIZE_CORRECTION_MAPPING_UPDATE_FAILED: ${m.mappingId}`), { code: "UPSTOX_TICK_SIZE_CORRECTION_MAPPING_UPDATE_FAILED" });
+    }
+
+    opts.beforeCommit?.();
+
+    // --- In-transaction invariants (rollback on any breach) ---
+    const invariantFailures: string[] = [];
+    for (const c of plan.convertible) {
+      const row = sqlite.query("SELECT tick_size FROM derivative_contracts WHERE canonical_id = ?").get(c.canonicalId) as { tick_size: string } | null;
+      if (!row || row.tick_size !== c.newTickSize) invariantFailures.push(`tick_not_converted:${c.canonicalId}`);
+    }
+    const afterCountsByValue: Record<string, number> = {};
+    for (const r of sqlite.query("SELECT tick_size, COUNT(*) AS n FROM derivative_contracts GROUP BY tick_size").all() as Row0012[]) {
+      afterCountsByValue[String(r.tick_size)] = Number(r.n);
+    }
+    const projectedKeys = new Set([...Object.keys(plan.projectedByValue), ...Object.keys(afterCountsByValue)]);
+    for (const k of projectedKeys) {
+      if ((plan.projectedByValue[k] ?? 0) !== (afterCountsByValue[k] ?? 0)) invariantFailures.push(`counts_by_value:${k}`);
+    }
+    const totalAfter = countTable0012(sqlite, "derivative_contracts");
+    if (totalAfter !== plan.totalContracts) invariantFailures.push(`total_contracts=${totalAfter}!=${plan.totalContracts}`);
+    const fkAfter = sqlite.query("PRAGMA foreign_key_check").all() as Row0012[];
+    if (fkAfter.length > 0) invariantFailures.push(`foreign_key_check=${fkAfter.length}`);
+    if (invariantFailures.length > 0) {
+      throw Object.assign(new Error(`UPSTOX_TICK_SIZE_CORRECTION_INVARIANT_FAILED: ${invariantFailures.join("; ")}`), { code: "UPSTOX_TICK_SIZE_CORRECTION_INVARIANT_FAILED" });
+    }
+
+    const completedAt = opts.now ?? new Date().toISOString();
+    const updatedAtMs = opts.now ? (Number.isNaN(Date.parse(opts.now)) ? Date.now() : Date.parse(opts.now)) : Date.now();
+    const marker = {
+      version: 1,
+      correction: "upstox_tick_size_paise_to_rupees",
+      completedAt,
+      totalContracts: plan.totalContracts,
+      convertible: plan.convertible.length,
+      alreadyCorrect: plan.alreadyCorrect,
+      fyersSourced: plan.fyersSourced,
+      unknownSource: plan.unknownSource,
+      nullTick: plan.nullTick,
+      noEvidence: plan.noEvidence.length,
+      mappingsNormalized: plan.mappingsToNormalize.length,
+      byOldToNew: plan.byOldToNew,
+      beforeCountsByValue: plan.beforeCountsByValue,
+      afterCountsByValue,
+      beforeCountsBySource: plan.beforeCountsBySource,
+      ...(plan.explicitResolution ? { explicitResolution: plan.explicitResolution } : {})
+    };
+    runChanges0012(sqlite, "INSERT INTO app_meta(key, value, updated_at) VALUES (?, ?, ?)", [UPSTOX_TICK_SIZE_CORRECTION_MARKER_KEY, JSON.stringify(marker), updatedAtMs]);
+    sqlite.exec("COMMIT");
+    return planResult({ skipped: false, reason: null, marker, mappingsNormalized: plan.mappingsToNormalize.length, afterCountsByValue, byNewValue: afterCountsByValue });
+  } catch (e) {
+    try { sqlite.exec("ROLLBACK"); } catch { /* already rolled back */ }
+    throw e;
+  }
+}
+
+/**
+ * UPSTOX mapping derivativeAttributes.tickSize residue cleanup
+ * (forward-only, startup-idempotent, separate from the contract
+ * correction above): the contract correction only normalizes Upstox
+ * mappings on contracts it converts, so Upstox mappings on
+ * FYERS_SYMBOL_MASTER contracts (already rupee-valued, never converted
+ * by that pass) can still carry paise derivativeAttributes.tickSize
+ * (e.g. 5 / 1 while the contract tick is 0.05 / 0.01 rupees). This pass
+ * normalizes ONLY those mapping attributes, in one transaction under
+ * its own app_meta marker, and only with unambiguous evidence:
+ *  - DA == 100 x the canonical contract's rupee tick, or
+ *  - DA == the same mapping's preserved raw `tick_size_raw` (paise),
+ * and every other present evidence agrees on the same rupee target.
+ * Already-rupee DA (DA == contract tick, or DA == tick_size_raw/100)
+ * is never divided again. DA matching neither rule (or conflicting
+ * evidence) is reported as ambiguous and left unchanged; a real run
+ * does NOT stop on ambiguous residue (it is pre-existing), it reports
+ * counts. Assumes canonical contract ticks are rupee-valued, i.e. it
+ * runs after repairUpstoxTickSizePaise in runMigrations. Dry-run
+ * reports the planned count and writes nothing.
+ */
+export const UPSTOX_MAPPING_DA_RESIDUE_MARKER_KEY = "upstox_mapping_da_tick_size_residue_cleanup";
+
+export interface UpstoxMappingDaResidueCleanupOptions {
+  now?: string;
+  /** Report every mapping that would change, without writing anything. */
+  dryRun?: boolean;
+  /**
+   * Test/ops hook invoked inside the transaction after updates and
+   * before the marker insert/commit. Throwing rolls back the whole
+   * cleanup (used to prove rollback on forced failure).
+   */
+  beforeCommit?: () => void;
+}
+
+export type UpstoxMappingDaResidueEvidenceKind =
+  | "contract_tick_x100"
+  | "tick_size_raw"
+  | "contract_tick_x100_and_tick_size_raw";
+
+export interface UpstoxMappingDaResidueWouldChange {
+  mappingId: number;
+  canonicalId: string;
+  nativeIdentifier: string | null;
+  contractSource: string | null;
+  contractTickSize: string | null;
+  tickSizeRaw: string | null;
+  oldDaTickSize: string;
+  newDaTickSize: string;
+  evidenceKind: UpstoxMappingDaResidueEvidenceKind;
+}
+
+export interface UpstoxMappingDaResidueAmbiguousRow {
+  mappingId: number;
+  canonicalId: string;
+  nativeIdentifier: string | null;
+  contractSource: string | null;
+  contractTickSize: string | null;
+  daTickSize: string | null;
+  tickSizeRaw: string | null;
+  reason: string;
+}
+
+export interface UpstoxMappingDaResidueCleanupPlan {
+  totalUpstoxMappings: number;
+  convertible: UpstoxMappingDaResidueWouldChange[];
+  alreadyCorrect: number;
+  ambiguous: UpstoxMappingDaResidueAmbiguousRow[];
+  noDa: number;
+  noContract: number;
+  byOldToNew: Record<string, number>;
+  byContractSource: Record<string, number>;
+  mappingsToNormalize: Array<{ mappingId: number; canonicalId: string; newSourceMetaJson: string }>;
+  problems: Array<{ check: string; detail: Record<string, unknown> }>;
+}
+
+export interface UpstoxMappingDaResidueCleanupResult {
+  skipped: boolean;
+  reason: string | null;
+  dryRun: boolean;
+  marker: unknown;
+  totalUpstoxMappings: number;
+  convertible: number;
+  wouldChange: UpstoxMappingDaResidueWouldChange[];
+  alreadyCorrect: number;
+  ambiguous: UpstoxMappingDaResidueAmbiguousRow[];
+  noDa: number;
+  noContract: number;
+  /** Real run: mappings actually normalized. Dry-run: planned count. */
+  mappingsNormalized: number;
+  byOldToNew: Record<string, number>;
+  byContractSource: Record<string, number>;
+  problems: Array<{ check: string; detail: Record<string, unknown> }>;
+}
+
+export function planUpstoxMappingDaResidueCleanup(sqlite: Database): UpstoxMappingDaResidueCleanupPlan {
+  const problems: Array<{ check: string; detail: Record<string, unknown> }> = [];
+  const empty: UpstoxMappingDaResidueCleanupPlan = {
+    totalUpstoxMappings: 0, convertible: [], alreadyCorrect: 0, ambiguous: [],
+    noDa: 0, noContract: 0, byOldToNew: {}, byContractSource: {},
+    mappingsToNormalize: [], problems
+  };
+  if (!tableExists0012(sqlite, "derivative_contracts") || !tableExists0012(sqlite, "provider_instrument_mappings")
+    || !tableExists0012(sqlite, "app_meta")) {
+    return empty;
+  }
+
+  const integrityRows = sqlite.query("PRAGMA integrity_check").all() as Row0012[];
+  const integrityValues = integrityRows.map((r) => String(Object.values(r)[0] ?? ""));
+  if (!(integrityValues.length === 1 && integrityValues[0] === "ok")) {
+    problems.push({ check: "integrity_check", detail: { values: integrityValues } });
+  }
+  const fkRows = sqlite.query("PRAGMA foreign_key_check").all() as Row0012[];
+  if (fkRows.length > 0) problems.push({ check: "foreign_key_check", detail: { count: fkRows.length } });
+
+  const contractByCanonical = new Map<string, { tickSize: string | null; contractSource: string | null }>();
+  for (const r of sqlite.query("SELECT canonical_id, tick_size, contract_source FROM derivative_contracts").all() as Row0012[]) {
+    contractByCanonical.set(String(r.canonical_id), {
+      tickSize: (r.tick_size as string | null) ?? null,
+      contractSource: (r.contract_source as string | null) ?? null
+    });
+  }
+
+  const mappings = sqlite.query(
+    "SELECT id, canonical_id, native_identifier, source_meta_json FROM provider_instrument_mappings WHERE provider = 'UPSTOX' ORDER BY id"
+  ).all() as Row0012[];
+
+  const plan: UpstoxMappingDaResidueCleanupPlan = { ...empty, problems, totalUpstoxMappings: mappings.length };
+
+  for (const mRow of mappings) {
+    const mappingId = Number(mRow.id);
+    const canonicalId = String(mRow.canonical_id);
+    const nativeIdentifier = (mRow.native_identifier as string | null) ?? null;
+    const contract = contractByCanonical.get(canonicalId) ?? null;
+    if (!contract) plan.noContract += 1;
+    const contractSource = contract?.contractSource ?? null;
+    const contractTickRaw = contract?.tickSize ?? null;
+    const contractNorm = contractTickRaw != null && String(contractTickRaw).trim() !== ""
+      ? normalizeTickDecimalString(contractTickRaw)
+      : null;
+    const contractValid = contractNorm !== null && contractNorm !== "0" && !contractNorm.startsWith("-");
+    const contractTick = contractValid ? contractNorm : null;
+
+    const meta = parseJsonObjectTick(mRow.source_meta_json as string | null);
+    const daObj = meta?.derivativeAttributes as Record<string, unknown> | undefined;
+    const daValue = daObj && typeof daObj === "object" && !Array.isArray(daObj) ? daObj.tickSize : undefined;
+    if (daValue === undefined || daValue === null) { plan.noDa += 1; continue; }
+
+    const rawValue = meta?.tick_size_raw;
+    const rawPresent = rawValue !== undefined && rawValue !== null;
+    const rawNorm = rawPresent ? normalizeTickDecimalString(rawValue) : null;
+    const rawValid = rawNorm !== null && rawNorm !== "0" && !rawNorm.startsWith("-");
+    const rawTick = rawValid ? rawNorm : null;
+
+    const daNorm = normalizeTickDecimalString(daValue);
+    const ambiguous = (reason: string, daTickSize: string | null = daNorm) => {
+      plan.ambiguous.push({
+        mappingId, canonicalId, nativeIdentifier, contractSource,
+        contractTickSize: contractTickRaw, daTickSize, tickSizeRaw: rawPresent ? String(rawValue) : null, reason
+      });
+    };
+
+    if (daNorm === null || daNorm === "0" || daNorm.startsWith("-")) {
+      ambiguous("invalid_derivativeAttributes_tickSize", typeof daValue === "string" || typeof daValue === "number" ? String(daValue) : null);
+      continue;
+    }
+    if (rawPresent && !rawValid) { ambiguous("invalid_tick_size_raw"); continue; }
+
+    const contractX100 = contractTick !== null ? shiftTickDecimalString(contractTick, 2) : null;
+    const rawRupees = rawTick !== null ? paiseToRupeesDecimalString(rawTick) : null;
+    const alreadyByContract = contractTick !== null && daNorm === contractTick;
+    const alreadyByRaw = rawRupees !== null && daNorm === rawRupees;
+    const ruleContract = contractX100 !== null && daNorm === contractX100;
+    const ruleRaw = rawTick !== null && daNorm === rawTick;
+
+    if (alreadyByContract || alreadyByRaw) {
+      // Already rupees: never divide again. If paise evidence also
+      // matches, the two interpretations conflict -> ambiguous.
+      if (ruleContract || ruleRaw) { ambiguous("conflicting_evidence"); continue; }
+      plan.alreadyCorrect += 1;
+      continue;
+    }
+
+    if (!ruleContract && !ruleRaw) {
+      ambiguous(contractTick === null && rawTick === null
+        ? "no_unambiguous_evidence"
+        : "derivativeAttributes_matches_neither_contract_nor_raw");
+      continue;
+    }
+
+    const target = ruleContract ? contractTick! : rawRupees!;
+    // Every other present evidence must agree on the same target.
+    if ((contractTick !== null && target !== contractTick) || (rawRupees !== null && target !== rawRupees)) {
+      ambiguous("conflicting_evidence");
+      continue;
+    }
+
+    const evidenceKind: UpstoxMappingDaResidueEvidenceKind = ruleContract && ruleRaw
+      ? "contract_tick_x100_and_tick_size_raw"
+      : ruleContract ? "contract_tick_x100" : "tick_size_raw";
+    plan.convertible.push({
+      mappingId, canonicalId, nativeIdentifier, contractSource,
+      contractTickSize: contractTickRaw, tickSizeRaw: rawPresent ? String(rawValue) : null,
+      oldDaTickSize: daNorm, newDaTickSize: target, evidenceKind
+    });
+    const pairKey = `${daNorm}->${target}`;
+    plan.byOldToNew[pairKey] = (plan.byOldToNew[pairKey] ?? 0) + 1;
+    const sourceKey = contractSource ?? "(null)";
+    plan.byContractSource[sourceKey] = (plan.byContractSource[sourceKey] ?? 0) + 1;
+    const newDaValue = typeof daValue === "number" ? Number(target) : target;
+    const newMeta = { ...meta!, derivativeAttributes: { ...daObj!, tickSize: newDaValue } };
+    plan.mappingsToNormalize.push({ mappingId, canonicalId, newSourceMetaJson: JSON.stringify(newMeta) });
+  }
+  return plan;
+}
+
+export function repairUpstoxMappingDaResidue(
+  sqlite: Database,
+  opts: UpstoxMappingDaResidueCleanupOptions = {}
+): UpstoxMappingDaResidueCleanupResult {
+  const dryRun = opts.dryRun === true;
+  const baseResult = (over: Partial<UpstoxMappingDaResidueCleanupResult>): UpstoxMappingDaResidueCleanupResult => ({
+    skipped: false, reason: null, dryRun, marker: null,
+    totalUpstoxMappings: 0, convertible: 0, wouldChange: [],
+    alreadyCorrect: 0, ambiguous: [], noDa: 0, noContract: 0,
+    mappingsNormalized: 0, byOldToNew: {}, byContractSource: {}, problems: [], ...over
+  });
+
+  if (!tableExists0012(sqlite, "derivative_contracts") || !tableExists0012(sqlite, "provider_instrument_mappings")
+    || !tableExists0012(sqlite, "app_meta")) {
+    return baseResult({ skipped: true, reason: "no-tables" });
+  }
+
+  const markerRow = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(UPSTOX_MAPPING_DA_RESIDUE_MARKER_KEY) as { value: string } | null;
+  if (markerRow) {
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(markerRow.value) as unknown; } catch { parsed = markerRow.value; }
+    return baseResult({ skipped: true, reason: "marker-exists", marker: parsed });
+  }
+
+  const plan = planUpstoxMappingDaResidueCleanup(sqlite);
+  const planResult = (over: Partial<UpstoxMappingDaResidueCleanupResult>): UpstoxMappingDaResidueCleanupResult => baseResult({
+    totalUpstoxMappings: plan.totalUpstoxMappings,
+    convertible: plan.convertible.length,
+    wouldChange: plan.convertible,
+    alreadyCorrect: plan.alreadyCorrect,
+    ambiguous: plan.ambiguous,
+    noDa: plan.noDa,
+    noContract: plan.noContract,
+    byOldToNew: plan.byOldToNew,
+    byContractSource: plan.byContractSource,
+    problems: plan.problems,
+    ...over
+  });
+
+  if (dryRun) {
+    return planResult({ skipped: false, reason: "dry-run", mappingsNormalized: plan.mappingsToNormalize.length });
+  }
+
+  // Ambiguous residue does NOT stop a real run (pre-existing, reported
+  // above); only structural integrity problems fail closed.
+  if (plan.problems.length > 0) {
+    const err = new Error(`UPSTOX_MAPPING_DA_RESIDUE_VALIDATION_FAILED: ${plan.problems.length} issue(s)`);
+    (err as Error & { code?: string; problems?: unknown }).code = "UPSTOX_MAPPING_DA_RESIDUE_VALIDATION_FAILED";
+    (err as Error & { code?: string; problems?: unknown }).problems = plan.problems;
+    throw err;
+  }
+
+  if (plan.mappingsToNormalize.length === 0) {
+    // Nothing provably paise: no marker (mirrors the contract
+    // correction), so a later residue import would still be cleaned.
+    return planResult({ skipped: true, reason: "no-convertible-rows" });
+  }
+
+  sqlite.exec("BEGIN IMMEDIATE");
+  try {
+    const markerInside = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(UPSTOX_MAPPING_DA_RESIDUE_MARKER_KEY) as { value: string } | null;
+    if (markerInside) {
+      sqlite.exec("ROLLBACK");
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(markerInside.value) as unknown; } catch { parsed = markerInside.value; }
+      return baseResult({ skipped: true, reason: "marker-exists", marker: parsed });
+    }
+
+    for (const m of plan.mappingsToNormalize) {
+      const n = runChanges0012(sqlite, "UPDATE provider_instrument_mappings SET source_meta_json = ? WHERE id = ?", [m.newSourceMetaJson, m.mappingId]);
+      if (n !== 1) throw Object.assign(new Error(`UPSTOX_MAPPING_DA_RESIDUE_UPDATE_FAILED: ${m.mappingId}`), { code: "UPSTOX_MAPPING_DA_RESIDUE_UPDATE_FAILED" });
+    }
+
+    opts.beforeCommit?.();
+
+    // --- In-transaction invariants (rollback on any breach) ---
+    const invariantFailures: string[] = [];
+    const convertibleById = new Map(plan.convertible.map((c) => [c.mappingId, c]));
+    for (const m of plan.mappingsToNormalize) {
+      const row = sqlite.query("SELECT source_meta_json FROM provider_instrument_mappings WHERE id = ?").get(m.mappingId) as { source_meta_json: string | null } | null;
+      const meta = parseJsonObjectTick(row?.source_meta_json ?? null);
+      const da = (meta?.derivativeAttributes as Record<string, unknown> | undefined)?.tickSize;
+      const expected = convertibleById.get(m.mappingId)?.newDaTickSize;
+      if (!row || expected === undefined || normalizeTickDecimalString(da) !== expected) {
+        invariantFailures.push(`mapping_da_not_normalized:${m.mappingId}`);
+      }
+    }
+    const totalAfter = sqlite.query("SELECT COUNT(*) AS n FROM provider_instrument_mappings WHERE provider = 'UPSTOX'").get() as { n: number } | null;
+    if ((totalAfter?.n ?? 0) !== plan.totalUpstoxMappings) invariantFailures.push(`total_upstox_mappings=${totalAfter?.n ?? 0}!=${plan.totalUpstoxMappings}`);
+    const fkAfter = sqlite.query("PRAGMA foreign_key_check").all() as Row0012[];
+    if (fkAfter.length > 0) invariantFailures.push(`foreign_key_check=${fkAfter.length}`);
+    if (invariantFailures.length > 0) {
+      throw Object.assign(new Error(`UPSTOX_MAPPING_DA_RESIDUE_INVARIANT_FAILED: ${invariantFailures.join("; ")}`), { code: "UPSTOX_MAPPING_DA_RESIDUE_INVARIANT_FAILED" });
+    }
+
+    const ambiguousByReason: Record<string, number> = {};
+    for (const a of plan.ambiguous) ambiguousByReason[a.reason] = (ambiguousByReason[a.reason] ?? 0) + 1;
+    const completedAt = opts.now ?? new Date().toISOString();
+    const updatedAtMs = opts.now ? (Number.isNaN(Date.parse(opts.now)) ? Date.now() : Date.parse(opts.now)) : Date.now();
+    const marker = {
+      version: 1,
+      correction: "upstox_mapping_da_tick_size_residue_cleanup",
+      completedAt,
+      totalUpstoxMappings: plan.totalUpstoxMappings,
+      convertible: plan.convertible.length,
+      alreadyCorrect: plan.alreadyCorrect,
+      ambiguous: plan.ambiguous.length,
+      ambiguousByReason,
+      noDa: plan.noDa,
+      noContract: plan.noContract,
+      mappingsNormalized: plan.mappingsToNormalize.length,
+      byOldToNew: plan.byOldToNew,
+      byContractSource: plan.byContractSource
+    };
+    runChanges0012(sqlite, "INSERT INTO app_meta(key, value, updated_at) VALUES (?, ?, ?)", [UPSTOX_MAPPING_DA_RESIDUE_MARKER_KEY, JSON.stringify(marker), updatedAtMs]);
+    sqlite.exec("COMMIT");
+    return planResult({ skipped: false, reason: null, marker, mappingsNormalized: plan.mappingsToNormalize.length });
+  } catch (e) {
+    try { sqlite.exec("ROLLBACK"); } catch { /* already rolled back */ }
+    throw e;
+  }
+}
+
+/** Alias for repairUpstoxMappingDaResidue (cleanup-pass naming). */
+export const cleanupUpstoxMappingDaResidue = repairUpstoxMappingDaResidue;
+
+/** Folder-only form: no database handle is available, so the applied-migration
+ *  history cannot be validated (only journal validity is checked). Callers that
+ *  have a database must pass `{ sqlite }` so the journal guard can verify that
+ *  the applied migrations are an exact prefix of the journal. */
 export function runMigrations(db: MarketHubDb, migrationsFolder?: string): void;
 export function runMigrations(db: MarketHubDb, opts: RunMigrationsOptions): void;
 export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | RunMigrationsOptions = defaultMigrationsFolder): void {
@@ -1266,6 +2674,10 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
     throw new Error(`Migrations folder not found: ${migrationsFolder}`);
   }
   const journal = readMigrationJournal(migrationsFolder);
+  // M1 guard: fail closed on a non-monotonic/future journal or an applied
+  // history that is not an exact journal prefix, before any migration runs.
+  assertMigrationJournalValid(journal);
+  if (opts.sqlite) assertAppliedMigrationsMatchJournalPrefix(opts.sqlite, journal);
   const entry0008 = journal.entries.find((e) => e.tag.startsWith("0008_"));
   if (entry0008) {
     const sqlite = opts.sqlite;
@@ -1336,6 +2748,20 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
           ...(opts.fyersMasterExpectedHashes !== undefined ? { fyersMasterExpectedHashes: opts.fyersMasterExpectedHashes } : {})
         });
       }
+      // Upstox tick-size paise->rupees correction: runs on EVERY startup
+      // (not gated by the drizzle journal), marker-gated in app_meta,
+      // fail-closed on ambiguous evidence. No-op when the marker exists
+      // or no provably-paise rows remain. Runs after repair0012 so any
+      // contracts it creates/merges are classified in their final state.
+      if (opts.repairUpstoxTickSize !== false) {
+        repairUpstoxTickSizePaise(opts.sqlite, opts.repairUpstoxTickSize ?? {});
+      }
+      // Upstox mapping DA residue cleanup: separate marker-gated pass
+      // after the contract correction (contracts are rupee-valued by
+      // then). Ambiguous residue is reported, never STOPs startup.
+      if (opts.repairUpstoxMappingDaResidue !== false) {
+        repairUpstoxMappingDaResidue(opts.sqlite, opts.repairUpstoxMappingDaResidue ?? {});
+      }
     }
   }
 }
@@ -1364,7 +2790,7 @@ export function getDatabaseInfo(sqlite: Database): { ok: boolean; journalMode?: 
 }
 
 export { schema };
-export { SqliteCatalogRepository } from "./repositories/catalog";
+export { SqliteCatalogRepository, getTaxonomyLinkReconciliationReport } from "./repositories/catalog";
 export { CandleRepository } from "./repositories/candles";
 export type { UpsertCandlesOptions, UpsertCandlesResult } from "./repositories/candles";
 export { SnapshotRepository } from "./repositories/snapshots";
@@ -1380,13 +2806,15 @@ export {
   DEFAULT_TAXONOMY_SEED_PATH,
   SUPPORTED_TAXONOMY_SEED_VERSION,
   TAXONOMY_SEED_META_KEYS,
+  TAXONOMY_SEED_PATH_ENV,
   TaxonomySeedError,
   assertSchemaCurrent,
   computeTaxonomySeedChecksum,
   importTaxonomySeed,
   importTaxonomySeedFromFile,
   loadTaxonomySeedFile,
-  parseTaxonomySeed
+  parseTaxonomySeed,
+  resolveTaxonomySeedPath
 } from "./taxonomy-seed";
 export type {
   TaxonomySeedAlias,

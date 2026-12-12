@@ -55,7 +55,10 @@ const POST_WP5I_UPSTOX = {
   activeNativeIdentifiers: 7,
   skippedOutOfScope: 4,
   // Hash recomputed for WP2 (symbol-based index identity); counts unchanged.
-  hash: "98bcd3a5e74f90135002c156d1a71f91c850d10f787ab1010384466d34114fc0"
+  // Recomputed again for Upstox tick-size normalization: canonical tickSize
+  // stays 0.05 (raw 5 paise / 100), but options sourceMeta now carries
+  // tick_size_raw and futures tick_size_raw is the corrected paise value (5).
+  hash: "88a2a81ee0ffd4fff0a2acd94ce18e4d5d5ec7ec9bc86a10d19acd7624ae93a1"
 };
 
 function clone<T>(value: T): T {
@@ -163,26 +166,26 @@ function largeSource(pairs: number): any[] {
   // derivatives are out of product scope; SENSEX is the only in-scope BSE index).
   rows.push({
     segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX",
-    instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 0.05,
+    instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 5,
     trading_symbol: "SENSEX", short_name: "SENSEX"
   });
   for (let i = 0; i < pairs; i++) {
     const key = `NSE_EQ|WP2N${i}`;
     rows.push({
       segment: "NSE_EQ", name: `NSE SYN ${i}`, exchange: "NSE", isin: `INEWP2N${String(i).padStart(5, "0")}`,
-      instrument_type: "EQ", instrument_key: key, exchange_token: String(100000 + i), tick_size: 0.05,
+      instrument_type: "EQ", instrument_key: key, exchange_token: String(100000 + i), tick_size: 5,
       trading_symbol: `NSYN${i}`, short_name: `NSYN${i}`
     });
     rows.push({
       segment: "NSE_FO", name: `NSE SYN ${i}`, exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE",
       instrument_key: `NSE_FO|WP2N${i}-CE`, underlying_key: key, underlying_type: "EQ",
-      expiry: "2026-12-29T15:00:00+05:30", strike_price: 100 + i, lot_size: 250, tick_size: 0.05,
+      expiry: "2026-12-29T15:00:00+05:30", strike_price: 100 + i, lot_size: 250, tick_size: 5,
       freeze_quantity: 10000, trading_symbol: `NSYN${i}26DEC${100 + i}CE`
     });
     rows.push({
       segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE",
       instrument_key: `BSE_FO|WP2B${i}-PE`, underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX",
-      expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000 + i, lot_size: 20, tick_size: 0.05,
+      expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000 + i, lot_size: 20, tick_size: 5,
       freeze_quantity: 3000, trading_symbol: `SENSEX26DEC${80000 + i}PE`
     });
   }

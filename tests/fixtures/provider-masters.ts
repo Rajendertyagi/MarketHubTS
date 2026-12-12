@@ -2,61 +2,62 @@
  * Sanitized, official-format provider master fixtures for WP4A tests.
  * No credentials, tokens or real account data. Field names and value shapes
  * follow the official Upstox BOD JSON and FYERS Symbol Master JSON formats.
+ * Upstox `tick_size` is in paise (5 = Rs 0.05); FYERS `tickSize` is in rupees.
  */
 
 export const upstoxRows = [
   {
     segment: "NSE_EQ", name: "RELIANCE INDUSTRIES LTD", exchange: "NSE", isin: "INE002A01018",
     instrument_type: "EQ", instrument_key: "NSE_EQ|INE002A01018", lot_size: 1,
-    freeze_quantity: 100000, exchange_token: "2885", tick_size: 0.05,
+    freeze_quantity: 100000, exchange_token: "2885", tick_size: 5,
     trading_symbol: "RELIANCE", short_name: "RELIANCE"
   },
   {
     segment: "NSE_INDEX", name: "NIFTY 50", exchange: "NSE", instrument_type: "INDEX",
-    instrument_key: "NSE_INDEX|Nifty 50", exchange_token: "9999", tick_size: 0.05,
+    instrument_key: "NSE_INDEX|Nifty 50", exchange_token: "9999", tick_size: 5,
     trading_symbol: "NIFTY 50", short_name: "NIFTY"
   },
   {
     segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "OPTSTK", option_type: "CE",
     instrument_key: "NSE_FO|REL-CE-1", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ",
-    expiry: "2026-12-29T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 0.05,
+    expiry: "2026-12-29T15:00:00+05:30", strike_price: 3000, lot_size: 250, tick_size: 5,
     freeze_quantity: 10000, trading_symbol: "RELIANCE26DEC3000CE", exchange_token: "111"
   },
   {
     segment: "NSE_FO", name: "NIFTY 50", exchange: "NSE", instrument_type: "OPTIDX", option_type: "PE",
     instrument_key: "NSE_FO|NIFTY-PE-1", underlying_key: "NSE_INDEX|Nifty 50", underlying_type: "INDEX",
-    expiry: "2026-12-29T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 0.05,
+    expiry: "2026-12-29T15:00:00+05:30", strike_price: 25000, lot_size: 75, tick_size: 5,
     freeze_quantity: 5000, trading_symbol: "NIFTY26DEC25000PE", exchange_token: "222"
   },
   // BSE scopes: cash equity/index underlyings and their FO option contracts.
   {
     segment: "BSE_EQ", name: "TATA CONSULTANCY SERVICES LTD", exchange: "BSE", isin: "INE467B01029",
     instrument_type: "EQ", instrument_key: "BSE_EQ|INE467B01029", lot_size: 1,
-    freeze_quantity: 100000, exchange_token: "500325", tick_size: 0.05,
+    freeze_quantity: 100000, exchange_token: "500325", tick_size: 5,
     trading_symbol: "TCS", short_name: "TCS"
   },
   {
     segment: "BSE_INDEX", name: "SENSEX", exchange: "BSE", instrument_type: "INDEX",
-    instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 0.05,
+    instrument_key: "BSE_INDEX|SENSEX", exchange_token: "9998", tick_size: 5,
     trading_symbol: "SENSEX", short_name: "SENSEX"
   },
   {
     segment: "BSE_FO", name: "TCS", exchange: "BSE", instrument_type: "OPTSTK", option_type: "CE",
     instrument_key: "BSE_FO|TCS-CE-1", underlying_key: "BSE_EQ|INE467B01029", underlying_type: "EQ",
-    expiry: "2026-12-29T15:00:00+05:30", strike_price: 4000, lot_size: 100, tick_size: 0.05,
+    expiry: "2026-12-29T15:00:00+05:30", strike_price: 4000, lot_size: 100, tick_size: 5,
     freeze_quantity: 5000, trading_symbol: "TCS26DEC4000CE", exchange_token: "333"
   },
   {
     segment: "BSE_FO", name: "SENSEX", exchange: "BSE", instrument_type: "OPTIDX", option_type: "PE",
     instrument_key: "BSE_FO|SENSEX-PE-1", underlying_key: "BSE_INDEX|SENSEX", underlying_type: "INDEX",
-    expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000, lot_size: 15, tick_size: 0.05,
+    expiry: "2026-12-29T15:00:00+05:30", strike_price: 80000, lot_size: 15, tick_size: 5,
     freeze_quantity: 3000, trading_symbol: "SENSEX26DEC80000PE", exchange_token: "444"
   },
   // Out-of-scope rows: futures, currency, commodity, unrelated exchange.
   {
     segment: "NSE_FO", name: "RELIANCE", exchange: "NSE", instrument_type: "FUTSTK",
     instrument_key: "NSE_FO|REL-FUT-1", underlying_key: "NSE_EQ|INE002A01018", underlying_type: "EQ",
-    expiry: "2026-12-29T15:00:00+05:30", lot_size: 250, tick_size: 0.05, trading_symbol: "RELIANCE26DECFUT"
+    expiry: "2026-12-29T15:00:00+05:30", lot_size: 250, tick_size: 5, trading_symbol: "RELIANCE26DECFUT"
   },
   {
     segment: "NSE_CD", name: "USDINR", exchange: "NSE", instrument_type: "CE",

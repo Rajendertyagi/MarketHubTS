@@ -13,7 +13,6 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  DEFAULT_TAXONOMY_SEED_PATH,
   TAXONOMY_SEED_META_KEYS,
   TaxonomySeedError,
   assertSchemaCurrent,
@@ -21,6 +20,7 @@ import {
   importTaxonomySeedFromFile,
   openDatabase,
   parseTaxonomySeed,
+  resolveTaxonomySeedPath,
   runMigrations
 } from "../../packages/database/src/index";
 import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
@@ -221,10 +221,11 @@ describe("index taxonomy seed import (Stage 2)", () => {
   });
 
   test("imports the real v1 seed artifact (161/181) when present", () => {
-    if (!existsSync(DEFAULT_TAXONOMY_SEED_PATH)) return; // seed lives outside the repo by design
+    const seedPath = resolveTaxonomySeedPath();
+    if (!existsSync(seedPath)) return; // seed is operator-provided (env var or repo-relative data/ default)
     const { dir, handle, sql } = freshDb();
     try {
-      const result = importTaxonomySeedFromFile(handle, DEFAULT_TAXONOMY_SEED_PATH, { now: NOW });
+      const result = importTaxonomySeedFromFile(handle, seedPath, { now: NOW });
       expect(result.entriesInserted).toBe(161);
       expect(result.aliasesInserted).toBe(181);
       expect(count(sql, "index_taxonomy")).toBe(161);
@@ -235,7 +236,7 @@ describe("index taxonomy seed import (Stage 2)", () => {
       const oil = sql.query("SELECT official_aliases_json FROM index_taxonomy WHERE taxonomy_id = 'idx-nifty-oil-and-gas-index'").get() as { official_aliases_json: string | null };
       expect(oil.official_aliases_json).toBe('["Nifty Oil and Gas"]');
       // Idempotent second run against the real artifact.
-      const again = importTaxonomySeedFromFile(handle, DEFAULT_TAXONOMY_SEED_PATH, { now: LATER });
+      const again = importTaxonomySeedFromFile(handle, seedPath, { now: LATER });
       expect(again.entriesInserted).toBe(0);
       expect(again.aliasesInserted).toBe(0);
       expect(again.entriesExisting).toBe(161);
@@ -265,6 +266,37 @@ describe("index taxonomy seed import (Stage 2)", () => {
       const recorded = JSON.parse(metaValue(sql, TAXONOMY_SEED_META_KEYS.resultJson)!);
       expect(recorded.entriesInserted).toBe(0);
       expect(recorded.entriesExisting).toBe(2);
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
+  test("same-version re-import with a different checksum fails instead of lingering removed aliases", () => {
+    const { dir, handle, sql } = freshDb();
+    try {
+      const first = importTaxonomySeedFromFile(handle, writeSeed(dir, syntheticPayload(), "v1.json"), { now: NOW });
+      expect(count(sql, "index_taxonomy_alias")).toBe(2);
+
+      // Same version (1), one alias removed, checksum recomputed for the
+      // new payload: this must fail closed rather than succeed while the
+      // removed alias lingers (same-version imports do not prune).
+      const payload = syntheticPayload() as Record<string, any>;
+      payload.aliases = [payload.aliases[0]];
+      payload.counts = { entries: 2, aliases: 1 };
+      let caught: unknown;
+      try {
+        importTaxonomySeedFromFile(handle, writeSeed(dir, payload, "v1-removed-alias.json"), { now: LATER });
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(TaxonomySeedError);
+      expect((caught as TaxonomySeedError).code).toBe("SEED_CHECKSUM_MISMATCH");
+      // Nothing changed: both aliases remain, provenance still describes v1.
+      expect(count(sql, "index_taxonomy")).toBe(2);
+      expect(count(sql, "index_taxonomy_alias")).toBe(2);
+      expect(metaValue(sql, TAXONOMY_SEED_META_KEYS.checksum)).toBe(first.checksum);
+      expect(metaValue(sql, TAXONOMY_SEED_META_KEYS.importedAt)).toBe(NOW.toISOString());
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);

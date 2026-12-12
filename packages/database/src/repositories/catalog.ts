@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/bun-sqlite";
 import type { Database } from "bun:sqlite";
 import type {
   AuthorizedMappingTransition,
@@ -25,6 +26,8 @@ import type {
   ProviderMappingReconciliationResult,
   RetireMappingInput,
   RetireMappingResult,
+  TaxonomyLinkReconciliationIssue,
+  TaxonomyLinkReconciliationReport,
   TaxonomyMatchEvidenceRecord,
   TransitionMappingInput,
   TransitionMappingResult,
@@ -42,6 +45,7 @@ import {
   providerInstrumentMappings,
   providerMappingTransitions
 } from "../schema";
+import * as schema from "../schema";
 import {
   aliasToRow, evidenceToRow, identifierToRow, instrumentToDerivativeRow, instrumentToRow,
   mappingToRow, rowToAlias, rowToDerivativeContract, rowToEvidence, rowToIdentifier,
@@ -105,6 +109,68 @@ function validateTransitionEvidence(t: AuthorizedMappingTransition): void {
   if (p.current.canonicalId !== t.newCanonicalId) throw new Error("MAPPING_TRANSITION_INVALID: current canonical mismatch");
   if (p.previous.sourceObservedAt && !isIsoUtcString(p.previous.sourceObservedAt)) throw new Error("MAPPING_TRANSITION_INVALID: previous sourceObservedAt invalid");
   if (p.current.sourceObservedAt && !isIsoUtcString(p.current.sourceObservedAt)) throw new Error("MAPPING_TRANSITION_INVALID: current sourceObservedAt invalid");
+}
+
+/**
+ * Taxonomy-link provenance reconciliation (0013): every instrument with a
+ * taxonomy link (or a recorded link run) must be attributable to a known,
+ * taxonomy-eligible sync run, and a SET link must have matching MATCHED
+ * evidence in that run. Deterministic order by canonical_id.
+ */
+function taxonomyLinkReconciliationReport(db: MarketHubDb): TaxonomyLinkReconciliationReport {
+  const rows = db
+    .select({
+      canonicalId: canonicalInstruments.canonicalId,
+      taxonomyId: canonicalInstruments.indexTaxonomyId,
+      updatedByRunId: canonicalInstruments.indexTaxonomyUpdatedByRunId
+    })
+    .from(canonicalInstruments)
+    .where(or(isNotNull(canonicalInstruments.indexTaxonomyId), isNotNull(canonicalInstruments.indexTaxonomyUpdatedByRunId)))
+    .orderBy(asc(canonicalInstruments.canonicalId))
+    .all();
+  const issues: TaxonomyLinkReconciliationIssue[] = [];
+  const flagged = new Set<string>();
+  const flag = (row: (typeof rows)[number], issue: TaxonomyLinkReconciliationIssue["issue"]) => {
+    issues.push({ canonicalId: row.canonicalId, taxonomyId: row.taxonomyId, updatedByRunId: row.updatedByRunId, issue });
+    flagged.add(row.canonicalId);
+  };
+  for (const row of rows) {
+    if (row.taxonomyId !== null && row.updatedByRunId === null) {
+      flag(row, "missing_run_id");
+      continue;
+    }
+    if (row.updatedByRunId !== null) {
+      const run = db.select().from(catalogSyncRuns).where(eq(catalogSyncRuns.runId, row.updatedByRunId)).get();
+      if (!run) {
+        flag(row, "unknown_run");
+        continue;
+      }
+      if (run.taxonomyEvidenceEligible !== 1) {
+        flag(row, "run_not_eligible");
+        continue;
+      }
+      if (row.taxonomyId !== null) {
+        const evidence = db
+          .select({ id: indexTaxonomyMatchEvidence.id })
+          .from(indexTaxonomyMatchEvidence)
+          .where(and(
+            eq(indexTaxonomyMatchEvidence.runId, row.updatedByRunId),
+            eq(indexTaxonomyMatchEvidence.canonicalId, row.canonicalId),
+            eq(indexTaxonomyMatchEvidence.outcome, "MATCHED"),
+            eq(indexTaxonomyMatchEvidence.taxonomyId, row.taxonomyId)
+          ))
+          .get();
+        if (!evidence) flag(row, "no_matching_evidence");
+      }
+    }
+  }
+  return { totalLinks: rows.length, attributable: rows.length - flagged.size, issues };
+}
+
+/** Standalone reconciliation report over a raw sqlite handle (diagnostics/ops). */
+export function getTaxonomyLinkReconciliationReport(sqlite: Database): TaxonomyLinkReconciliationReport {
+  const db = drizzle({ client: sqlite, schema });
+  return taxonomyLinkReconciliationReport(db);
 }
 
 class TxRepo implements CatalogRepositoryTx {
@@ -648,7 +714,7 @@ class TxRepo implements CatalogRepositoryTx {
     return row ? rowToSyncRun(row) : null;
   }
 
-  async updateInstrumentTaxonomyLink(canonicalId: string, taxonomyId: string | null): Promise<void> {
+  async updateInstrumentTaxonomyLink(canonicalId: string, taxonomyId: string | null, runId?: string): Promise<void> {
     this.guard?.assertWritable("I");
     const existing = this.db.select().from(canonicalInstruments).where(eq(canonicalInstruments.canonicalId, canonicalId)).get();
     if (!existing) {
@@ -660,11 +726,18 @@ class TxRepo implements CatalogRepositoryTx {
     if (taxonomyId !== null && existing.instrumentCategory !== "INDEX") {
       throw new Error(`TAXONOMY_LINK_REQUIRES_INDEX_CATEGORY: ${canonicalId} is ${existing.instrumentCategory}`);
     }
+    // Provenance (0013): record the attributing sync run on every link
+    // write. The refresh apply path passes its runId; direct writes
+    // without one leave NULL and are flagged by the reconciliation report.
     this.db
       .update(canonicalInstruments)
-      .set({ indexTaxonomyId: taxonomyId })
+      .set({ indexTaxonomyId: taxonomyId, indexTaxonomyUpdatedByRunId: runId ?? null })
       .where(eq(canonicalInstruments.canonicalId, canonicalId))
       .run();
+  }
+
+  async getTaxonomyLinkReconciliationReport(): Promise<TaxonomyLinkReconciliationReport> {
+    return taxonomyLinkReconciliationReport(this.db);
   }
 
   /**
@@ -766,6 +839,11 @@ export class SqliteCatalogRepository implements CatalogRepository {
     const queued = this.txQueue.then(run, run);
     this.txQueue = queued.then(() => undefined, () => undefined);
     return queued;
+  }
+
+  /** Taxonomy-link provenance reconciliation report (see TxRepo). */
+  async getTaxonomyLinkReconciliationReport(): Promise<TaxonomyLinkReconciliationReport> {
+    return taxonomyLinkReconciliationReport(this.db);
   }
 
   async getInstrumentByCanonicalId(canonicalId: string): Promise<CanonicalInstrument | null> {

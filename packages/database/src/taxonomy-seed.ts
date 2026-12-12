@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Database } from "bun:sqlite";
 import { eq } from "drizzle-orm";
 import { normIndexCode } from "@markethub/market-core";
@@ -22,8 +23,30 @@ import { appMeta, indexTaxonomy, indexTaxonomyAlias } from "./schema";
 
 export const SUPPORTED_TAXONOMY_SEED_VERSION = 1;
 
-/** Default seed location (outside the repo; see CATALOG_COMPLETENESS_PLAN WP4 licensing note). */
-export const DEFAULT_TAXONOMY_SEED_PATH = "D:/Coding/OpenCode/user/tmp/opencode/index-taxonomy-seed-v1.json";
+/**
+ * Default seed location: repo-relative `data/index-taxonomy-seed-v1.json`.
+ * No developer-machine absolute paths are baked in. Operators place the
+ * (externally curated, see CATALOG_COMPLETENESS_PLAN WP4 licensing note)
+ * seed file there, pass an explicit path, or set
+ * MARKETHUB_TAXONOMY_SEED_PATH; otherwise the import fails closed.
+ */
+export const DEFAULT_TAXONOMY_SEED_PATH = "data/index-taxonomy-seed-v1.json";
+
+export const TAXONOMY_SEED_PATH_ENV = "MARKETHUB_TAXONOMY_SEED_PATH";
+
+const taxonomySeedPackageDir = dirname(fileURLToPath(import.meta.url));
+const taxonomySeedRepoRoot = resolve(taxonomySeedPackageDir, "../../..");
+
+/**
+ * Resolves the taxonomy seed path: explicit argument wins, then
+ * MARKETHUB_TAXONOMY_SEED_PATH, then the repo-relative default.
+ * Relative paths resolve against the repository root.
+ */
+export function resolveTaxonomySeedPath(explicit?: string): string {
+  const chosen = explicit ?? process.env[TAXONOMY_SEED_PATH_ENV] ?? DEFAULT_TAXONOMY_SEED_PATH;
+  if (isAbsolute(chosen)) return resolve(chosen);
+  return resolve(taxonomySeedRepoRoot, chosen);
+}
 
 export const TAXONOMY_SEED_META_KEYS = {
   version: "taxonomy_seed_version",
@@ -305,7 +328,7 @@ export function loadTaxonomySeedFile(seedPath: string): TaxonomySeedFile {
   try {
     raw = readFileSync(seedPath, "utf8");
   } catch (error) {
-    fail("INVALID_SEED", `Cannot read taxonomy seed file "${seedPath}": ${error instanceof Error ? error.message : String(error)}`);
+    fail("INVALID_SEED", `Cannot read taxonomy seed file "${seedPath}": ${error instanceof Error ? error.message : String(error)} (pass a seed path explicitly or set ${TAXONOMY_SEED_PATH_ENV}; the repo-relative default is ${DEFAULT_TAXONOMY_SEED_PATH})`);
   }
   return parseTaxonomySeed(raw);
 }
@@ -381,6 +404,8 @@ export function importTaxonomySeed(
     // imports cannot both pass the version check with a stale value.
     const storedVersionRow = db.select().from(appMeta).where(eq(appMeta.key, TAXONOMY_SEED_META_KEYS.version)).get();
     const storedVersion = storedVersionRow ? Number(storedVersionRow.value) : null;
+    const storedChecksumRow = db.select().from(appMeta).where(eq(appMeta.key, TAXONOMY_SEED_META_KEYS.checksum)).get();
+    const storedChecksum = storedChecksumRow ? storedChecksumRow.value : null;
     if (storedVersion !== null && seed.version < storedVersion) {
       fail("SEED_DOWNGRADE", `Seed version ${seed.version} is older than the already imported version ${storedVersion}`);
     }
@@ -499,6 +524,21 @@ export function importTaxonomySeed(
           aliasesPruned++;
         }
       }
+    }
+
+    // Same-version re-import with a different checksum must fail closed:
+    // corrections (including alias removals, which the same-version path
+    // does not prune) require a strictly newer seed version. Without this
+    // check a same-version file that merely drops an alias would succeed,
+    // leave the removed alias in place, and overwrite the stored checksum.
+    // Checked after the per-row collision checks so genuine collisions
+    // still report COLLISION; the transaction rolls back either way.
+    if (storedVersion !== null && seed.version === storedVersion && storedChecksum !== null && storedChecksum !== seed.checksum) {
+      fail(
+        "SEED_CHECKSUM_MISMATCH",
+        `Seed version ${seed.version} was already imported with checksum ${storedChecksum}; ` +
+          `refusing same-version re-import with different checksum ${seed.checksum} (bump the seed version for corrections)`
+      );
     }
 
     const verifiedCandidates = [...seed.entries.map((e) => e.verifiedAt), ...seed.aliases.map((a) => a.verifiedAt)];

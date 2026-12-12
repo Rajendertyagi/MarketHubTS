@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { canonicalInstrumentSchema, catalogSyncBatchSchema, type CanonicalInstrument } from "../../packages/contracts/src/index";
 import {
   computeTaxonomySnapshotHash,
+  getTaxonomyLinkReconciliationReport,
   loadTaxonomySnapshot,
   openDatabase,
   SqliteCatalogRepository
@@ -658,6 +659,62 @@ describe("evidence persistence (temp DB)", () => {
         await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-missing", "idx-alpha"));
       } catch (e) { caught = e; }
       expect(String(caught)).toMatch(/TAXONOMY_LINK_UNKNOWN_CANONICAL/);
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
+  test("taxonomy link writes record updated_by_run_id and reconciliation flags unattributable links", async () => {
+    const { dir, handle, sql, repo } = freshDb();
+    try {
+      seedTaxonomy(sql);
+      insertCanonical(sql, "cat-link");
+      insertCanonical(sql, "cat-legacy");
+      insertRun(sql, { runId: "run-eligible", eligible: 1, hash: HASH });
+      insertRun(sql, { runId: "run-ineligible", eligible: 0, hash: null });
+      await repo.transaction((tx) => tx.insertTaxonomyEvidence(evidenceRow({ runId: "run-eligible", canonicalId: "cat-link" })));
+      const runOf = (id: string) => (sql.query("SELECT index_taxonomy_updated_by_run_id AS r FROM canonical_instruments WHERE canonical_id = ?").get(id) as { r: string | null }).r;
+
+      // Attributable write: run id recorded, reconciliation clean.
+      await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-link", "idx-alpha", "run-eligible"));
+      expect(runOf("cat-link")).toBe("run-eligible");
+      let report = await repo.transaction((tx) => tx.getTaxonomyLinkReconciliationReport!());
+      expect(report).toEqual({ totalLinks: 1, attributable: 1, issues: [] });
+      expect(getTaxonomyLinkReconciliationReport(sql)).toEqual(report);
+
+      // Legacy/direct write without a run id: flagged missing_run_id.
+      await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-legacy", "idx-alpha"));
+      expect(runOf("cat-legacy")).toBeNull();
+      report = getTaxonomyLinkReconciliationReport(sql);
+      expect(report.totalLinks).toBe(2);
+      expect(report.attributable).toBe(1);
+      expect(report.issues).toEqual([
+        { canonicalId: "cat-legacy", taxonomyId: "idx-alpha", updatedByRunId: null, issue: "missing_run_id" }
+      ]);
+
+      // Unknown and ineligible attributing runs are flagged distinctly.
+      await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-legacy", "idx-alpha", "run-ghost"));
+      expect(getTaxonomyLinkReconciliationReport(sql).issues).toEqual([
+        { canonicalId: "cat-legacy", taxonomyId: "idx-alpha", updatedByRunId: "run-ghost", issue: "unknown_run" }
+      ]);
+      await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-legacy", "idx-alpha", "run-ineligible"));
+      expect(getTaxonomyLinkReconciliationReport(sql).issues).toEqual([
+        { canonicalId: "cat-legacy", taxonomyId: "idx-alpha", updatedByRunId: "run-ineligible", issue: "run_not_eligible" }
+      ]);
+
+      // Eligible run but no MATCHED evidence for this canonical in that run.
+      await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-legacy", "idx-alpha", "run-eligible"));
+      expect(getTaxonomyLinkReconciliationReport(sql).issues).toEqual([
+        { canonicalId: "cat-legacy", taxonomyId: "idx-alpha", updatedByRunId: "run-eligible", issue: "no_matching_evidence" }
+      ]);
+
+      // Clearing with a run id stays attributable and leaves the report clean for cat-link.
+      await repo.transaction((tx) => tx.updateInstrumentTaxonomyLink("cat-legacy", null, "run-eligible"));
+      expect(runOf("cat-legacy")).toBe("run-eligible");
+      report = getTaxonomyLinkReconciliationReport(sql);
+      expect(report.issues).toEqual([]);
+      expect(report.totalLinks).toBe(2);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);

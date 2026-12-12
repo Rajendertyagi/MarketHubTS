@@ -209,6 +209,41 @@ function num(value: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * Upstox BOD `tick_size` is reported in paise (e.g. `5` = Rs 0.05), unlike
+ * FYERS which reports rupees. Convert paise to rupees for every tradeable
+ * segment by shifting the decimal point two places on the decimal-string
+ * form, so the resulting number stringifies exactly (5 -> 0.05, 1 -> 0.01,
+ * 10 -> 0.1, 50 -> 0.5, 0.25 -> 0.0025) with no binary float artifacts.
+ * Null/absent/non-numeric stays absent (`undefined`). The raw provider
+ * value is preserved separately in `sourceMeta.tick_size_raw` by callers.
+ * `strike_price` is already rupees and must never be converted here.
+ */
+export function upstoxTickSizeToRupees(value: unknown): number | undefined {
+  const raw = num(value);
+  if (raw === undefined) return undefined;
+  const text = typeof value === "string" && value.trim() ? value.trim() : String(raw);
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (!match || (!match[2] && !match[3])) return raw / 100;
+  const sign = match[1] === "-" ? "-" : "";
+  const intPart = match[2] ?? "";
+  const fracPart = match[3] ?? "";
+  const exponent = match[4] ? Number(match[4]) : 0;
+  const digits = (intPart + fracPart).replace(/^0+(?=\d)/, "");
+  if (!digits || /^0+$/.test(digits)) return 0;
+  const shift = exponent - fracPart.length - 2;
+  let plain: string;
+  if (shift >= 0) {
+    plain = digits + "0".repeat(shift);
+  } else {
+    const point = digits.length + shift;
+    plain = point > 0
+      ? `${digits.slice(0, point)}.${digits.slice(point)}`
+      : `0.${"0".repeat(-point)}${digits}`;
+  }
+  return Number(`${sign}${plain}`);
+}
+
 function isoOrUndefined(value: string | undefined): string | undefined {
   if (!value) return undefined;
   return Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : undefined;
@@ -580,6 +615,8 @@ export class UpstoxImportAccumulator {
       if (!expiry.ok) { report.invalidRows++; continue; }
       const strike = num(row.strike_price);
       if (strike === undefined || strike <= 0) { report.invalidRows++; continue; }
+      // Upstox tick_size is paise; canonical tickSize is rupees (see helper).
+      const tickSize = upstoxTickSizeToRupees(row.tick_size);
 
       const identityKey = computeIdentityKey({
         exchange,
@@ -607,12 +644,12 @@ export class UpstoxImportAccumulator {
           strike,
           optionType,
           ...(num(row.lot_size) !== undefined ? { lotSize: num(row.lot_size)! } : {}),
-          ...(num(row.tick_size) !== undefined ? { tickSize: num(row.tick_size)! } : {}),
+          ...(tickSize !== undefined ? { tickSize } : {}),
           ...(num(row.freeze_quantity) !== undefined ? { quantityFreeze: num(row.freeze_quantity)! } : {}),
           contractSource: UPSTOX_SOURCE,
           ...(observedAt ? { contractObservedAt: observedAt } : {})
         },
-        sourceMeta: { instrument_key: instrumentKey, provider_segment: segment },
+        sourceMeta: { instrument_key: instrumentKey, provider_segment: segment, tick_size_raw: row.tick_size ?? null },
         provenance: { source: UPSTOX_SOURCE, provider: "UPSTOX", ...(observedAt ? { sourceObservedAt: observedAt } : {}) }
       };
       addInstrument(inst, instrumentKey);
@@ -692,7 +729,9 @@ export class UpstoxImportAccumulator {
         continue; // monthly-only SENSEX futures; no weekly contract is synthesised
       }
       const lotSize = num(row.lot_size);
-      const tickSize = num(row.tick_size);
+      // Upstox tick_size is paise; canonical tickSize is rupees (see helper).
+      // Raw value remains in sourceMeta.tick_size_raw below.
+      const tickSize = upstoxTickSizeToRupees(row.tick_size);
       if (lotSize === undefined || lotSize <= 0 || tickSize === undefined || tickSize <= 0) {
         report.invalidRows++;
         this.noteFutureSkip("INVALID_LOT_OR_TICK");

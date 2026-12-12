@@ -554,7 +554,7 @@ describe("WP5H SENSEX coverage — two-provider canonical IDs (Blocker 1 regress
         instrument_type: "INDEX",
         instrument_key: "BSE_INDEX|SENSEX",
         exchange_token: "9998",
-        tick_size: 0.05,
+        tick_size: 5,
         trading_symbol: "SENSEX",
         short_name: "SENSEX"
       },
@@ -568,7 +568,7 @@ describe("WP5H SENSEX coverage — two-provider canonical IDs (Blocker 1 regress
         underlying_type: "INDEX",
         expiry: "2026-12-31T15:00:00+05:30",
         lot_size: 20,
-        tick_size: 0.05,
+        tick_size: 5,
         freeze_quantity: 3000,
         trading_symbol: "SENSEX31DECFUT",
         exchange_token: "888"
@@ -585,7 +585,7 @@ describe("WP5H SENSEX coverage — two-provider canonical IDs (Blocker 1 regress
         expiry: "2026-12-31T15:00:00+05:30",
         strike_price: 80000,
         lot_size: 20,
-        tick_size: 0.05,
+        tick_size: 5,
         freeze_quantity: 3000,
         trading_symbol: "SENSEX31DEC80000PE",
         exchange_token: "444"

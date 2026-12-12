@@ -905,9 +905,9 @@ export class CatalogSyncService {
           }
           const derivation = deriveTaxonomyLink(signals);
           if (derivation.action === "SET") {
-            await tx.updateInstrumentTaxonomyLink(canonicalId, derivation.taxonomyId);
+            await tx.updateInstrumentTaxonomyLink(canonicalId, derivation.taxonomyId, runId);
           } else if (derivation.action === "CLEAR") {
-            await tx.updateInstrumentTaxonomyLink(canonicalId, null);
+            await tx.updateInstrumentTaxonomyLink(canonicalId, null, runId);
           }
           // UNCHANGED: preserve the existing link (no signal exists).
         }
