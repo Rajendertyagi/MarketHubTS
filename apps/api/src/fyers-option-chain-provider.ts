@@ -123,8 +123,9 @@ function retain(
  * restart (plan §7.2.1 / PROVIDER_INTEGRATION.md §7A) — a concern of the
  * streaming runtime, not of this REST wrapper.
  *
- * This class is NOT wired into production composition. `apps/api/src/index.ts`
- * keeps `providers: []` until the separately authorized activation gate.
+ * Wired into production composition via the M5 Phase 4B allowlist
+ * (`createRestProviderRegistration` in `apps/api/src/index.ts` /
+ * `m5-composition.ts`, tested scope).
  */
 export class FyersOptionChainProvider implements OptionChainProvider {
   readonly id: ProviderId = "FYERS";

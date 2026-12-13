@@ -12,8 +12,9 @@ import type { CatalogRepository, MarketDataService, NormalizeObservationInput } 
 import { isFyersProcessRestartRequiredReason } from "@markethub/broker-fyers";
 
 // --- Provider-agnostic streaming driver seam ---
-// SDK translation stays in broker-upstox. Stage D production uses the locked
-// driver below; only fake drivers are exercised in tests.
+// SDK translation stays in broker-upstox. Production uses the live drivers
+// via provider-driver-factory (Stage G standing activation); the locked
+// driver below is retained for tests and no-provider compositions.
 
 export interface DriverSubscription {
   canonicalId: string;

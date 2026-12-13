@@ -437,9 +437,8 @@ async function main() {
   });
   const subscriptions = new SqliteSubscriptionRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   // AD-024 production boundary: one shared coordinator owns desired state; each
-  // configured provider has an independent runtime with its own locked driver.
-  // No real SDK, socket or provider connection is ever constructed. Only a
-  // separately authorized Stage G change may unlock a real driver.
+  // configured provider has an independent runtime with its own live driver
+  // (Stage G standing activation — see the G3 note below).
   const runtimeOptions = {
     service, subscriptions, catalog,
     coordinated: true,
@@ -450,9 +449,9 @@ async function main() {
   // verification): Upstox runs live with the credential store; FYERS runs
   // live with the existing credential store and persisted App ID (its saved
   // access token expires daily and requires periodic re-login). REST
-  // provider registration (historical/option-chain) remains locked pending
-  // M5 Phase 4B. The single coordinator and the shutdown/G0 drain ordering
-  // are unchanged.
+  // provider registration (historical/option-chain) is live via the M5
+  // Phase 4B allowlist below (tested scope). The single coordinator and the
+  // shutdown/G0 drain ordering are unchanged.
   const upstoxRuntime = new StreamSupervisor({
     ...runtimeOptions, provider: "UPSTOX", createDriver: () => createUpstoxDriver({ mode: "live", credentials })
   });
@@ -475,12 +474,12 @@ async function main() {
 
   // M6-B2 / WP5E: construct the M5 services once and share the same instances
   // with REST routes and the MCP adapter. No second app/DB/provider/service.
-  // The REST provider registration remains LOCKED (historical/option-chain
-  // reads stay unavailable pending M5 Phase 4B activation in WP 4B-3/4B-4;
-  // the factory's per-capability allowlist exists offline but is not used
-  // here); the dedicated M5 read services (on-demand quote/depth + futures
-  // chain) run LIVE under the Stage G standing activation with the shared
-  // credential store.
+  // The REST provider registration is LIVE via the per-capability allowlist
+  // (M5 Phase 4B WP 4B-3/4B-4: historical + option-chain on-demand for the
+  // tested scope; scheduled sync/capture and bulk backfill remain
+  // unimplemented — no production scheduler); the dedicated M5 read
+  // services (on-demand quote/depth + futures chain) run LIVE under the
+  // Stage G standing activation with the shared credential store.
   const appSettings = new AppSettings(db.db, writeCoordinator ?? undefined);
   const candleRepo = new CandleRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
@@ -668,7 +667,7 @@ async function main() {
         logger.warn("ownership_release_error", { message: error instanceof Error ? error.message : String(error) });
       }
       // 1) stop accepting subscription/config work; 2) stop/cancel the shared
-      // coordinator and its provider runtimes (locked drivers own no resources).
+      // coordinator and its provider runtimes (provider runtimes stop their drivers).
       try { coordinator?.stop(); } catch (error) {
         logger.warn("coordinator_stop_error", { message: error instanceof Error ? error.message : String(error) });
       }

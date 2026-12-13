@@ -314,8 +314,21 @@ ineligible run, one RUNNING run, canonicals referencing the oldest eligible run:
    entries; `catalog_sync_runs_latest_eligible_idx` present); retention implementation
    re-verified its presence before proceeding.
 
-Implementation remains unauthorized until separate approval; these decisions
-establish direction only.
+Implementation was unauthorized at plan time until separate approval; these
+decisions established direction only. **Superseded — see Outcome addendum below.**
+
+## Outcome addendum (2026-12-13)
+
+Implementation was subsequently authorized and delivered as the operator CLI
+`db:prune-taxonomy-evidence` (`e69866f`): evidence-only pruning, K=2 per
+`(provider, source, scope_json)`, dry-run default, `--apply --confirm`
+required, per-batch referenced-run re-check, reconciliation tripwire,
+`catalog_sync_runs`/`conflicts_json` never touched. Deep-audit hardening
+(`1ec20de`): the CLI probes the configured `MARKETHUB_HOST`/`MARKETHUB_PORT`
+(wildcards normalized to loopback) instead of hardcoded `127.0.0.1:7070`.
+**The CLI has not been run live; `--apply` remains disabled pending a
+reviewed dry-run against the live DB with a closed-folder backup (database +
+key file) and separate approval.**
 
 ## Appendix — measurement method
 

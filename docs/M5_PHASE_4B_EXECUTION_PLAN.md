@@ -595,3 +595,11 @@ Official documentation describes published API behavior and plan limits. It does
 **Approve WP 4B-0 only.** Do not unlock `createRestProviderRegistration({ mode: "live" })` as a single production switch. First solve independent provider/capability registration, selection-policy order dependence, expired mapping resolution, the FYERS expired-history interval/quota mismatch, and the ignored strike-range input.
 
 After those corrections pass offline tests, verify each provider/capability separately. Activate historical on-demand first and option-chain on-demand in a separate gate. Keep scheduled sync/capture, bulk backfill and FYERS Standard expired intraday disabled until their specific prerequisites are proven and separately approved.
+
+---
+
+## Outcome addendum (2026-12-13) — plan executed; recommendation above is historical
+
+The staged approach above was followed: WP 4B-0 preflight (`23dfef6` + corrections), WP 4B-1 offline corrections (allowlist registration, deterministic fallback selection, FYERS 1M reject, completed-candle clamp, strike-range rejection, expired budget guard + resolution seam), WP 4B-2 entitlement probes, WP 4B-3 historical activation (`590f5af`), WP 4B-4 option-chain activation (`509cf6f`), WP 4B-5 coverage close-out (`9c6831b` + corrections; reconciled in `5341dd2` with evidence preserved in `docs/evidence/`). **M5 Phase 4B is complete for the tested scope** — see [`M5_PHASE_4B_COVERAGE_CLOSEOUT_2026-12-13.md`](M5_PHASE_4B_COVERAGE_CLOSEOUT_2026-12-13.md) §5 for the deep-audit reconciliation.
+
+Deep-audit remediation (2026-12-13, each phase independently audited READY): Upstox window filtering (`71d495d`); §5.3 automatic selection explicitly marked unavailable — deterministic ProviderId order is an interim fallback only (`23daedd`); retention probe targeting + FYERS quota fail-closed/Prime cap/default-off gate (`1ec20de`); evidence preservation + matrix reconciliation (`5341dd2`); docs/comments sweep (this addendum's commit). Retained gates: no retention `--apply` (dry-run review pending), no FYERS expired-intraday enablement (reset boundary unverified), no scheduled sync/capture or bulk backfill (no production scheduler), no broader provider activation beyond tested scope.

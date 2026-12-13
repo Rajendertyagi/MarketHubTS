@@ -50,8 +50,9 @@ import {
  * without reconstructing this service. No credential value is ever placed in a
  * failure, log, URL or fixture.
  *
- * This module is NOT wired into production composition. `apps/api/src/index.ts`
- * keeps `providers: []` and no route/MCP tool calls it until WP5E/G4.
+ * Wired into production composition via `createM5ReadServices({ mode: "live" })`
+ * in `apps/api/src/index.ts` (Stage G standing activation) and called by the
+ * on-demand quote/depth routes and MCP tools.
  */
 
 // --- Documented provider batch limits (plan §4.7, official docs accessed 2026-11-27) ---

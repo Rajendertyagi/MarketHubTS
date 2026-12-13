@@ -5,11 +5,12 @@ import { FyersStreamDriver, type FyersDriverOptions } from "./fyers-stream-drive
 /**
  * Explicit activation mode for a provider streaming driver (plan §7 G3).
  *
- * Production composition always passes `"locked"`: no SDK, socket, credential
- * read or live connection is constructed. `"live"` makes the real-driver
- * construction code reachable, but only from a separately authorized Stage G
- * change after independent review. This module keeps that code present and
- * offline-testable with injected seams without activating it in production.
+ * Production composition passes `"live"` (Stage G standing activation,
+ * owner-approved 2026-12-12): real SDK drivers are constructed with the
+ * credential store. `"locked"` remains available for tests and no-provider
+ * compositions — no SDK, socket, credential read or live connection is
+ * constructed in that mode. This module keeps both modes present and
+ * offline-testable with injected seams.
  */
 export type DriverActivationMode = "locked" | "live";
 

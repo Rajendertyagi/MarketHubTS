@@ -89,10 +89,11 @@ function abortedError(): Error {
  * deliberately does not own: the mandatory AbortSignal, the default-bundle mode
  * translation, typed terminal-failure reporting and idempotent stop.
  *
- * This class is NOT wired into production composition. `apps/api/src/index.ts`
- * keeps `LockedProviderDriver` until the separately authorized Stage G gate.
- * The Stage F `StreamSupervisor` remains the single reconnect/lifecycle owner;
- * SDK autoReconnect is disabled by the adapter and no retry loop is added here.
+ * Wired into production composition via `createUpstoxDriver({ mode: "live" })`
+ * in `apps/api/src/index.ts` (Stage G standing activation, owner-approved
+ * 2026-12-12). The Stage F `StreamSupervisor` remains the single
+ * reconnect/lifecycle owner; SDK autoReconnect is disabled by the adapter
+ * and no retry loop is added here.
  */
 export class UpstoxStreamDriver implements StreamingDriver {
   private readonly stream: UpstoxMarketDataStream;

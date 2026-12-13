@@ -82,8 +82,9 @@ function retain(
  * constructed or any network call is made — no chain is fabricated and the
  * token value is never placed in an error, log, URL or fixture.
  *
- * This class is NOT wired into production composition. `apps/api/src/index.ts`
- * keeps `providers: []` until the separately authorized activation gate.
+ * Wired into production composition via the M5 Phase 4B allowlist
+ * (`createRestProviderRegistration` in `apps/api/src/index.ts` /
+ * `m5-composition.ts`, tested scope).
  */
 export class UpstoxOptionChainProvider implements OptionChainProvider {
   readonly id: ProviderId = "UPSTOX";

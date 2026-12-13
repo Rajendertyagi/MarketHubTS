@@ -21,20 +21,20 @@ import { FuturesChainService } from "./futures-chain-service";
  * paths (plan §7.7 row 12).
  *
  * This module deliberately mirrors `provider-driver-factory.ts`: an explicit
- * activation mode where production always passes `"locked"`. In locked mode
- * NO REST provider wrapper and NO provider-capable read service is constructed,
- * so no credential read, no network call and no live activation can occur.
- * `"live"` makes the already-reviewed WP5A–D/F/G wrappers constructible with
- * injected seams for deterministic offline tests; it is never used by the
- * production composition root and is not an activation grant.
+ * activation mode. In locked mode NO REST provider wrapper and NO
+ * provider-capable read service is constructed, so no credential read, no
+ * network call and no live activation can occur (used by tests and
+ * no-provider compositions). `"live"` makes the already-reviewed WP5A–D/F/G
+ * wrappers constructible with injected seams for deterministic offline tests.
  *
  * WP 4B-1a adds an `"allowlist"` mode: only the explicitly enabled
  * provider/capability wrappers are constructed (unselected providers are
  * never constructed, so they cannot read credentials or expose a callable
- * instance). Production composition in `index.ts` stays `"locked"` in this
- * task — allowlist activation is a later, separately approved step
- * (WP 4B-3/4B-4). `"live"` remains exactly equivalent to an all-enabled
- * allowlist for existing callers/tests.
+ * instance). Production composition in `index.ts` passes `"allowlist"` for
+ * REST registration (M5 Phase 4B WP 4B-3/4B-4, tested scope) and `"live"`
+ * for the dedicated read services (Stage G standing activation). `"live"`
+ * remains exactly equivalent to an all-enabled allowlist for existing
+ * callers/tests.
  *
  * The canonical services themselves are always built here so REST, MCP and
  * WebUI share ONE instance per process and the G0 write guard is threaded
@@ -180,9 +180,9 @@ export function createM5Services(options: M5ServiceConstructionOptions): {
 // --- Dedicated non-live read services --------------------------------------
 
 export interface M5ReadServices {
-  /** Null in locked mode: no provider-capable read path exists in production. */
+  /** Null only in locked mode (tests/no-provider compositions); live in production. */
   onDemand: OnDemandQuoteService | null;
-  /** Null in locked mode: no provider-capable read path exists in production. */
+  /** Null only in locked mode (tests/no-provider compositions); live in production. */
   futuresChain: FuturesChainService | null;
 }
 
@@ -201,8 +201,9 @@ export type M5ReadServicesRequest =
 
 /**
  * Construct the dedicated on-demand quote/depth and futures-chain read paths.
- * Both are null in locked mode so a production caller receives an explicit
- * "unavailable" state rather than a service that could make a live call.
+ * Both are null in locked mode (tests/no-provider compositions) so a caller
+ * receives an explicit "unavailable" state rather than a service that could
+ * make a live call; production passes `"live"` (Stage G standing activation).
  *
  * Live mode requires a canonical catalogue (type-enforced) so identity
  * validation cannot be silently skipped in a live composition.

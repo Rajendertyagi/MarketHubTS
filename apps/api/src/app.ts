@@ -72,10 +72,10 @@ export interface AppDependencies {
   catalogRefresh?: CatalogMasterRefresh;
   /** G0-C: injected write coordinator; absent = legacy behaviour (all writes allowed). */
   writeGuard?: ApiWriteGuard | undefined;
-  /** WP5E: provider seams. Defaults are empty (locked) so no live call is possible. */
+  /** WP5E: provider seams. Defaults are empty for tests/no-provider compositions; production injects the Phase 4B allowlist. */
   historicalProviders?: HistoricalProvider[];
   optionChainProviders?: OptionChainProvider[];
-  /** WP5E: dedicated non-live read paths. Null in the locked production composition. */
+  /** WP5E: dedicated read paths. Null only in locked/no-provider compositions; live in production. */
   onDemandQuoteService?: OnDemandQuoteService | null;
   futuresChainService?: FuturesChainService | null;
 }
@@ -227,8 +227,8 @@ export function createApp(deps: AppDependencies) {
   // succeeds; `catalogRefresh` remains injectable so tests never make calls.
 
   // M5 canonical historical/snapshot services. The provider lists come from an
-  // injectable seam: production passes the locked/empty registration, while
-  // offline tests inject the reviewed REST wrappers with deterministic fakes.
+  // injectable seam: production passes the Phase 4B allowlist registration,
+  // while offline tests inject deterministic fakes.
   // The G0 write guard is threaded into BOTH services (and their repositories)
   // through the one shared construction helper used by both composition roots.
   const appSettings = deps.appSettings ?? new AppSettings(deps.db.db, deps.writeGuard);

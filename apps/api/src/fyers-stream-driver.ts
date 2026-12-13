@@ -90,10 +90,12 @@ function abortedError(): Error {
  * in BOTH start and update, the default-bundle depth translation, typed
  * terminal-failure forwarding and idempotent stop.
  *
- * This class is NOT wired into production composition. `apps/api/src/index.ts`
- * keeps `LockedProviderDriver` until the separately authorized Stage G gate.
- * The Stage F `StreamSupervisor` remains the single reconnect/lifecycle owner;
- * SDK-side `autoreconnect()` is never exposed and no retry loop is added here.
+ * Wired into production composition via `createFyersDriver({ mode: "live" })`
+ * in `apps/api/src/index.ts` (Stage G standing activation; the saved access
+ * token expires daily at 06:30 IST and requires periodic re-login + API
+ * process restart). The Stage F `StreamSupervisor` remains the single
+ * reconnect/lifecycle owner; SDK-side `autoreconnect()` is never exposed
+ * and no retry loop is added here.
  *
  * FYERS PROCESS-RESTART DECISION (plan §7.2.1 revision 6; PROVIDER_INTEGRATION
  * §7A): the FYERS SDK `fyersDataSocket.getInstance()` is a process-wide

@@ -48,8 +48,9 @@ import { UPSTOX_QUOTE_BATCH_LIMIT } from "./on-demand-quote-service";
  * - Credentials are read at request time (§7.2.1) from the encrypted store and
  *   non-secret settings; a rotated token is observed on the next call. No
  *   credential value is placed in an error, log, URL or fixture.
- * - This module is NOT wired into production composition. `apps/api/src/index.ts`
- *   keeps `providers: []` and no route/MCP tool calls it until WP5E/G4.
+ * - Wired into production composition via `createM5ReadServices({ mode: "live" })`
+ *   in `apps/api/src/index.ts` (Stage G standing activation) and called by the
+ *   futures-chain routes and MCP tools.
  */
 
 // --- Documented provider endpoints / limits ---

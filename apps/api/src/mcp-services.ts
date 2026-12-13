@@ -17,7 +17,8 @@ import type { FuturesChainService } from "./futures-chain-service";
 /**
  * App-owned MCP service seam. WP5E wires the dedicated non-live quote/depth and
  * futures-chain read paths into the same shared MCP composition used by REST and
- * WebUI. Both tools return honest `unavailable` in locked production composition.
+ * WebUI. Both tools return honest `unavailable` only in locked
+ * (no-provider) compositions; production passes live services.
  */
 export interface HttpMcpServices extends McpServices {}
 
