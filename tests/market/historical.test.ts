@@ -153,6 +153,31 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  test("fetch result is not truncated at the store page limit for large ranges", async () => {
+    // Read-back must page through the store (default page 5000) so a large
+    // request returns every persisted candle, not only the first page.
+    const h = harness([new FakeProvider("UPSTOX", [])]);
+    const base = Date.parse("2025-01-01T00:00:00Z");
+    const total = 5001;
+    try {
+      h.handle.sqlite.exec("BEGIN IMMEDIATE");
+      const stmt = h.handle.sqlite.query(
+        `INSERT INTO historical_candles
+         (canonical_id, interval, ts_ms, open, high, low, close, volume, oi, provider, provenance_json, received_at)
+         VALUES (?, '5m', ?, 10, 12, 9, 11, 100, 50, 'UPSTOX', '{"source":"provider-rest","provider":"UPSTOX","receivedAt":"2026-01-01T00:00:00.000Z"}', '2026-01-01T00:00:00.000Z')`
+      );
+      for (let i = 0; i < total; i++) stmt.run(CANON, base + i * 60_000);
+      h.handle.sqlite.exec("COMMIT");
+      const result = await h.service.fetchOnDemand(request({
+        interval: "5m",
+        fromMs: base,
+        toMs: base + (total - 1) * 60_000
+      }));
+      expect(result.candles.length).toBe(total);
+      expect(new Set(result.candles.map((c) => c.tsMs)).size).toBe(total);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("alternate provider fills a gap; original UNAVAILABLE note retained; no overwrite", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");

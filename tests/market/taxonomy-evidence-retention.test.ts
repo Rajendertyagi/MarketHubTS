@@ -739,6 +739,26 @@ describe("retention CLI --db-path validation (spawned process)", () => {
     } finally { removeTempDir(dir); }
   });
 
+  test("nonexistent MARKETHUB_DB_PATH is refused too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-retention-cli-"));
+    const missing = join(dir, "missing-env.sqlite");
+    try {
+      const { stderr, exitCode } = await runCli([], dir, { MARKETHUB_DB_PATH: missing });
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain("database file does not exist");
+      expect(existsSync(missing)).toBe(false);
+    } finally { removeTempDir(dir); }
+  });
+
+  test("whitespace-only MARKETHUB_DB_PATH is rejected, not opened as a path", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-retention-cli-"));
+    try {
+      const { stderr, exitCode } = await runCli([], dir, { MARKETHUB_DB_PATH: "   " });
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain("empty");
+    } finally { removeTempDir(dir); }
+  });
+
   test("valid explicit --db-path dry-run still works", async () => {
     const { dir, handle } = freshDb();
     const dbPath = join(dir, "test.sqlite");

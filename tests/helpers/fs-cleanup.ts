@@ -71,7 +71,7 @@ export function removeTempDir(dir: string, attempts = 100, delayMs = 50): void {
  * (`maxRetries: 0` on the `rm` call) to keep the event loop free throughout.
  *
  * Default budget is 150 attempts × 100ms (15s). This is intentionally larger
- * than the sync helper's 40 × 50ms because the async path is used under heavy
+ * than the sync helper's 100 × 50ms because the async path is used under heavy
  * parallel full-suite load where GC finalization can be delayed (a 60×100ms
  * budget proved insufficient on CI: EBUSY teardown failure after ~7s); the
  * extra headroom is cheap (the loop yields, not blocks) and avoids flaky

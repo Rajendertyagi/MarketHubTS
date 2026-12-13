@@ -7,6 +7,7 @@ import {
   openDatabase,
   repairDailyCandleAnchors
 } from "../../packages/database/src/index";
+import { normalizeCandleStartMs } from "../../packages/market-core/src/index";
 import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
 
 const IST_DAY_START = Date.parse("2026-01-04T18:30:00Z"); // IST 2026-01-05 00:00
@@ -31,6 +32,28 @@ function seed(sql: Sql, rows: Array<[string, string, number, string, string]>): 
 }
 
 describe("daily candle IST anchor repair pass", () => {
+  test("normalizeCandleStartMs: both provider conventions collapse for 1D/1W/1M; intraday untouched", () => {
+    const fyersDaily = Date.parse("2026-01-05T00:00:00Z");
+    const upstoxDaily = Date.parse("2026-01-05T00:00:00+05:30"); // IST midnight
+    expect(normalizeCandleStartMs(fyersDaily, "1D")).toBe(normalizeCandleStartMs(upstoxDaily, "1D"));
+    expect(normalizeCandleStartMs(fyersDaily, "1D")).toBe(Date.parse("2026-01-04T18:30:00Z"));
+    // Idempotent.
+    expect(normalizeCandleStartMs(normalizeCandleStartMs(fyersDaily, "1D"), "1D")).toBe(Date.parse("2026-01-04T18:30:00Z"));
+
+    const fyersWeekly = Date.parse("2026-01-05T00:00:00Z"); // Monday UTC midnight
+    const upstoxWeekly = Date.parse("2026-01-05T00:00:00+05:30"); // Monday IST midnight
+    expect(normalizeCandleStartMs(fyersWeekly, "1W")).toBe(normalizeCandleStartMs(upstoxWeekly, "1W"));
+    expect(normalizeCandleStartMs(fyersWeekly, "1W")).toBe(Date.parse("2026-01-04T18:30:00Z")); // Monday IST
+
+    const fyersMonthly = Date.parse("2026-02-01T00:00:00Z");
+    const upstoxMonthly = Date.parse("2026-02-01T00:00:00+05:30");
+    expect(normalizeCandleStartMs(fyersMonthly, "1M")).toBe(normalizeCandleStartMs(upstoxMonthly, "1M"));
+    expect(normalizeCandleStartMs(fyersMonthly, "1M")).toBe(Date.parse("2026-01-31T18:30:00Z")); // Feb 1 IST
+
+    const intraday = Date.parse("2026-01-05T09:15:00+05:30");
+    expect(normalizeCandleStartMs(intraday, "5m")).toBe(intraday);
+  });
+
   test("re-anchors UTC-midnight daily rows and merges same-period duplicates (first observation wins)", () => {
     const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
     const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });
@@ -70,6 +93,22 @@ describe("daily candle IST anchor repair pass", () => {
       const result = repairDailyCandleAnchors(handle.sqlite);
       expect(result.skipped).toBe(false);
       expect(result.reason).toBe("nothing-to-repair");
+      const marker = handle.sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(DAILY_CANDLE_ANCHOR_MARKER_KEY);
+      expect(marker).toBeNull();
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
+  test("table-absent upgrade paths are a no-op without a marker", () => {
+    const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
+    const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });
+    try {
+      handle.sqlite.exec("DROP TABLE historical_candles");
+      const result = repairDailyCandleAnchors(handle.sqlite);
+      expect(result.skipped).toBe(false);
+      expect(result.reason).toBe("table-absent");
       const marker = handle.sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(DAILY_CANDLE_ANCHOR_MARKER_KEY);
       expect(marker).toBeNull();
     } finally {

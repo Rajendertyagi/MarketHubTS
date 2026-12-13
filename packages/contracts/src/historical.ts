@@ -60,7 +60,11 @@ export const historicalCandleSchema = z.object({
 export interface CandleRangeRequest {
   canonicalId: string;
   interval: CandleInterval;
+  /** Window start, inclusive on canonical candle-start tsMs. For 1D/1W/1M the
+   * canonical start is exchange-local (IST day/Monday/month start), so use IST
+   * range bounds (e.g. parseIstDateRange) to avoid excluding the first period. */
   fromMs: number;
+  /** Window end, inclusive on canonical candle-start tsMs. */
   toMs: number;
   /** Optional provider preference; no fixed priority is implied. When omitted, services use a deterministic ProviderId fallback order — interim only, NOT §5.3 automatic selection (see PRODUCT_REQUIREMENTS §5.3 status). */
   provider?: ProviderId;

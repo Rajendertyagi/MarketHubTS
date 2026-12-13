@@ -81,11 +81,16 @@ if (apply && !confirm) {
   process.exit(1);
 }
 
-const dbPath = dbPathArg ?? process.env.MARKETHUB_DB_PATH;
+const rawDbPath = dbPathArg ?? process.env.MARKETHUB_DB_PATH;
+const dbPath = rawDbPath !== undefined ? rawDbPath.trim() : undefined;
+if (rawDbPath !== undefined && (dbPath === undefined || dbPath === "")) {
+  console.error("database path is empty (check --db-path / MARKETHUB_DB_PATH)");
+  process.exit(1);
+}
 // A destructive CLI must never let a mistyped path create a new empty SQLite
 // file (openDatabase uses create: true) and then operate on it. Refuse when an
 // explicitly selected database does not exist yet.
-if (dbPath !== undefined && dbPath.trim() !== "") {
+if (dbPath !== undefined) {
   const resolved = resolveDatabasePath(dbPath);
   if (!existsSync(resolved)) {
     console.error(

@@ -11,12 +11,14 @@ import { normalizeCandleStartMs } from "@markethub/market-core";
  * midnight, so one IST trading date was stored as two rows with different
  * `ts_ms`; first-write-wins could never see them as duplicates. New writes are
  * normalized by `HistoricalCandleService`; this pass repairs rows written
- * before that. Collisions are merged first-observation-wins (`received_at`,
- * the same rule as upsert), keeping the stored row's provider attribution.
+ * before that. Collisions merge by earliest `received_at` (a deterministic
+ * proxy for "first observation"; ties break on provider id, then original
+ * ts), keeping the kept row's provider attribution.
  *
  * Absent-target convention (mirrors F1a/F2): when nothing needs repair, no
  * marker is written, so a later-restored pre-repair database is still repaired
- * on a subsequent startup. Intraday intervals are never touched.
+ * on a subsequent startup (at the cost of a cheap rescan each startup).
+ * Intraday intervals are never touched.
  */
 export const DAILY_CANDLE_ANCHOR_MARKER_KEY = "daily_candle_ist_anchor_v1";
 
@@ -48,8 +50,8 @@ export function repairDailyCandleAnchors(sqlite: Database): DailyCandleAnchorRep
   if (!table) return base({ reason: "table-absent" });
 
   const rows = sqlite.query(
-    "SELECT canonical_id, interval, ts_ms, received_at FROM historical_candles WHERE interval IN ('1D','1W','1M')"
-  ).all() as Array<{ canonical_id: string; interval: string; ts_ms: number; received_at: string }>;
+    "SELECT canonical_id, interval, ts_ms, provider, received_at FROM historical_candles WHERE interval IN ('1D','1W','1M') ORDER BY canonical_id, interval, received_at, provider, ts_ms"
+  ).all() as Array<{ canonical_id: string; interval: string; ts_ms: number; provider: string; received_at: string }>;
 
   const needs = rows
     .map((r) => ({ ...r, normalized: normalizeCandleStartMs(r.ts_ms, r.interval as CandleInterval) }))
@@ -60,10 +62,19 @@ export function repairDailyCandleAnchors(sqlite: Database): DailyCandleAnchorRep
   let mergedDuplicates = 0;
   sqlite.exec("BEGIN IMMEDIATE");
   try {
+    // Re-check inside the write transaction: a concurrent startup may have
+    // completed the repair between our first check and the lock.
+    const markerInside = sqlite.query("SELECT value FROM app_meta WHERE key = ?").get(DAILY_CANDLE_ANCHOR_MARKER_KEY) as { value: string } | null;
+    if (markerInside) {
+      sqlite.exec("ROLLBACK");
+      let parsed: unknown = markerInside.value;
+      try { parsed = JSON.parse(markerInside.value) as unknown; } catch { /* raw value is the marker */ }
+      return base({ skipped: true, reason: "marker-exists", marker: parsed });
+    }
     for (const row of needs) {
       const existing = sqlite.query(
-        "SELECT received_at FROM historical_candles WHERE canonical_id = ? AND interval = ? AND ts_ms = ?"
-      ).get(row.canonical_id, row.interval, row.normalized) as { received_at: string } | null;
+        "SELECT received_at, provider FROM historical_candles WHERE canonical_id = ? AND interval = ? AND ts_ms = ?"
+      ).get(row.canonical_id, row.interval, row.normalized) as { received_at: string; provider: string } | null;
       if (!existing) {
         sqlite.query(
           "UPDATE historical_candles SET ts_ms = ? WHERE canonical_id = ? AND interval = ? AND ts_ms = ?"
@@ -71,9 +82,12 @@ export function repairDailyCandleAnchors(sqlite: Database): DailyCandleAnchorRep
         updated++;
         continue;
       }
-      // Same period already stored: keep the earlier observation (first-write
-      // wins), drop the other row. Provider attribution of the kept row stays.
-      if (row.received_at < existing.received_at) {
+      // Same period already stored: keep the earliest observation, with a
+      // deterministic tie-break (provider id) so the outcome never depends on
+      // scan order. The kept row's provider attribution stays.
+      const incomingWins = row.received_at < existing.received_at ||
+        (row.received_at === existing.received_at && row.provider < existing.provider);
+      if (incomingWins) {
         sqlite.query(
           "DELETE FROM historical_candles WHERE canonical_id = ? AND interval = ? AND ts_ms = ?"
         ).run(row.canonical_id, row.interval, row.normalized);
@@ -94,7 +108,7 @@ export function repairDailyCandleAnchors(sqlite: Database): DailyCandleAnchorRep
       updated,
       mergedDuplicates
     };
-    sqlite.query("INSERT INTO app_meta(key, value, updated_at) VALUES (?, ?, ?)").run(
+    sqlite.query("INSERT OR IGNORE INTO app_meta(key, value, updated_at) VALUES (?, ?, ?)").run(
       DAILY_CANDLE_ANCHOR_MARKER_KEY, JSON.stringify(marker), Date.now()
     );
     sqlite.exec("COMMIT");

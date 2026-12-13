@@ -57,9 +57,10 @@ export interface CoverageStatus {
 }
 
 export interface HistoricalFetchResult {
-  /** Provider-returned candles for this call (including any that conflicted
-   * with stored values). `conflicts` reports how many were not applied; the
-   * authoritative stored set is available via `getCached()`. */
+  /** Canonical persisted candles for the requested [fromMs, toMs] window
+   * (inclusive on candle-start tsMs), read back from the store after this
+   * call. Conflicting provider observations are never duplicated here; they
+   * are counted in `conflicts` and recorded as CONFLICT range notes. */
   candles: HistoricalCandle[];
   gaps: CandleGap[];
   unavailable: DataUnavailableReport[];
@@ -198,9 +199,19 @@ export class HistoricalCandleService {
         // canonical tsMs within this outcome (first wins) so two raw
         // timestamps collapsing to one period cannot double-write.
         const byTs = new Map<number, HistoricalCandle>();
+        let collapsedConflicts = 0;
         for (const raw of outcome.candles) {
           const tsMs = normalizeCandleStartMs(raw.tsMs, raw.interval);
-          if (!byTs.has(tsMs)) byTs.set(tsMs, tsMs === raw.tsMs ? raw : { ...raw, tsMs });
+          const canonical = tsMs === raw.tsMs ? raw : { ...raw, tsMs };
+          const prior = byTs.get(tsMs);
+          if (!prior) { byTs.set(tsMs, canonical); continue; }
+          // Same period twice in one response: keep the first, but count a
+          // genuine value disagreement as a conflict (never drop it silently).
+          if (
+            prior.open !== canonical.open || prior.high !== canonical.high ||
+            prior.low !== canonical.low || prior.close !== canonical.close ||
+            prior.volume !== canonical.volume || prior.oi !== canonical.oi
+          ) collapsedConflicts++;
         }
         // Defense in depth: never return or persist candles outside the
         // exact requested [fromMs, toMs] window (inclusive on candle-start
@@ -213,6 +224,7 @@ export class HistoricalCandleService {
           const result = this.options.candles.upsertCandles(inRange);
           conflicts += result.conflicts;
         }
+        conflicts += collapsedConflicts;
         if (outcome.noData) {
           // Explicit provider no_data is authoritative and permanent: record an
           // attributed UNAVAILABLE note, never fabricate candles, and allow an
@@ -245,9 +257,20 @@ export class HistoricalCandleService {
     // source of truth (first-write-wins), so return what was actually kept
     // instead of concatenating provider responses that may contain
     // conflicting duplicates. Rejected observations live in CONFLICT notes.
-    const candles = this.options.candles.getCandles(
-      request.canonicalId, request.interval, request.fromMs, request.toMs
-    );
+    // Paged by ts keyset: CandleStore.getCandles is bounded per call, and a
+    // single read would silently truncate large ranges.
+    const candles: HistoricalCandle[] = [];
+    let cursor = request.fromMs;
+    for (;;) {
+      const page = this.options.candles.getCandles(
+        request.canonicalId, request.interval, cursor, request.toMs
+      );
+      if (page.length === 0) break;
+      candles.push(...page);
+      const last = page[page.length - 1]!.tsMs;
+      if (last >= request.toMs) break;
+      cursor = last + 1;
+    }
     return { candles, gaps, unavailable, conflicts, providersTried };
   }
 
