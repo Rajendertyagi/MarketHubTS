@@ -32,7 +32,10 @@ on FYERS NIFTY 22400CE 5m from S4). Note: daily-candle `tsMs` conventions
 differ by provider (FYERS MARUTI at 00:00Z vs Upstox at 18:30Z previous day
 = same IST dates), so cross-provider daily duplicates do not
 conflict-detect; recorded as an observation for future normalization work,
-not changed by the smokes.
+not changed by the smokes. (The WP4B-3 evidence note “cached set is 9”
+reflects the smoke-time read count; the current stored MARUTI daily rows
+are 10 — 5 per provider under their distinct `tsMs` conventions. The
+evidence file is preserved verbatim; the DB count above is authoritative.)
 
 ## 2. Option-chain coverage matrix (measured)
 

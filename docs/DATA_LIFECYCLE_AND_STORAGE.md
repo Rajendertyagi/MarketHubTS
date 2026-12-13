@@ -1,6 +1,6 @@
 # Data Lifecycle and Storage
 
-> **Status:** Confirmed lifecycle requirements and storage design; M1/M2 persistence foundations, M4 Stage D live subscription persistence, M5 offline historical/option-chain persistence (Phases 1–4A, plus offline data-completion work packages) and M6-C activity persistence are implemented. Live ticks remain in memory only; provider-backed historical/option-chain retrieval remains Stage-G gated.
+> **Status:** Confirmed lifecycle requirements and storage design; M1/M2 persistence foundations, M4 Stage D live subscription persistence, M5 offline historical/option-chain persistence (Phases 1–4A, plus offline data-completion work packages) and M6-C activity persistence are implemented. Live ticks remain in memory only; provider-backed on-demand historical/option-chain retrieval is live for the tested scope (Phase 4B; scheduled sync/capture and bulk backfill remain gated).
 > **Last updated:** 2026-11-29
 > **Related:** [ARCHITECTURE.md](ARCHITECTURE.md), [MARKET_DATA_AND_CATALOG.md](MARKET_DATA_AND_CATALOG.md), [PROVIDER_INTEGRATION.md](PROVIDER_INTEGRATION.md), [WEBUI_AND_CONFIGURATION.md](WEBUI_AND_CONFIGURATION.md), [OPERATIONS_BACKUP_AND_RECOVERY.md](OPERATIONS_BACKUP_AND_RECOVERY.md)
 

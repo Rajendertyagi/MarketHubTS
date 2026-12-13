@@ -79,8 +79,9 @@ export interface LiveRestProviderOptions {
 
 /**
  * Register the request-time-credential REST wrappers into the shared M5
- * services. Locked mode returns two empty arrays — the honest production
- * state while Stage G activation remains separately authorized.
+ * services. Locked mode returns two empty arrays (tests/no-provider
+ * compositions); production passes `"allowlist"`/`"live"` since the Stage G
+ * standing activation + M5 Phase 4B (tested scope).
  *
  * Live mode constructs all four wrappers but makes NO call at construction
  * time; every wrapper still reads the current credential at request time and
