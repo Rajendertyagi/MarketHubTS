@@ -97,6 +97,8 @@ Document source and availability limitations for each dataset (see [MARKET_DATA_
 - No fixed Upstox-first or FYERS-first dependency.
 - Preserve provider attribution and timestamps.
 
+> **Status (2026-12-13): NOT IMPLEMENTED — automatic selection is unavailable.** No capability-, freshness-, reliability- or quota-aware selection policy exists yet, and the plumbing it requires (per-provider capability/quota/freshness/reliability signals exposed to the historical and snapshot services) has not been built. Current interim behavior in both services: an explicit provider preference is honored (historical: preference first, then fallback to the remaining providers with full `providersTried` reporting; option-chain: explicit provider is exclusive); with no explicit provider, providers are tried in deterministic ProviderId order (FYERS before UPSTOX). That order exists only so registration-array order never determines selection — it is **not** §5.3 automatic selection and must not be described as such. Explicit preference is currently the only caller-controlled selection mechanism.
+
 ### 5.4 Data normalization and truthfulness
 Provide: (1) stable canonical fields shared across providers; (2) additional provider-specific fields preserved without losing original information; (3) source/provider attribution; (4) original provider observation timestamps where available; (5) explicit data freshness and availability state.
 

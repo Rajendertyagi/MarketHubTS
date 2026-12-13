@@ -280,11 +280,14 @@ export class OptionChainSnapshotService {
     if (request.strikeRangeJson !== null && request.strikeRangeJson !== undefined) {
       return { snapshot: null, error: "OPTION_CHAIN_STRIKE_RANGE_UNSUPPORTED" };
     }
-    // WP 4B-1a deterministic provider-selection policy: an explicit provider
-    // remains exclusive (unchanged); with no explicit provider, eligible
-    // providers are tried in deterministic ProviderId order (sorted by id),
-    // never registration array order. First success wins; on error the next
-    // provider in that deterministic order is tried (existing semantics).
+    // WP 4B-1a interim deterministic fallback order — NOT §5.3 automatic
+    // selection (capability/freshness/reliability/quota-aware selection is
+    // not implemented; see PRODUCT_REQUIREMENTS §5.3 status). An explicit
+    // provider remains exclusive (unchanged); with no explicit provider,
+    // eligible providers are tried in deterministic ProviderId order (sorted
+    // by id), never registration array order. First success wins; on error
+    // the next provider in that deterministic order is tried (existing
+    // semantics).
     // Eligibility (ACTIVE mapping / product scope) is still enforced
     // per-provider by resolveRequestForProvider below.
     const providers = request.provider

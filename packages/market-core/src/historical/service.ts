@@ -357,8 +357,11 @@ export class HistoricalCandleService {
   }
 
   /**
-   * WP 4B-1a deterministic provider-selection policy (order-independent):
-   * registration array order must never determine selection. Eligible
+   * Interim deterministic fallback order (WP 4B-1a) — NOT automatic source
+   * selection. Product Requirements §5.3 automatic selection (by capability,
+   * availability, freshness, reliability, account limits) is NOT implemented:
+   * no such signals are plumbed into this service yet. This ordering exists
+   * only so registration array order never determines selection. Eligible
    * providers are the registered providers — eligibility itself (an ACTIVE
    * catalog mapping for the canonical instrument, or a resolvable expired
    * mapping for expired requests, when a catalog is configured) is enforced

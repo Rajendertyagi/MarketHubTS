@@ -62,7 +62,7 @@ export interface CandleRangeRequest {
   interval: CandleInterval;
   fromMs: number;
   toMs: number;
-  /** Optional provider preference; no fixed priority is implied. */
+  /** Optional provider preference; no fixed priority is implied. When omitted, services use a deterministic ProviderId fallback order — interim only, NOT §5.3 automatic selection (see PRODUCT_REQUIREMENTS §5.3 status). */
   provider?: ProviderId;
   /** Adapter hint: provider-native identifier resolved from catalog mappings by the caller. */
   nativeIdentifier?: string;
