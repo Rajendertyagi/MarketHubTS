@@ -187,6 +187,37 @@ describe("daily candle IST anchor repair pass", () => {
     }
   });
 
+  test("repository-shaped prior note is carried into competingHistory", () => {
+    const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
+    const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });
+    try {
+      const T0 = "2026-01-06T09:00:00.000Z";
+      const T1 = "2026-01-06T10:00:00.000Z";
+      seed(handle.sqlite, [["cat-E", "1D", IST_DAY_START, "UPSTOX", T0]], { close: 50 });
+      // A note in the repository upsert's shape (not the repair's history shape).
+      handle.sqlite.query(
+        `INSERT INTO candle_range_notes
+         (canonical_id, interval, provider, range_start_ms, kind, range_end_ms, reason_code, reason_json, requested_at, updated_at)
+         VALUES ('cat-E', '1D', 'FYERS', ?, 'CONFLICT', ?, NULL, ?, ?, ?)`
+      ).run(
+        IST_DAY_START, IST_DAY_START,
+        JSON.stringify({ storedProvider: "UPSTOX", stored: { close: 50 }, competingProvider: "FYERS", competing: { close: 55 }, tsMs: IST_DAY_START }),
+        T0, T0
+      );
+      seed(handle.sqlite, [["cat-E", "1D", FYERS_DAILY, "FYERS", T1]], { close: 60 });
+      repairDailyCandleAnchors(handle.sqlite);
+      const note = handle.sqlite.query(
+        "SELECT reason_json FROM candle_range_notes WHERE canonical_id = 'cat-E' AND kind = 'CONFLICT'"
+      ).get() as { reason_json: string };
+      const reason = JSON.parse(note.reason_json) as { competingHistory?: Array<{ close: number; provider?: string }> };
+      expect(reason.competingHistory?.map((c) => c.close)).toEqual([55, 60]);
+      expect(reason.competingHistory?.[0]?.provider).toBe("FYERS");
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
   test("table-absent upgrade paths are a no-op without a marker", () => {
     const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
     const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });

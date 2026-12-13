@@ -484,7 +484,8 @@ describe("UpstoxHistoricalAdapter", () => {
     const day = Date.parse("2026-01-05T00:00:00+05:30");
     const adapter = new UpstoxHistoricalAdapter({
       token: "t", now: () => NOW,
-      fetchImpl: async () => json({ status: "success", data: { candles: [["2026-01-05T00:00:00+05:30", 10, 12, 9, 11, 100, 5]] } })
+      // UTC-midnight stamp: dropped by the pre-fix raw-window filter.
+      fetchImpl: async () => json({ status: "success", data: { candles: [["2026-01-05T00:00:00Z", 10, 12, 9, 11, 100, 5]] } })
     });
     const candles = (await adapter.fetchCandles(request({
       expired: true, interval: "1D", nativeIdentifier: "NSE_FO|73507|24-04-2025", fromMs: day, toMs: day
