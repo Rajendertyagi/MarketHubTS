@@ -14,6 +14,12 @@
 
 Both must operate **independently and simultaneously** whenever configured. Additional providers may be introduced later without changing MCP or WebUI contracts.
 
+**Owner decision (2026-12-13): operate on free/Standard tiers only.** FYERS Standard plan, no FYERS Prime, no Upstox Plus. Consequences kept as-is:
+- FYERS expired-intraday historical stays **gated OFF by default** (`fyers.expiredIntradayEnabled` unset): the Standard cap is 10 requests/day and the reset-boundary timezone is officially unspecified. Do not set the Prime attestation (`fyers.expiredIntradayPrimeVerified`) or raise the budget above 10.
+- Upstox expired history stays unavailable (Plus entitlement-denied, `UDAPI1149`); no activation attempt is expected to succeed.
+- Standard rate limits apply: FYERS 5/s · 50/min · 5,000/day (>3 per-minute breaches/day = rest-of-day block); Upstox 50/s · 500/min · 2,000/30min.
+This decision is revisited only by explicit owner instruction.
+
 ## 1A. Verified M3 authentication decisions (owner-directed, 2026-11-16)
 
 These decisions govern M3 implementation. Full source list in [REFERENCES.md](REFERENCES.md).

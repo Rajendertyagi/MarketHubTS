@@ -58,6 +58,7 @@ Snapshots stored: 4 (UPSTOX 3 incl. repeat-capture immutability proof, FYERS 1).
   provider entitlement-denied (UDAPI1149, Plus required) with no separate
   expired gate — no expired data is returned), option-chain REST (both live
   for tested underlyings).
+- **Owner decision (2026-12-13, standing):** free/Standard tiers only (FYERS Standard, no Prime, no Upstox Plus). FYERS expired intraday stays gated OFF by default; never set `fyers.expiredIntradayPrimeVerified` or a budget above 10. Upstox expired history remains Plus-denied. Standard rate limits and pacing discipline apply.
 - **FYERS daily re-login** remains the operational prerequisite for FYERS
   streaming + REST (token expires 06:30 IST daily).
 - **Rate limits:** FYERS Data APIs Standard 5/s·50/min·5,000/day (Prime
