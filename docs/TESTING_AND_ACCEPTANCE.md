@@ -54,7 +54,7 @@ No real network call occurs in any Stage D or Stage E test; all SSE/fetch behavi
 - `bun run build`: **PASS** — package/app checks and web Vite production build.
 - `git diff --check`: **PASS** (exit 0).
 - Single-port runtime check (local): `bun run dev` builds the WebUI then serves API + built WebUI + MCP on one listener (default 7070, `MARKETHUB_PORT` override); no Vite dev server/proxy in the normal workflow. This is a runtime smoke check, not a substitute for the acceptance criteria in this document.
-- **Status distinction (current):** offline implementation is complete (12 M4 Stage G + M5 Phase 4B data-completion work packages; 2035 pass / 0 fail, CI run 49121507587). Production is live standing for the tested scope (live drivers, Phase 4B allowlist registrations, live read services). Real-provider verification is complete for the tested scope (Stage G streaming + Phase 4B on-demand REST); scheduled sync/capture, bulk backfill and unverified entitlement cases remain gated.
+- **Status distinction (current):** offline implementation is complete (12 M4 Stage G + M5 Phase 4B data-completion work packages; 2042 pass / 0 fail, CI run 49130818515). Production is live standing for the tested scope (live drivers, Phase 4B allowlist registrations, live read services). Real-provider verification is complete for the tested scope (Stage G streaming + Phase 4B on-demand REST); scheduled sync/capture, bulk backfill and unverified entitlement cases remain gated.
 
 ## 3. Provider-state matrix (required)
 
