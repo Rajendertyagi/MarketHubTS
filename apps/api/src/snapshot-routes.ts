@@ -62,9 +62,10 @@ export function registerSnapshotRoutes(app: Hono, deps: SnapshotRouteDependencie
     return c.json({ ok: true });
   });
 
-  // Manual on-demand capture. Option-chain REST providers remain locked
-  // pending WP 4B-4, so this honestly reports no provider rather than
-  // fabricating a chain. It never reads or mutates saved capture config.
+  // Manual on-demand capture. Option-chain REST providers are live under
+  // the WP 4B-4 allowlist activation; with no eligible provider this
+  // honestly reports no provider rather than fabricating a chain.
+  // It never reads or mutates saved capture config.
   app.post("/api/snapshots/capture", async (c) => {
     if (!isLocalPeer(c.req.raw, c.env)) {
       return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Manual capture is local-owner only" }), 403);

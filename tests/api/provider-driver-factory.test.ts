@@ -223,13 +223,11 @@ describe("production composition invariants (source-level, exact index.ts)", () 
     expect(indexSource).toMatch(/createDriver: \(\) => createFyersDriver\(\{\s*mode: "live", credentials,/);
     expect(indexSource).toMatch(/createFyersDriver\(\{\s*mode: "live", credentials,\s*\.\.\.\(providerConfig\.fyersAppId \? \{ appId: providerConfig\.fyersAppId \} : \{\}\)/);
     expect(indexSource).not.toContain("new LockedProviderDriver(");
-    // REST registration: WP 4B-3 historical allowlist (Upstox + FYERS
-    // historical only); option-chain providers remain absent pending WP 4B-4.
-    // M5 read services are live under the standing activation.
-    expect(indexSource).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true }, credentials, settings })');
+    // REST registration: WP 4B-3 historical allowlist + WP 4B-4 option-chain
+    // allowlist (all four capabilities enabled); M5 read services are live
+    // under the standing activation.
+    expect(indexSource).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings })');
     expect(indexSource).not.toContain('createRestProviderRegistration({ mode: "locked" })');
-    expect(indexSource).not.toContain("upstoxOptionChain: true");
-    expect(indexSource).not.toContain("fyersOptionChain: true");
     expect(indexSource).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog })');
     expect(indexSource).not.toContain('createM5ReadServices({ mode: "locked", catalog })');
   });

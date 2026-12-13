@@ -265,7 +265,7 @@ describe("WP5E — locked-by-default composition seam", () => {
     expect(reads.futuresChain).not.toBeNull();
   });
 
-  test("production composition: Upstox live (Stage G standing activation), FYERS live, REST historical allowlist (WP 4B-3), option-chain absent, M5 reads live", () => {
+  test("production composition: Upstox live (Stage G standing activation), FYERS live, REST allowlist historical+option-chain (WP 4B-3/4B-4), M5 reads live", () => {
     const source = readFileSync(join(process.cwd(), "apps/api/src/index.ts"), "utf8");
     // Upstox streaming is live under the Stage G standing activation
     // (owner-approved 2026-12-12 after reversible verification).
@@ -275,14 +275,11 @@ describe("WP5E — locked-by-default composition seam", () => {
     expect(source).toMatch(/createFyersDriver\(\{\s*mode: "live", credentials,/);
     expect(source).toContain('providerConfig.fyersAppId ? { appId: providerConfig.fyersAppId } : {}');
     expect(source).not.toContain('createFyersDriver({ mode: "locked" })');
-    // REST registration: WP 4B-3 historical allowlist (Upstox + FYERS
-    // historical only); option-chain providers remain absent pending WP 4B-4.
-    // M5 read services (on-demand + futures chain) are live under the same
-    // standing activation.
-    expect(source).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true }, credentials, settings })');
+    // REST registration: WP 4B-3 historical allowlist + WP 4B-4 option-chain
+    // allowlist (all four capabilities enabled); M5 read services
+    // (on-demand + futures chain) are live under the same standing activation.
+    expect(source).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings })');
     expect(source).not.toContain('createRestProviderRegistration({ mode: "locked" })');
-    expect(source).not.toContain("upstoxOptionChain: true");
-    expect(source).not.toContain("fyersOptionChain: true");
     expect(source).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog })');
     expect(source).not.toContain('createM5ReadServices({ mode: "locked", catalog })');
   });

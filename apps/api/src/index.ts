@@ -485,7 +485,7 @@ async function main() {
   const candleRepo = new CandleRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const activityRepo = new McpActivityRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
-  const restProviders = createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true }, credentials, settings });
+  const restProviders = createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings });
   const m5ReadServices = createM5ReadServices({ mode: "live", credentials, settings, catalog });
   const { historicalService, snapshotService } = createM5Services({
     candles: candleRepo,
