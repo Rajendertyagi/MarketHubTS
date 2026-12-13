@@ -1,5 +1,9 @@
 # M5 Phase 4B Activation Plan — Provider-Backed Historical & Option-Chain Reads (2026-12-13)
 
+> **SUPERSEDED (2026-12-13)** by [`M5_PHASE_4B_EXECUTION_PLAN.md`](M5_PHASE_4B_EXECUTION_PLAN.md).
+> Do not execute this plan. Retained as historical record of the preliminary design;
+> the execution plan's WP 4B-0…4B-5 sequence governs.
+
 > **Status:** PLAN ONLY. No activation, credential use, API start, or live
 > provider call is authorized by this document. Execution requires plan-audit
 > READY plus separate explicit approval. Authority:
