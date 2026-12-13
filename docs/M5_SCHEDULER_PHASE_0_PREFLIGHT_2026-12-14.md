@@ -25,7 +25,7 @@
 ### 1.3 `scheduleJson`
 
 - Storage: `historical_sync_configs.schedule_json` (`packages/database/src/schema.ts:508`), `option_chain_capture_configs.schedule_json` (`:528`).
-- Contracts: `packages/contracts/src/historical.ts:170,189`; `packages/contracts/src/snapshots.ts:99,122` (nullable string, no validator).
+- Contracts: `packages/contracts/src/historical.ts:170,189`; `packages/contracts/src/snapshots.ts:99,122` (opaque nullable string; no schedule-shape validator or consumer).
 - Repositories pass it through: `packages/database/src/repositories/candles.ts:269,281,312`; `packages/database/src/repositories/snapshots.ts:25,38,56,74`.
 - WebUI always writes `null`: `HistoricalPanel.tsx:224`, `SnapshotPanel.tsx:136`.
 - 0012 repair merges it as JSON: `packages/database/src/index.ts:1475-1485`.
@@ -38,7 +38,8 @@
   - Upstox: `historical.ts:15,189,238`, `option-chain.ts:33,48`, auth `index.ts:64,114`.
   - FYERS: `historical.ts:19,198,267`, `option-chain.ts:18,72,93`, auth `index.ts:43,88,218,304-305,360`.
 - `fetchWithRetry` wraps these `fetchImpl`s (`broker-*/src/*.ts`), so a gate installed as the injected `fetchImpl` sees every physical attempt and every adapter chunk.
-- API-owned read services (`on-demand-quote-service.ts`, `futures-chain-service.ts`) call provider REST directly with `fetchWithTimeout`/`fetchWithRetry`; they must use the same gate for their quota domains when the gate is wired.
+- Option-chain wrappers also default `fetchImpl ?? fetchWithTimeout` and feed the broker adapters: `apps/api/src/upstox-option-chain-provider.ts:97` (adapter call `:166`), `apps/api/src/fyers-option-chain-provider.ts:152` (adapter call `:248`); both constructed at `apps/api/src/m5-composition.ts:130,133`. The `UPSTOX:OPTION_CHAIN` and FYERS option-chain gates must be injected there too (matters for the Phase 6 snapshot workstream, not Phase 1/2).
+- API-owned read services (`on-demand-quote-service.ts`, `futures-chain-service.ts`) call provider REST directly with `fetchWithTimeout`/`fetchWithRetry`; they must use the same gate for their quota domains when the gate is wired. `futures-chain-service.ts:758-769` defines a local `defaultFetchWithTimeout` copy that duplicates the signal-overwrite behavior (`:766`), so the cancellation finding applies to that copy as well.
 
 ## 2. Quota-domain / call-site matrix
 
@@ -46,7 +47,7 @@ Official basis: Upstox limits are **per API, per user** (rate-limit page); FYERS
 
 | Quota domain (gate) | Provider | Endpoints / callers | Physical-request source |
 |---|---|---|---|
-| `FYERS:DATA_API` | FYERS | `/data/history` (`broker-fyers/src/historical.ts`), `/data/options-chain-v3` (`option-chain.ts:14`), `/data/quotes`, `/data/depth` (`apps/api/src/on-demand-quote-service.ts:69-70`), `/data/futures-chain` (`futures-chain-service.ts:58`), expired history (same history path) | Adapter chunk loops × `fetchWithRetry` attempts; fallback provider calls |
+| `FYERS:DATA_API` | FYERS | `/data/history` (`broker-fyers/src/historical.ts`), `/data/options-chain-v3` (`option-chain.ts:14`), `/data/quotes`, `/data/depth` (`apps/api/src/on-demand-quote-service.ts:69-70`), `/data/futures-chain` (`futures-chain-service.ts:58`), expired history (same history path) | Adapter chunk loops × `fetchWithRetry` attempts; fallback provider calls. Existing shared `FyersRestCooldown` (429/503) and the persistent expired-intraday daily budget (`apps/api/src/fyers-historical-provider.ts:228-307`) are the current reactive guards the new gate must complement, not replace. |
 | `FYERS:AUTH` (other category) | FYERS | token exchange/logout/profile (`broker-fyers/src/index.ts`) | Not Data API; separate gate (out of scheduler scope) |
 | `UPSTOX:HISTORICAL_V3` | Upstox | `/v3/historical-candle/...` (`broker-upstox/src/historical.ts:235`) via REST `/api/historical/fetch`, MCP on-demand, future scheduler | Chunk loop × retry attempts |
 | `UPSTOX:EXPIRED_V2` | Upstox | `/v2/expired-instruments/historical-candle/...` (`historical.ts:234`) — Plus-only, denied today | Same path |
@@ -61,12 +62,12 @@ Official basis: Upstox limits are **per API, per user** (rate-limit page); FYERS
 1. `HistoricalProvider.fetchCandles` → `HistoricalFetchOutcome { candles, noData? }`.
 2. `HistoricalCandleService.fetchOnDemand`: normalize → range filter → `CandleStore.upsertCandles(inRange)`.
 3. `CandleRepository.upsertCandles` returns `{ inserted, unchanged, conflicts, refreshed }` and writes CONFLICT notes via `recordConflict` (`packages/database/src/repositories/candles.ts:51-105,107-148`).
-4. **Gap:** the `CandleStore` structural interface declares only `{ conflicts: number }` (`packages/market-core/src/historical/service.ts:15`), so inserted/unchanged/refreshed are lost at the service seam. Plan §5.10 requires extending this contract.
+4. **Gap:** the `CandleStore` structural interface declares only `{ conflicts: number }` (`packages/market-core/src/historical/service.ts:12-18`), so inserted/unchanged/refreshed are lost at the service seam. Plan §5.10 requires extending this contract.
 5. No chunk checkpoint exists (no job record yet) → `next_from_ms` + counters cannot currently commit atomically. Phase 1/2 deliver that.
 
 ## 4. Cancellation findings (verified)
 
-- `HistoricalProvider.fetchCandles(request)` has **no `AbortSignal`** parameter (`packages/market-core/src/historical/service.ts:33`).
+- `HistoricalProvider.fetchCandles(request)` has **no `AbortSignal`** parameter (`packages/market-core/src/historical/service.ts:32-35`).
 - `fetchWithTimeout` constructs its own controller and overwrites the caller’s signal (`packages/market-core/src/provider.ts:171-179`).
 - `fetchWithRetry` retries **any thrown error** (`provider.ts:159-162`) and its sleeps are not abortable → a `RATE_GATE_DEFERRED` sentinel must be rethrown by classification, and retry sleeps must accept an abort signal.
 - `HistoricalCandleService.fetchOnDemand` converts provider errors to `REQUEST_ERROR` reports (`service.ts:243-254`); a typed deferral must be surfaced (rethrow or typed flag) so the runner does not advance `lastAttemptAt`.
@@ -84,7 +85,7 @@ Journal has 15 entries ending `0014` (latest `0014_bent_blazing_skull.sql`). Nex
 
 ## 7. Provider-limit table
 
-Unchanged from the plan §6 (studied from official pages 2026-12-13; re-check before implementation and before every live phase).
+Re-checked 2026-12-14 against the official pages (FYERS Plans & Limits; Upstox Rate Limits): figures unchanged from plan §6 (FYERS Standard Data APIs 5/s · 50/min · 5,000/day, expired intraday 10/day, >3 per-minute breaches/day → rest-of-day block; Upstox Standard APIs 50/s · 500/min · 2,000/30min per API per user, expired instruments Plus-only, V3 intraday from Jan 2022 / daily from Jan 2000). Re-check again before every live phase.
 
 ## 8. Contracts / migration outline (Phase 1 input)
 
