@@ -70,12 +70,15 @@ export function removeTempDir(dir: string, attempts = 40, delayMs = 50): void {
  * concurrently with the retry loop. The outer loop owns retries
  * (`maxRetries: 0` on the `rm` call) to keep the event loop free throughout.
  *
- * Default budget is 60 attempts × 100ms (6s). This is intentionally larger
+ * Default budget is 150 attempts × 100ms (15s). This is intentionally larger
  * than the sync helper's 40 × 50ms because the async path is used under heavy
- * parallel full-suite load where GC finalization can be delayed; the extra
- * headroom is cheap (the loop yields, not blocks) and avoids flaky EBUSY.
+ * parallel full-suite load where GC finalization can be delayed (a 60×100ms
+ * budget proved insufficient on CI: EBUSY teardown failure after ~7s); the
+ * extra headroom is cheap (the loop yields, not blocks) and avoids flaky
+ * EBUSY. The success path returns on the first attempt, so the larger budget
+ * is only paid when finalization is genuinely slow.
  */
-export async function removeTempDirAsync(dir: string, attempts = 60, delayMs = 100): Promise<void> {
+export async function removeTempDirAsync(dir: string, attempts = 150, delayMs = 100): Promise<void> {
   let lastError: unknown;
   for (let i = 0; i < attempts; i++) {
     forceGc();

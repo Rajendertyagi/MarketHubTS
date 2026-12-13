@@ -67,7 +67,9 @@ Each adapter must handle (as applicable and supported):
 
 ## 4. Automatic source selection
 
-- **Default:** automatic selection considering actual provider capabilities, data availability, freshness, reliability, and applicable subscription/account limits.
+> **Status (2026-12-13): NOT IMPLEMENTED as automatic selection.** The bullets below are the target requirement (mirrors PRODUCT_REQUIREMENTS §5.3). No capability/freshness/reliability/quota-aware selection exists yet; current interim behavior is explicit provider preference honored, otherwise deterministic ProviderId fallback order (FYERS before UPSTOX) in the historical/snapshot services. Do not describe the fallback as automatic selection.
+
+- **Default (target):** automatic selection considering actual provider capabilities, data availability, freshness, reliability, and applicable subscription/account limits.
 - **Optional:** manual provider preferences as advanced WebUI setting.
 - **No fixed Upstox-first or FYERS-first dependency.**
 - Preserve provider attribution and timestamps; expose why/which source is used and when unavailable.

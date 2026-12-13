@@ -13,7 +13,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { createServer } from "node:net";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -632,6 +632,83 @@ describe("taxonomy evidence retention reconciliation tripwire", () => {
       expect(result.reconciliationStop).toBe(true);
       expect(result.stopReason).toContain("STOP");
       expect(result.stopReason).toContain("restore from the pre-apply backup");
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+});
+
+describe("retention CLI --db-path validation (spawned process)", () => {
+  const CLI = join(process.cwd(), "packages/database/src/prune-taxonomy-evidence.ts");
+
+  async function runCli(args: string[], cwd: string, env: Record<string, string> = {}) {
+    const proc = Bun.spawn(["bun", CLI, ...args], {
+      cwd,
+      env: { ...process.env, ...env },
+      stdout: "pipe",
+      stderr: "pipe"
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited
+    ]);
+    return { stdout, stderr, exitCode };
+  }
+
+  test("missing --db-path value is rejected before any database is opened", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-retention-cli-"));
+    const sentinel = join(dir, "sentinel.sqlite");
+    try {
+      const { stderr, exitCode } = await runCli(
+        ["--apply", "--confirm", "--db-path"],
+        dir,
+        { MARKETHUB_DB_PATH: sentinel }
+      );
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain("--db-path requires a non-empty path value");
+      expect(existsSync(sentinel)).toBe(false);
+      expect(existsSync(join(dir, "data/markethub.sqlite"))).toBe(false);
+    } finally { removeTempDir(dir); }
+  });
+
+  test("empty --db-path value is rejected before any database is opened", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-retention-cli-"));
+    const sentinel = join(dir, "sentinel.sqlite");
+    try {
+      const { stderr, exitCode } = await runCli(
+        ["--apply", "--confirm", "--db-path", ""],
+        dir,
+        { MARKETHUB_DB_PATH: sentinel }
+      );
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain("--db-path requires a non-empty path value");
+      expect(existsSync(sentinel)).toBe(false);
+      expect(existsSync(join(dir, "data/markethub.sqlite"))).toBe(false);
+    } finally { removeTempDir(dir); }
+  });
+
+  test("option-looking --db-path value is rejected, not consumed as a path", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-retention-cli-"));
+    try {
+      const { stderr, exitCode } = await runCli(["--db-path", "--apply", "--confirm"], dir);
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain("--db-path requires a non-empty path value");
+      expect(existsSync(join(dir, "--apply"))).toBe(false);
+      expect(existsSync(join(dir, "data/markethub.sqlite"))).toBe(false);
+    } finally { removeTempDir(dir); }
+  });
+
+  test("valid explicit --db-path dry-run still works", async () => {
+    const { dir, handle } = freshDb();
+    const dbPath = join(dir, "test.sqlite");
+    try {
+      const { stdout, exitCode } = await runCli(["--db-path", dbPath], dir);
+      expect(exitCode).toBe(0);
+      const parsed = JSON.parse(stdout) as { dryRun: boolean; pass: string };
+      expect(parsed.pass).toBe("pruneTaxonomyEvidence");
+      expect(parsed.dryRun).toBe(true);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);

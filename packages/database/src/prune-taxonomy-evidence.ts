@@ -32,7 +32,18 @@ for (let i = 0; i < args.length; i++) {
   const arg = args[i]!;
   if (arg === "--apply") apply = true;
   else if (arg === "--confirm") confirm = true;
-  else if (arg === "--db-path") dbPathArg = args[++i];
+  else if (arg === "--db-path") {
+    // Reject missing/empty/option-looking values BEFORE opening any database:
+    // silently falling back to MARKETHUB_DB_PATH or the default path could
+    // delete evidence from a different database than the operator intended.
+    const next = args[i + 1];
+    if (next === undefined || next.trim() === "" || next.startsWith("-")) {
+      argError = "--db-path requires a non-empty path value";
+      break;
+    }
+    dbPathArg = next;
+    i++;
+  }
   else if (arg === "--help" || arg === "-h") {
     console.log(
       "Usage: bun run db:prune-taxonomy-evidence [--apply --confirm] [--db-path <path>]\n" +
