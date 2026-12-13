@@ -151,7 +151,7 @@ Endpoint: `GET /data/history`.
 - Per request: up to 100 days for minute resolutions `1,2,3,5,10,15,20,30,45,60,120,180,240`; up to 366 days for `1D`, `1W`, `1M`.
 - Completed candles: `range_to` must end before the current incomplete candle; for 1-minute requests use the previous minute, and for other resolutions subtract the relevant resolution. Existing adapter currently forwards the requested range without enforcing this completion boundary. **Add a tested completed-candle boundary policy before release or explicitly mark current/forming candle data as potentially partial.**
 - Standard plan: daily history last 5 years (from 2021), intraday last 1 year (from 2025), seconds unavailable.
-- Prime plan: daily 25+ years, intraday 5+ years, seconds last 30 days.
+- Prime plan: daily 25+ years, intraday 9+ years (entire available history), seconds last 30 days.
 - Official docs list 180-minute active history as supported. Current adapter code allows `180` in **both** active and expired allowlists (`broker-fyers/src/historical.ts:52-56`), while its own comment claims 180 is expired-only — a comment/code mismatch. WP 4B-1 must resolve coherently (keep 180 active with URL/response tests and fix the comment, or restrict to expired) and align docs; do not claim the adapter supports every official interval until resolved.
 
 ### 3.4 FYERS expired F&O historical data
@@ -165,6 +165,7 @@ Endpoint: `GET /data/history/fno/expired/historical-data`.
 - Optional fields must be read by name from the response `columns`; only the first six OHLCV columns are fixed. Greek values may legitimately be null.
 - Valid no-data response is `s: "no_data"` with empty candles; treat as an empty result, not a fabricated candle or generic network failure. Invalid input can return HTTP 422/code `-50`.
 - Standard plan: expired daily last 2 years; expired intraday **10 API requests per day**. Prime plan: daily 7+ years; intraday within Prime's general API limits.
+- Historical availability start dates (official): NSE from 2018-10-10, **BSE from 2023-08-07**, MCX from 2018-10-11 — BSE expired history (incl. SENSEX) is bounded to the post-2023-08-07 window regardless of plan.
 - Existing `FyersHistoricalAdapter.mapFyersResolution()` allows `1M` for expired F&O even though the current official documentation says monthly is coming soon. This is a **known code/documentation mismatch**. Add a pre-network test and reject `expired && interval === "1M"` before activation.
 - Existing adapter chunks up to 100 days per request. Each physical chunk is a separate API request and consumes the expired-intraday quota. The current source does not implement a persistent 10-request/day budget guard. **Keep FYERS expired intraday disabled for Standard accounts until request-budget enforcement and account plan are verified.** Do not rely on a process-local cooldown for a daily quota that survives restart.
 
