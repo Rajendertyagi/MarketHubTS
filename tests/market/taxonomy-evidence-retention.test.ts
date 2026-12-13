@@ -24,6 +24,7 @@ import {
   openDatabase,
   probeTcpListening,
   pruneTaxonomyEvidence,
+  resolveApiProbeTarget,
   selectTaxonomyEvidenceRetentionCandidates
 } from "../../packages/database/src/index";
 import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
@@ -563,6 +564,44 @@ describe("taxonomy evidence retention concurrency refusal", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
     expect(await probeTcpListening("127.0.0.1", address.port, 300)).toBe(false);
+  });
+
+  test("resolveApiProbeTarget: configured host/port preserved; wildcards normalize to loopback", () => {
+    expect(resolveApiProbeTarget("127.0.0.1", 7070)).toEqual({ host: "127.0.0.1", port: 7070 });
+    expect(resolveApiProbeTarget("127.0.0.1", 18080)).toEqual({ host: "127.0.0.1", port: 18080 });
+    expect(resolveApiProbeTarget("192.168.1.10", 7070)).toEqual({ host: "192.168.1.10", port: 7070 });
+    expect(resolveApiProbeTarget("0.0.0.0", 7070)).toEqual({ host: "127.0.0.1", port: 7070 });
+    expect(resolveApiProbeTarget("::", 7070)).toEqual({ host: "127.0.0.1", port: 7070 });
+    expect(resolveApiProbeTarget("", 7070)).toEqual({ host: "127.0.0.1", port: 7070 });
+  });
+
+  test("custom probe port: a listening API on a non-default port refuses the run (real TCP probe)", async () => {
+    const { dir, handle, sql } = freshDb();
+    const server = createServer((socket) => socket.end());
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address() as { port: number };
+    try {
+      seedMainFixture(sql);
+      let caught: unknown = null;
+      try {
+        await pruneTaxonomyEvidence(handle, {
+          now: NOW,
+          apiProbeHost: "127.0.0.1",
+          apiProbePort: address.port,
+          apiProbeTimeoutMs: 1000
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(TaxonomyEvidenceRetentionError);
+      expect((caught as TaxonomyEvidenceRetentionError).code).toBe("CONCURRENCY_REFUSAL");
+      expect((caught as TaxonomyEvidenceRetentionError).message).toContain(`127.0.0.1:${address.port}`);
+      expect(evidenceCount(sql)).toBe(13);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
   });
 });
 

@@ -1,9 +1,11 @@
+import { loadConfig } from "@markethub/config";
 import { defaultMigrationsFolder, openDatabase } from "./index";
 import { assertSchemaCurrent } from "./taxonomy-seed";
 import {
   TAXONOMY_EVIDENCE_RETENTION_BACKUP_PREREQUISITE,
   TaxonomyEvidenceRetentionError,
-  pruneTaxonomyEvidence
+  pruneTaxonomyEvidence,
+  resolveApiProbeTarget
 } from "./taxonomy-evidence-retention";
 
 // Evidence-only taxonomy retention operator command (RETENTION_PLAN_2026-12-12
@@ -14,8 +16,10 @@ import {
 // rows for superseded eligible runs and requires --confirm as an explicit
 // acknowledgement; the backup prerequisite is printed before any deletion.
 // catalog_sync_runs rows and conflicts_json are never touched. The command
-// refuses to run (both modes) while the API is listening on 127.0.0.1:7070
-// or a catalog sync run started within the last 2 hours is unfinished.
+// refuses to run (both modes) while the API is listening at the configured
+// host/port (loadConfig MARKETHUB_HOST/MARKETHUB_PORT, wildcards normalized
+// to loopback) or a catalog sync run started within the last 2 hours is
+// unfinished.
 // MARKETHUB_DB_PATH selects the database when --db-path is absent. The
 // command never applies migrations: it requires the schema to be current
 // and stops otherwise (run `bun run db:migrate` first).
@@ -72,7 +76,13 @@ try {
     // Printed before any deletion (stderr; stdout carries the JSON result).
     console.error(`PREREQUISITE: ${TAXONOMY_EVIDENCE_RETENTION_BACKUP_PREREQUISITE}`);
   }
-  const result = await pruneTaxonomyEvidence(handle, { apply });
+  const appConfig = loadConfig();
+  const probeTarget = resolveApiProbeTarget(appConfig.host, appConfig.port);
+  const result = await pruneTaxonomyEvidence(handle, {
+    apply,
+    apiProbeHost: probeTarget.host,
+    apiProbePort: probeTarget.port
+  });
   console.log(JSON.stringify(result, null, 2));
   if (result.reconciliationStop) {
     console.error(`STOP: ${result.stopReason ?? "reconciliation issues increased during pruning"}`);

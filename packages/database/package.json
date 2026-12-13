@@ -19,6 +19,7 @@
     "db:generate-expiry-retirements": "bun src/generate-expiry-retirements.ts"
   },
   "dependencies": {
+    "@markethub/config": "workspace:*",
     "@markethub/contracts": "workspace:*",
     "@markethub/market-core": "workspace:*",
     "drizzle-orm": "0.45.4"

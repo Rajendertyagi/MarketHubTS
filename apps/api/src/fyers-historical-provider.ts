@@ -17,7 +17,8 @@ import {
 import { fetchWithTimeout, type FetchLike, type HistoricalFetchOutcome, type HistoricalProvider } from "@markethub/market-core";
 
 /**
- * WP 4B-1b FYERS expired-intraday daily budget guard (plan §3.4/§8.3).
+ * WP 4B-1b FYERS expired-intraday daily budget guard (plan §3.4/§8.3),
+ * hardened after the 2026-12-13 deep audit:
  *
  * Official FYERS documentation: Standard plan expired F&O intraday is limited
  * to 10 API requests per day; Prime accounts have higher general limits. The
@@ -26,17 +27,41 @@ import { fetchWithTimeout, type FetchLike, type HistoricalFetchOutcome, type His
  * durable ProviderSettings (`app_meta`) store so it survives restart — a
  * process-local cooldown must never be treated as the daily quota counter.
  *
- * Keys (non-secret counters only; no credential/account values are stored):
+ * Known limitations (why the path is gated OFF by default):
+ * - The counter only sees requests made through this MarketHub instance;
+ *   calls made outside the application are invisible, so the counter is a
+ *   lower bound on account usage, never the account's true daily total.
+ * - The IST-midnight reset is ASSUMED (counter keyed by IST calendar date);
+ *   official pages state the daily limit but do not establish the reset
+ *   boundary. Until that boundary is verified from an official source, the
+ *   path stays disabled (see the enabled gate below).
+ *
+ * Keys (non-secret counters/flags only; no credential/account values):
+ * - gate: `fyers.expiredIntradayEnabled` — expired-intraday requests are
+ *   refused pre-fetch unless this is exactly "true" (request-time read).
+ *   Default (unset) is OFF.
  * - override: `fyers.expiredIntradayDailyBudget` — positive integer string;
  *   read at request time (per physical request). Invalid/non-positive values
- *   fall back fail-safe to the default 10. Set a higher value only for a
- *   verified Prime account.
+ *   fall back fail-safe to the default 10. Values above 10 are honored ONLY
+ *   when the Prime attestation below is also "true"; otherwise capped at 10.
+ * - prime attestation: `fyers.expiredIntradayPrimeVerified` — operator
+ *   attestation (WebUI-owned operational config) that the account's Prime
+ *   entitlement was verified outside the application. The application cannot
+ *   verify subscription tier itself; without this flag the budget never
+ *   exceeds the Standard 10.
  * - counter: `fyers.expiredIntraday.<YYYY-MM-DD IST>` — integer string count
- *   for that IST calendar day. IST rollover resets naturally by key date.
+ *   for that IST calendar day. IST rollover resets naturally by key date
+ *   (assumed boundary, see above). A malformed stored counter fails CLOSED
+ *   (`FYERS_EXPIRED_INTRADAY_COUNTER_INVALID`, no request made) — it is
+ *   never silently treated as zero.
  */
+export const FYERS_EXPIRED_INTRADAY_ENABLED_SETTING = "fyers.expiredIntradayEnabled";
+export const FYERS_EXPIRED_INTRADAY_PRIME_VERIFIED_SETTING = "fyers.expiredIntradayPrimeVerified";
 export const FYERS_EXPIRED_INTRADAY_BUDGET_SETTING = "fyers.expiredIntradayDailyBudget";
 export const FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET = 10;
 export const FYERS_EXPIRED_INTRADAY_BUDGET_EXHAUSTED = "FYERS_EXPIRED_INTRADAY_BUDGET_EXHAUSTED";
+export const FYERS_EXPIRED_INTRADAY_DISABLED = "FYERS_EXPIRED_INTRADAY_DISABLED";
+export const FYERS_EXPIRED_INTRADAY_COUNTER_INVALID = "FYERS_EXPIRED_INTRADAY_COUNTER_INVALID";
 
 /** Counter key for one IST calendar day (`YYYY-MM-DD`). */
 export function fyersExpiredIntradayCounterKey(istDate: string): string {
@@ -48,21 +73,36 @@ export function isFyersExpiredIntraday(request: CandleRangeRequest): boolean {
   return request.expired === true && request.interval !== "1D" && request.interval !== "1W" && request.interval !== "1M";
 }
 
-/** Positive-integer budget override; anything else falls back to the Standard default 10. */
-export function parseFyersExpiredIntradayBudget(raw: string | null): number {
+/**
+ * Positive-integer budget override; anything else falls back to the Standard
+ * default 10. Values above 10 require Prime-verified attestation — without
+ * it they are capped at 10 (the application cannot verify subscription tier).
+ */
+export function parseFyersExpiredIntradayBudget(raw: string | null, primeVerified = false): number {
   if (typeof raw !== "string") return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
   const value = Number(trimmed);
-  return Number.isInteger(value) && value > 0 ? value : FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
+  if (!Number.isInteger(value) || value <= 0) return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
+  if (value > FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET && !primeVerified) {
+    return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
+  }
+  return value;
 }
 
+/**
+ * Stored counter: unset/empty means no requests yet today (0). Any other
+ * malformed value fails CLOSED by throwing — a corrupt counter must never
+ * silently reset the budget to zero and re-open the daily allowance.
+ */
 function parseExpiredIntradayCounter(raw: string | null): number {
   if (typeof raw !== "string") return 0;
   const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return 0;
+  if (trimmed === "") return 0;
+  if (!/^\d+$/.test(trimmed)) throw new Error(FYERS_EXPIRED_INTRADAY_COUNTER_INVALID);
   const value = Number(trimmed);
-  return Number.isInteger(value) && value >= 0 ? value : 0;
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(FYERS_EXPIRED_INTRADAY_COUNTER_INVALID);
+  return value;
 }
 
 /**
@@ -120,8 +160,9 @@ export interface FyersHistoricalProviderOptions {
  * process restart (plan §7.2.1 / PROVIDER_INTEGRATION.md §7A) — a concern of
  * the streaming runtime, not of this REST wrapper.
  *
- * This class is NOT wired into production composition. `apps/api/src/index.ts`
- * keeps `providers: []` until the separately authorized activation gate.
+ * Wired into production composition via the M5 Phase 4B allowlist
+ * (`apps/api/src/index.ts` / `m5-composition.ts`); expired-intraday requests
+ * additionally require the default-off enabled gate above.
  */
 export class FyersHistoricalProvider implements HistoricalProvider {
   readonly id: ProviderId = "FYERS";
@@ -195,6 +236,14 @@ export class FyersHistoricalProvider implements HistoricalProvider {
     // before the underlying fetch is invoked — no request is made, no
     // candles are fabricated, and the service reports it as REQUEST_ERROR.
     if (isFyersExpiredIntraday(request)) {
+      // Gate (default OFF): the daily-reset boundary is unverified and the
+      // counter cannot see out-of-application calls, so expired intraday
+      // stays disabled until an operator explicitly enables it after
+      // verifying those conditions. Refused before any adapter/network use.
+      const enabledRaw = await this.options.settings.get(FYERS_EXPIRED_INTRADAY_ENABLED_SETTING);
+      if (typeof enabledRaw !== "string" || enabledRaw.trim().toLowerCase() !== "true") {
+        throw new Error(FYERS_EXPIRED_INTRADAY_DISABLED);
+      }
       const underlying: FetchLike = this.options.fetchImpl ?? fetchWithTimeout;
       const countingFetch: FetchLike = async (url, init, timeoutMs) => {
         await this.reserveExpiredIntradayRequest();
@@ -241,11 +290,13 @@ export class FyersHistoricalProvider implements HistoricalProvider {
   private reserveExpiredIntradayRequest(): Promise<void> {
     const run = async (): Promise<void> => {
       const counterKey = fyersExpiredIntradayCounterKey(istDateString(this.now()));
-      const [budgetRaw, counterRaw] = await Promise.all([
+      const [budgetRaw, counterRaw, primeRaw] = await Promise.all([
         this.options.settings.get(FYERS_EXPIRED_INTRADAY_BUDGET_SETTING),
-        this.options.settings.get(counterKey)
+        this.options.settings.get(counterKey),
+        this.options.settings.get(FYERS_EXPIRED_INTRADAY_PRIME_VERIFIED_SETTING)
       ]);
-      const budget = parseFyersExpiredIntradayBudget(budgetRaw);
+      const primeVerified = typeof primeRaw === "string" && primeRaw.trim().toLowerCase() === "true";
+      const budget = parseFyersExpiredIntradayBudget(budgetRaw, primeVerified);
       const current = parseExpiredIntradayCounter(counterRaw);
       if (current >= budget) {
         throw new Error(FYERS_EXPIRED_INTRADAY_BUDGET_EXHAUSTED);

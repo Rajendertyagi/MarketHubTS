@@ -269,8 +269,9 @@ export class HistoricalCandleService {
       }
     }
     // Apply the saved provider preference defensively. Invalid/missing policy
-    // means no preference — fallback order is the deterministic ProviderId
-    // order documented on selectProviders, never registration order.
+    // means no preference — fallback order is the interim deterministic
+    // ProviderId order documented on selectProviders (NOT §5.3 automatic
+    // selection), never registration order.
     // Alternate providers are still tried by fetchOnDemand (prefer-then-fallback).
     let preferredProvider: ProviderId | undefined;
     if (config.providerPolicyJson) {

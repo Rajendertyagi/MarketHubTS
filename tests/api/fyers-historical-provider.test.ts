@@ -25,6 +25,8 @@ import {
 import {
   FyersHistoricalProvider,
   FYERS_EXPIRED_INTRADAY_BUDGET_SETTING,
+  FYERS_EXPIRED_INTRADAY_ENABLED_SETTING,
+  FYERS_EXPIRED_INTRADAY_PRIME_VERIFIED_SETTING,
   fyersExpiredIntradayCounterKey
 } from "../../apps/api/src/fyers-historical-provider";
 import { closeDatabaseHandle, removeTempDirAsync } from "../helpers/fs-cleanup";
@@ -120,6 +122,8 @@ function harness(opts: {
   responder?: (url: string, index: number) => Response;
   now?: number;
   cooldown?: FyersRestCooldown;
+  /** Seed the expired-intraday gate ON (default) so budget tests exercise the guard; false leaves it unset (production default: disabled). */
+  expiredIntradayEnabled?: boolean;
 } = {}) {
   const clock = { now: opts.now ?? NOW };
   const credentials = new FakeCredentials(opts.token === undefined ? TOKEN_A : opts.token);
@@ -127,6 +131,7 @@ function harness(opts: {
   const appId = opts.appId === undefined ? APP_ID : opts.appId;
   if (appId !== null) settings.values.set(FYERS_APP_ID_SETTING, appId);
   if (opts.expiry !== undefined && opts.expiry !== null) settings.values.set(FYERS_EXPIRY_SETTING, opts.expiry);
+  if (opts.expiredIntradayEnabled !== false) settings.values.set(FYERS_EXPIRED_INTRADAY_ENABLED_SETTING, "true");
   const fetch = new FakeFetch(opts.responder ?? (() => regularResponse()));
   const provider = new FyersHistoricalProvider({
     credentials, settings, fetchImpl: fetch.handler, now: () => clock.now,
@@ -558,7 +563,7 @@ describe("FyersHistoricalProvider expired-intraday budget guard (WP 4B-1b)", () 
   });
 
   test("counter persists across wrapper instances (restart simulation)", async () => {
-    const settings = new FakeSettings({ [FYERS_APP_ID_SETTING]: APP_ID });
+    const settings = new FakeSettings({ [FYERS_APP_ID_SETTING]: APP_ID, [FYERS_EXPIRED_INTRADAY_ENABLED_SETTING]: "true" });
     await settings.set(FYERS_EXPIRED_INTRADAY_BUDGET_SETTING, "2");
     const credentials = new FakeCredentials(TOKEN_A);
     const fetch = new FakeFetch(() => expiredResponse());
@@ -617,5 +622,47 @@ describe("FyersHistoricalProvider expired-intraday budget guard (WP 4B-1b)", () 
     expect(await settings.get(fyersExpiredIntradayCounterKey("2026-01-10"))).toBe("2");
     await expect(provider.fetchCandles(expiredIntraday())).rejects.toThrow("FYERS_EXPIRED_INTRADAY_BUDGET_EXHAUSTED");
     expect(fetch.calls.length).toBe(2);
+  });
+
+  test("gate default off: unset or false enabled flag refuses expired intraday pre-fetch", async () => {
+    const unset = harness({ responder: () => expiredResponse(), expiredIntradayEnabled: false });
+    await expect(unset.provider.fetchCandles(expiredIntraday())).rejects.toThrow("FYERS_EXPIRED_INTRADAY_DISABLED");
+    expect(unset.fetch.calls.length).toBe(0);
+    expect(await unset.settings.get(fyersExpiredIntradayCounterKey("2026-01-10"))).toBeNull();
+
+    const off = harness({ responder: () => expiredResponse() });
+    await off.settings.set(FYERS_EXPIRED_INTRADAY_ENABLED_SETTING, "false");
+    await expect(off.provider.fetchCandles(expiredIntraday())).rejects.toThrow("FYERS_EXPIRED_INTRADAY_DISABLED");
+    expect(off.fetch.calls.length).toBe(0);
+
+    // Non-expired-intraday paths are unaffected by the gate.
+    const active = harness({ expiredIntradayEnabled: false });
+    const outcome = await active.provider.fetchCandles(request({ interval: "5m" }));
+    expect(outcome.candles.length).toBe(1);
+    expect(active.fetch.calls.length).toBe(1);
+  });
+
+  test("malformed stored counter fails closed instead of resetting the budget to zero", async () => {
+    for (const bad of ["abc", "-1", "2.5", "1e3", "9999999999999999999999"]) {
+      const { fetch, provider, settings } = harness({ responder: () => expiredResponse() });
+      await settings.set(fyersExpiredIntradayCounterKey("2026-01-10"), bad);
+      await expect(provider.fetchCandles(expiredIntraday())).rejects.toThrow("FYERS_EXPIRED_INTRADAY_COUNTER_INVALID");
+      expect(fetch.calls.length).toBe(0);
+    }
+  });
+
+  test("budget override above 10 requires Prime-verified attestation; otherwise capped at 10", async () => {
+    const capped = harness({ responder: () => expiredResponse() });
+    await capped.settings.set(FYERS_EXPIRED_INTRADAY_BUDGET_SETTING, "50");
+    for (let i = 0; i < 10; i++) await capped.provider.fetchCandles(expiredIntraday());
+    await expect(capped.provider.fetchCandles(expiredIntraday())).rejects.toThrow("FYERS_EXPIRED_INTRADAY_BUDGET_EXHAUSTED");
+    expect(capped.fetch.calls.length).toBe(10);
+
+    const prime = harness({ responder: () => expiredResponse() });
+    await prime.settings.set(FYERS_EXPIRED_INTRADAY_BUDGET_SETTING, "50");
+    await prime.settings.set(FYERS_EXPIRED_INTRADAY_PRIME_VERIFIED_SETTING, "true");
+    for (let i = 0; i < 11; i++) await prime.provider.fetchCandles(expiredIntraday());
+    expect(prime.fetch.calls.length).toBe(11);
+    expect(await prime.settings.get(fyersExpiredIntradayCounterKey("2026-01-10"))).toBe("11");
   });
 });

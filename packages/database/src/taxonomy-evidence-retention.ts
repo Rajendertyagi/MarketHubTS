@@ -30,8 +30,11 @@ import { appMeta } from "./schema";
  * the audit marker). `--apply` deletes in bounded batches (<=1000 evidence
  * ids per batch, each batch its own transaction) with a mandatory per-batch
  * re-check of the referenced-run set. Concurrency refusal (both modes): a
- * listening API on 127.0.0.1:7070, or any unfinished run started within the
- * last 2 hours, refuses the run before anything is selected or deleted.
+ * listening API at the configured host/port (the CLI resolves it from
+ * `loadConfig()` MARKETHUB_HOST/MARKETHUB_PORT via `resolveApiProbeTarget`;
+ * the library default is 127.0.0.1:7070), or any unfinished run started
+ * within the last 2 hours, refuses the run before anything is selected or
+ * deleted.
  */
 
 export const TAXONOMY_EVIDENCE_RETENTION_META_KEY = "taxonomy_evidence_retention_last_run";
@@ -127,6 +130,21 @@ export class TaxonomyEvidenceRetentionError extends Error {
     this.code = code;
     if (details !== undefined) this.details = details;
   }
+}
+
+/**
+ * Resolve the API-listening probe target from configured host/port.
+ * Wildcard/empty hosts (0.0.0.0, ::, "") normalize to loopback: the probe
+ * only needs to know whether *this machine's* API is listening on the
+ * configured port, and connecting to a wildcard address is not portable.
+ * Any other host (including a LAN address) is probed as configured.
+ */
+export function resolveApiProbeTarget(host: string, port: number): { host: string; port: number } {
+  const trimmed = host.trim();
+  if (trimmed === "" || trimmed === "0.0.0.0" || trimmed === "::") {
+    return { host: DEFAULT_API_PROBE_HOST, port };
+  }
+  return { host: trimmed, port };
 }
 
 /** Real TCP probe: true only when a connection to host:port succeeds. */

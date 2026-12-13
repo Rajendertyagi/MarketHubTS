@@ -124,6 +124,7 @@
       "name": "@markethub/database",
       "version": "0.1.0",
       "dependencies": {
+        "@markethub/config": "workspace:*",
         "@markethub/contracts": "workspace:*",
         "@markethub/market-core": "workspace:*",
         "drizzle-orm": "0.45.4",

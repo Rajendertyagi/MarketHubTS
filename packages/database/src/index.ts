@@ -4151,6 +4151,7 @@ export {
   getReferencedTaxonomyRunIds,
   probeTcpListening,
   pruneTaxonomyEvidence,
+  resolveApiProbeTarget,
   selectTaxonomyEvidenceRetentionCandidates
 } from "./taxonomy-evidence-retention";
 export type {
