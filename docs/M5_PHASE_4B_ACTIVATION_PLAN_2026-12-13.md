@@ -41,7 +41,7 @@ of scope except as regression checks.
   rate-limit behavior for either provider. Catalogue-refresh success and
   streaming verification do **not** prove REST entitlement.
 
-## 3. Change under review (one activation hunk + two stale-comment updates, reversible)
+## 3. Change under review (one activation hunk + two stale-comment updates, reversible) — SUPERSEDED, DO NOT EXECUTE
 
 `apps/api/src/index.ts` (activation hunk) plus comment-only updates in two route files:
 

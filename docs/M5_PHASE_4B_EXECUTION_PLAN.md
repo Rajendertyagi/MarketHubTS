@@ -152,7 +152,7 @@ Endpoint: `GET /data/history`.
 - Completed candles: `range_to` must end before the current incomplete candle; for 1-minute requests use the previous minute, and for other resolutions subtract the relevant resolution. Existing adapter currently forwards the requested range without enforcing this completion boundary. **Add a tested completed-candle boundary policy before release or explicitly mark current/forming candle data as potentially partial.**
 - Standard plan: daily history last 5 years (from 2021), intraday last 1 year (from 2025), seconds unavailable.
 - Prime plan: daily 25+ years, intraday 5+ years, seconds last 30 days.
-- Official docs list 180-minute active history as supported. The current adapter's active-resolution allowlist excludes `180m`, although its expired allowlist includes it. Either add 180m support with tests or explicitly keep it unavailable; do not claim the adapter supports every official interval.
+- Official docs list 180-minute active history as supported. Current adapter code allows `180` in **both** active and expired allowlists (`broker-fyers/src/historical.ts:52-56`), while its own comment claims 180 is expired-only — a comment/code mismatch. WP 4B-1 must resolve coherently (keep 180 active with URL/response tests and fix the comment, or restrict to expired) and align docs; do not claim the adapter supports every official interval until resolved.
 
 ### 3.4 FYERS expired F&O historical data
 
@@ -277,7 +277,7 @@ Existing tests already cover credential lookup/rotation, parsing, provenance, th
 Record the missing or correction cases:
 - registration allowlist matrix tests (locked; each provider/capability independently enabled; both; none);
 - provider-selection result invariant under reversed registration order;
-- active FYERS `180m` documented support vs current adapter allowlist;
+- active FYERS `180m` comment/code mismatch (code allows 180 active+expired; comment claims expired-only — record actual behavior, resolve in 4B-1);
 - FYERS expired monthly `1M` must reject before network;
 - FYERS Standard expired intraday request budget across all physical range chunks;
 - expired contract mapping remains safe when the ordinary provider mapping is inactive/closed;
@@ -321,7 +321,7 @@ Tests must reverse provider registration order and prove identical policy result
 ### 8.3 Historical adapter correctness
 
 - Reject FYERS expired `1M` before any network request until official documentation announces availability.
-- Either add FYERS active `180m` (supported by current official docs) and its URL/response tests, or leave it explicitly unavailable and document the limited adapter support.
+- Resolve FYERS `180m` coherently: code currently allows 180 for both active and expired while its comment claims expired-only — either keep active 180 with URL/response tests and fix the comment, or restrict to expired and document the limited adapter support.
 - Implement a safe completed-candle range boundary for FYERS, or explicitly expose that the requested final candle may be partial. Prefer complete candles for product historical storage.
 - Add/retain explicit Upstox expired interval rejection for every interval outside `1m`, `3m`, `5m`, `15m`, `30m`, `1D`.
 - Add a separate FYERS expired-intraday budget guard before any Standard-plan activation. Count actual HTTP requests/chunks and the two-request FYERS option-chain discovery/select sequence separately. Do not let retries or restarts bypass a quota counter where the provider's plan quota is daily.
@@ -353,7 +353,7 @@ Record this assessment in the implementation report (mandatory per `PROJECT_MANA
 
 Requires separate explicit approval naming the exact provider and capability. No data backfill, no DB persistence, and no API start are needed for the initial adapter-level probe if a controlled test runner can use the existing credential store and request-time wrappers without storing the returned data.
 
-**Probe vehicle (specified):** a throwaway bun script in the operator tmp dir that opens a **VACUUM copy** of the live DB (credentials included) read-write *on the copy only*, constructs `SqliteCredentialStore` + the specific provider wrapper directly, executes the bounded probe calls, prints only sanitized evidence (§9.3), and discards the copy. The live DB file is never opened read-write by probes; no API process is started; returned market data is not persisted anywhere (evidence summaries only). FYERS probes require a same-day fresh login (wrapper expiry guard enforces); Upstox probes use the standing analytics token. If a copy-based runner proves impractical for a capability, that capability's probe falls back to post-activation verification under WP 4B-3/4B-4 smokes instead — recorded as UNVERIFIED until then.
+**Probe vehicle (specified):** a throwaway bun script in the operator tmp dir that opens a **VACUUM copy** of the live DB (credentials included) read-write *on the copy only*, constructs `SqliteCredentialStore` + the specific provider wrapper directly, executes the bounded probe calls, prints only sanitized evidence (§9.3), and discards the copy. **Key handling (required):** `SqliteCredentialStore` derives the key path from the DB path (`<db-dir>/markethub.key`), so the runner must copy `data/markethub.key` into the same temp dir as the DB copy (preserving its protections), never print it, and **securely delete both the DB copy and the key copy on exit** (the pair together can decrypt credentials). The source DB is opened **read-only** for the VACUUM INTO; only the copy is opened read-write. The live DB file is never opened read-write by probes; no API process is started; returned market data is not persisted anywhere (evidence summaries only). FYERS probes require a same-day fresh login (wrapper expiry guard enforces); Upstox probes use the standing analytics token. If a copy-based runner proves impractical for a capability, that capability's probe falls back to post-activation verification under WP 4B-3/4B-4 smokes instead — recorded as UNVERIFIED until then.
 
 ### 9.1 Pre-probe checks
 
