@@ -17,14 +17,17 @@ const INTRADAY = Date.parse("2026-01-05T09:15:00+05:30");
 
 type Sql = ReturnType<typeof openDatabase>["sqlite"];
 
-function seed(sql: Sql, rows: Array<[string, string, number, string, string]>, close = 11): void {
+interface SeedValues { open?: number; high?: number; low?: number; close?: number; volume?: number | null; oi?: number | null }
+
+function seed(sql: Sql, rows: Array<[string, string, number, string, string]>, values: SeedValues = {}): void {
+  const v = { open: 10, high: 12, low: 9, close: 11, volume: 100, oi: 50, ...values };
   for (const [canonicalId, interval, tsMs, provider, receivedAt] of rows) {
     sql.query(
       `INSERT INTO historical_candles
        (canonical_id, interval, ts_ms, open, high, low, close, volume, oi, provider, provenance_json, received_at)
-       VALUES (?, ?, ?, 10, 12, 9, ?, 100, 50, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      canonicalId, interval, tsMs, close, provider,
+      canonicalId, interval, tsMs, v.open, v.high, v.low, v.close, v.volume, v.oi, provider,
       JSON.stringify({ source: "provider-rest", provider, receivedAt }),
       receivedAt
     );
@@ -129,8 +132,8 @@ describe("daily candle IST anchor repair pass", () => {
       const T = "2026-01-06T10:00:00.000Z";
       // Equal received_at: tie-break keeps FYERS. The UPSTOX row (close 77)
       // is deleted, so its values must survive in conflict metadata.
-      seed(handle.sqlite, [["cat-C", "1D", IST_DAY_START, "UPSTOX", T]], 77);
-      seed(handle.sqlite, [["cat-C", "1D", FYERS_DAILY, "FYERS", T]], 99);
+      seed(handle.sqlite, [["cat-C", "1D", IST_DAY_START, "UPSTOX", T]], { open: 70, high: 80, low: 60, close: 77, volume: 700, oi: 7 });
+      seed(handle.sqlite, [["cat-C", "1D", FYERS_DAILY, "FYERS", T]], { open: 90, high: 100, low: 80, close: 99, volume: 900, oi: 9 });
       const result = repairDailyCandleAnchors(handle.sqlite);
       expect(result.mergedDuplicates).toBe(1);
       expect(result.conflictNotesWritten).toBe(1);
@@ -143,11 +146,41 @@ describe("daily candle IST anchor repair pass", () => {
       expect(notes[0]!.provider).toBe("UPSTOX"); // the rejected observation's provider
       expect(notes[0]!.kind).toBe("CONFLICT");
       expect(notes[0]!.range_start_ms).toBe(IST_DAY_START);
-      const reason = JSON.parse(notes[0]!.reason_json) as { stored: { close: number }; competing: { close: number }; competingProvider: string; storedProvider: string };
+      const reason = JSON.parse(notes[0]!.reason_json) as {
+        storedProvider: string; stored: Record<string, number>;
+        competingProvider: string; competing: Record<string, number>;
+      };
       expect(reason.storedProvider).toBe("FYERS");
-      expect(reason.stored.close).toBe(99);
+      // Full OHLCV of the kept row is preserved, not only close.
+      expect(reason.stored).toEqual({ open: 90, high: 100, low: 80, close: 99, volume: 900, oi: 9 });
       expect(reason.competingProvider).toBe("UPSTOX");
-      expect(reason.competing.close).toBe(77);
+      expect(reason.competing).toEqual({ open: 70, high: 80, low: 60, close: 77, volume: 700, oi: 7 });
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
+  test("repeated merges on the same note key preserve every rejected observation in history", () => {
+    const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
+    const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });
+    try {
+      const T0 = "2026-01-06T09:00:00.000Z";
+      const T1 = "2026-01-06T10:00:00.000Z";
+      const T2 = "2026-01-06T11:00:00.000Z";
+      // Existing canonical row wins (earliest). Two FYERS rows at different raw
+      // timestamps normalize onto it, so the same UPSTOX-keyed note is updated
+      // twice: the first reject's values must not be overwritten away.
+      seed(handle.sqlite, [["cat-D", "1D", IST_DAY_START, "UPSTOX", T0]], { close: 50 });
+      seed(handle.sqlite, [["cat-D", "1D", FYERS_DAILY, "FYERS", T1]], { close: 60 });
+      seed(handle.sqlite, [["cat-D", "1D", Date.parse("2026-01-05T06:00:00Z"), "FYERS", T2]], { close: 70 });
+      const result = repairDailyCandleAnchors(handle.sqlite);
+      expect(result.mergedDuplicates).toBe(2);
+      const note = handle.sqlite.query(
+        "SELECT reason_json FROM candle_range_notes WHERE canonical_id = 'cat-D' AND kind = 'CONFLICT'"
+      ).get() as { reason_json: string };
+      const reason = JSON.parse(note.reason_json) as { competingHistory?: Array<{ close: number }> };
+      expect(reason.competingHistory?.map((c) => c.close)).toEqual([60, 70]);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);

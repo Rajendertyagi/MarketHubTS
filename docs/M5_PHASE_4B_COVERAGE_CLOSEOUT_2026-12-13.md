@@ -34,7 +34,10 @@ differed by provider (FYERS MARUTI at 00:00Z vs Upstox at 18:30Z previous day
 conflict-detect. **Post-remediation (2026-12-13):** daily/weekly/monthly starts are now canonical IST period starts
 (`normalizeCandleStartMs`, `987ec07`), the stored rows were repaired by the marker-guarded pass
 (applied live: scanned 15, merged 5 duplicates; backup `DE0A29A7…0F86` preserved), and the Upstox adapter
-filters on canonical starts. (The WP4B-3 evidence note “cached set is 9”
+filters on canonical starts. **Disclosure:** the live repair ran before the conflict-note preservation fix
+(`2146246`), so its marker has no `conflictNotesWritten` field and the 5 merged observations' values are
+preserved only in the pre-repair backup (the live DB has no `daily-anchor normalization merge` CONFLICT notes
+from that run). Re-running the fixed pass would require an owner-authorized restore of that backup first. (The WP4B-3 evidence note “cached set is 9”
 reflects the smoke-time read count; the stored MARUTI daily rows
 were 10 at reconciliation (5 per provider under the old conventions), now 5 after the repair. The
 evidence file is preserved verbatim; the DB counts above are authoritative.)

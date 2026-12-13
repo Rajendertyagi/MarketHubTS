@@ -30,6 +30,7 @@ export interface DailyCandleAnchorRepairResult {
   scanned: number;
   updated: number;
   mergedDuplicates: number;
+  /** Merge events that wrote/updated a CONFLICT note. Distinct note keys can be fewer (a repeated key updates one note, carrying each rejected observation in `competingHistory`). */
   conflictNotesWritten: number;
   marker: unknown;
 }
@@ -56,11 +57,35 @@ function recordMergeConflict(
   keptTs: number,
   nowIso: string
 ): void {
+  // The note key is (canonical, interval, losing provider, ts, kind), so a
+  // second reject on the same key updates the note. Carry every earlier
+  // rejected observation forward in `competingHistory` so no evidence is lost.
+  const prior = sqlite.query(
+    `SELECT reason_json FROM candle_range_notes
+     WHERE canonical_id = ? AND interval = ? AND provider = ? AND range_start_ms = ? AND kind = 'CONFLICT'`
+  ).get(row.canonical_id, row.interval, row.provider, keptTs) as { reason_json: string } | null;
+  let priorHistory: unknown[] = [];
+  if (prior) {
+    try {
+      const parsed = JSON.parse(prior.reason_json) as {
+        competingHistory?: unknown[];
+        competing?: Record<string, unknown>;
+        competingProvider?: string;
+        tsMs?: number;
+      };
+      if (Array.isArray(parsed.competingHistory)) priorHistory = parsed.competingHistory;
+      else if (parsed.competing) priorHistory = [{ ...parsed.competing, provider: parsed.competingProvider, tsMs: parsed.tsMs }];
+    } catch { /* malformed prior note: keep only the new observation */ }
+  }
   const reasonJson = JSON.stringify({
     storedProvider: kept.provider,
     stored: { open: kept.open, high: kept.high, low: kept.low, close: kept.close, volume: kept.volume, oi: kept.oi },
     competingProvider: row.provider,
     competing: { open: row.open, high: row.high, low: row.low, close: row.close, volume: row.volume, oi: row.oi },
+    competingHistory: [
+      ...priorHistory,
+      { provider: row.provider, tsMs: row.ts_ms, open: row.open, high: row.high, low: row.low, close: row.close, volume: row.volume, oi: row.oi }
+    ],
     tsMs: keptTs,
     detail: "daily-anchor normalization merge"
   });
