@@ -1,7 +1,7 @@
 # AGENTS.md — MarketHubTS
 
 > **Scope:** Documentation and repository navigation for MarketHubTS. This file is the entry point for humans and coding agents working in this repository.
-> **Last updated:** 2026-12-12 (catalog completeness WP4 taxonomy + F1a/F1b/F2 applied live; one post-apply refresh pending per LIVE_REFRESH_PLAN)
+> **Last updated:** 2026-12-13 (catalog completeness WP4 taxonomy + F1a/F1b/F2 applied live; post-apply refresh executed PASS 2026-12-13; Stage G + Phase 4B complete for tested scope; deep-audit remediation Phases 1–6 audited READY)
 
 ## 1. Project identity (confirmed)
 

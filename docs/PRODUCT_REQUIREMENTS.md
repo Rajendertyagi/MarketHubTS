@@ -1,7 +1,7 @@
 # Product Requirements
 
 > **Status:** Confirmed product requirements and boundaries (authoritative). Items marked **(verify)** require official-source verification before implementation.
-> **Last updated:** 2026-11-25 (reconciled discovery requirements and implemented status; startup refresh defect recorded)
+> **Last updated:** 2026-12-13 (reconciled discovery requirements and implemented status; startup refresh defect RESOLVED by G0; §5.3 automatic selection marked NOT IMPLEMENTED)
 > **Related:** [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md), [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md), [ARCHITECTURE.md](ARCHITECTURE.md), [MARKET_DATA_AND_CATALOG.md](MARKET_DATA_AND_CATALOG.md), [MCP_INTERFACE.md](MCP_INTERFACE.md), [WEBUI_AND_CONFIGURATION.md](WEBUI_AND_CONFIGURATION.md), [DATA_LIFECYCLE_AND_STORAGE.md](DATA_LIFECYCLE_AND_STORAGE.md)
 
 ## 1. Product identity

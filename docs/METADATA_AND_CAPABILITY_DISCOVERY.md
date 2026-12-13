@@ -3,7 +3,7 @@
 > **Status:** Authoritative architecture requirement (owner-approved). **Documentation only — no metadata API, registry, WebUI component or application change is implemented by this document.** Implementation requires separate authorization.
 > **Decision:** [AD-025](ARCHITECTURE_DECISIONS.md) (backend/domain-owned metadata is authoritative).
 > **Governing:** [ARCHITECTURE.md](ARCHITECTURE.md), [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md), [PROJECT_MANAGER_PROTOCOL.md](PROJECT_MANAGER_PROTOCOL.md), [WEBUI_AND_CONFIGURATION.md](WEBUI_AND_CONFIGURATION.md), [MCP_INTERFACE.md](MCP_INTERFACE.md).
-> **Last updated:** 2026-11-25 (reconciled implemented discovery status; startup catalog-refresh defect recorded; four-way scope distinction cross-referenced).
+> **Last updated:** 2026-12-13 (reconciled implemented discovery status; startup catalog-refresh defect RESOLVED by G0; four-way scope distinction cross-referenced).
 
 ## 1. Requirement
 
