@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type {
   CandleRangeRequest, HistoricalCandle, HistoricalSyncConfig, ProviderId
 } from "../../packages/contracts/src/index";
-import { AppSettings, CandleRepository, openDatabase } from "../../packages/database/src/index";
+import { AppSettings, CandleRepository, openDatabase, SqliteCatalogRepository } from "../../packages/database/src/index";
 import { HistoricalCandleService, assessGaps, type HistoricalProvider, type HistoricalFetchOutcome } from "../../packages/market-core/src/index";
 import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
 
@@ -403,6 +403,318 @@ describe("HistoricalCandleService", () => {
       expect(result.providersTried).toEqual(["UPSTOX", "FYERS"]);
       expect(result.candles.length).toBe(1);
       expect(result.candles[0]!.provider).toBe("FYERS");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  // --- WP 4B-1b: expired-identifier resolution seam ---
+  test("expired FYERS resolves via closed (REMOVED) mapping and passes the expired symbol to the adapter", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const fyers = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
+    const h = harness([fyers]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [fyers],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [],
+          listMappingHistoryByCanonicalId: async () => [
+            { provider: "FYERS", canonicalId: CANON, nativeIdentifier: "NSE:NIFTY26D0822400CE", status: "REMOVED", validFrom: "2026-11-01T00:00:00.000Z", validTo: "2026-12-10T00:00:00.000Z" }
+          ]
+        } as any
+      });
+      const result = await service.fetchOnDemand(request({ expired: true, interval: "1D" }));
+      expect(fyers.calls.length).toBe(1);
+      expect(fyers.calls[0]!.nativeIdentifier).toBe("NSE:NIFTY26D0822400CE");
+      expect(fyers.calls[0]!.expired).toBe(true);
+      expect(result.providersTried).toEqual(["FYERS"]);
+      expect(result.candles.length).toBe(1);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("expired FYERS picks the most recent history mapping regardless of list order", async () => {
+    const fyers = new FakeProvider("FYERS", [candle(Date.parse("2026-01-05T00:00:00Z"), 105, "FYERS")]);
+    const h = harness([fyers]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [fyers],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [],
+          listMappingHistoryByCanonicalId: async () => [
+            { provider: "FYERS", canonicalId: CANON, nativeIdentifier: "NSE:OLD", status: "REMOVED", validFrom: "2025-01-01T00:00:00.000Z", validTo: "2025-02-01T00:00:00.000Z" },
+            { provider: "FYERS", canonicalId: CANON, nativeIdentifier: "NSE:NEW", status: "REMOVED", validFrom: "2026-01-01T00:00:00.000Z", validTo: "2026-02-01T00:00:00.000Z" }
+          ]
+        } as any
+      });
+      await service.fetchOnDemand(request({ expired: true }));
+      expect(fyers.calls[0]!.nativeIdentifier).toBe("NSE:NEW");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("expired Upstox constructs key as standard key + |DD-MM-YYYY from the derivative contract expiry", async () => {
+    const upstox = new FakeProvider("UPSTOX", [candle(Date.parse("2026-01-05T00:00:00Z"), 100)]);
+    const h = harness([upstox]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [upstox],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [],
+          listMappingHistoryByCanonicalId: async () => [
+            { provider: "UPSTOX", canonicalId: CANON, nativeIdentifier: "NSE_FO|73507", status: "REMOVED", validFrom: "2025-01-01T00:00:00.000Z", validTo: "2025-04-25T00:00:00.000Z" }
+          ],
+          getDerivativeContract: async () => ({ canonicalId: CANON, expiryDate: "2025-04-24" })
+        } as any
+      });
+      const result = await service.fetchOnDemand(request({ expired: true, interval: "30m" }));
+      expect(upstox.calls.length).toBe(1);
+      expect(upstox.calls[0]!.nativeIdentifier).toBe("NSE_FO|73507|24-04-2025");
+      expect(result.providersTried).toEqual(["UPSTOX"]);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("expired Upstox accepts an already-suffixed key only when it matches the contract expiry (no double suffix)", async () => {
+    const upstox = new FakeProvider("UPSTOX", [candle(Date.parse("2026-01-05T00:00:00Z"), 100)]);
+    const h = harness([upstox]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [upstox],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [],
+          listMappingHistoryByCanonicalId: async () => [
+            { provider: "UPSTOX", canonicalId: CANON, nativeIdentifier: "NSE_FO|73507|24-04-2025", status: "REMOVED", validFrom: "2025-01-01T00:00:00.000Z", validTo: "2025-04-25T00:00:00.000Z" }
+          ],
+          getDerivativeContract: async () => ({ canonicalId: CANON, expiryDate: "2025-04-24" })
+        } as any
+      });
+      await service.fetchOnDemand(request({ expired: true, interval: "1D" }));
+      expect(upstox.calls[0]!.nativeIdentifier).toBe("NSE_FO|73507|24-04-2025");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("expired Upstox fails closed on mismatched suffix, missing expiry, and invalid key shape", async () => {
+    const cases: Array<{ native: string; contract: unknown }> = [
+      { native: "NSE_FO|73507|25-04-2025", contract: { canonicalId: CANON, expiryDate: "2025-04-24" } },
+      { native: "NSE_FO|73507", contract: null },
+      { native: "73507", contract: { canonicalId: CANON, expiryDate: "2025-04-24" } },
+      { native: "NSE_FO||73507", contract: { canonicalId: CANON, expiryDate: "2025-04-24" } }
+    ];
+    for (const c of cases) {
+      const upstox = new FakeProvider("UPSTOX", [candle(Date.parse("2026-01-05T00:00:00Z"), 100)]);
+      const h = harness([upstox]);
+      try {
+        const service = new HistoricalCandleService({
+          candles: h.candles, settings: h.settings, providers: [upstox],
+          now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+          catalog: {
+            listMappingsByCanonicalId: async () => [],
+            listMappingHistoryByCanonicalId: async () => [
+              { provider: "UPSTOX", canonicalId: CANON, nativeIdentifier: c.native, status: "REMOVED", validFrom: "2025-01-01T00:00:00.000Z", validTo: "2025-04-25T00:00:00.000Z" }
+            ],
+            getDerivativeContract: async () => c.contract,
+            getInstrumentByCanonicalId: async () => null
+          } as any
+        });
+        const result = await service.fetchOnDemand(request({ expired: true, interval: "1D" }));
+        expect(upstox.calls.length).toBe(0);
+        expect(result.providersTried).toEqual([]);
+        expect(result.unavailable).toHaveLength(1);
+        expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+        expect(result.unavailable[0]!.provider).toBe("UPSTOX");
+      } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+    }
+  });
+
+  test("expired with no mapping at all fails closed as REQUEST_ERROR and never calls a provider", async () => {
+    const upstox = new FakeProvider("UPSTOX", [candle(Date.parse("2026-01-05T00:00:00Z"), 100)]);
+    const fyers = new FakeProvider("FYERS", [candle(Date.parse("2026-01-05T00:00:00Z"), 105, "FYERS")]);
+    const h = harness([upstox, fyers]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [upstox, fyers],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [],
+          listMappingHistoryByCanonicalId: async () => []
+        } as any
+      });
+      const result = await service.fetchOnDemand(request({ expired: true }));
+      expect(upstox.calls.length).toBe(0);
+      expect(fyers.calls.length).toBe(0);
+      expect(result.providersTried).toEqual([]);
+      expect(result.unavailable).toHaveLength(2);
+      expect(result.unavailable.every((u) => u.reasonCode === "REQUEST_ERROR")).toBe(true);
+      expect(result.unavailable.every((u) => u.detail === "No catalog mapping for expired provider resolution")).toBe(true);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("expired FYERS with empty/whitespace native identifier fails closed", async () => {
+    const fyers = new FakeProvider("FYERS", [candle(Date.parse("2026-01-05T00:00:00Z"), 105, "FYERS")]);
+    const h = harness([fyers]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [fyers],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [],
+          listMappingHistoryByCanonicalId: async () => [
+            { provider: "FYERS", canonicalId: CANON, nativeIdentifier: "   ", status: "REMOVED", validFrom: "2026-01-01T00:00:00.000Z", validTo: "2026-02-01T00:00:00.000Z" }
+          ]
+        } as any
+      });
+      const result = await service.fetchOnDemand(request({ expired: true }));
+      expect(fyers.calls.length).toBe(0);
+      expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("active (non-expired) request still requires ACTIVE — closed-only mapping is unavailable as before", async () => {
+    const fyers = new FakeProvider("FYERS", [candle(Date.parse("2026-01-05T00:00:00Z"), 105, "FYERS")]);
+    const h = harness([fyers]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [fyers],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [
+            { provider: "FYERS", canonicalId: CANON, nativeIdentifier: "NSE:NIFTY26D0822400CE", status: "REMOVED" }
+          ],
+          listMappingHistoryByCanonicalId: async () => [
+            { provider: "FYERS", canonicalId: CANON, nativeIdentifier: "NSE:NIFTY26D0822400CE", status: "REMOVED", validFrom: "2026-11-01T00:00:00.000Z", validTo: "2026-12-10T00:00:00.000Z" }
+          ]
+        } as any
+      });
+      const result = await service.fetchOnDemand(request({ expired: false }));
+      expect(fyers.calls.length).toBe(0);
+      expect(result.providersTried).toEqual([]);
+      expect(result.unavailable).toHaveLength(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+      expect(result.unavailable[0]!.detail).toBe("No active catalog mapping for provider");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("expired preference/fallback preserved: preferred provider first, per-provider expired identifiers, both tried", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const upstox = new FakeProvider("UPSTOX", [candle(ts, 100, "UPSTOX")]);
+    const fyers = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
+    const h = harness([fyers, upstox]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [fyers, upstox],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [],
+          listMappingHistoryByCanonicalId: async () => [
+            { provider: "FYERS", canonicalId: CANON, nativeIdentifier: "NSE:NIFTY25APR22400CE", status: "REMOVED", validFrom: "2025-01-01T00:00:00.000Z", validTo: "2025-04-25T00:00:00.000Z" },
+            { provider: "UPSTOX", canonicalId: CANON, nativeIdentifier: "NSE_FO|73507", status: "REMOVED", validFrom: "2025-01-01T00:00:00.000Z", validTo: "2025-04-25T00:00:00.000Z" }
+          ],
+          getDerivativeContract: async () => ({ canonicalId: CANON, expiryDate: "2025-04-24" })
+        } as any
+      });
+      const result = await service.fetchOnDemand(request({ expired: true, provider: "UPSTOX" }));
+      expect(result.providersTried).toEqual(["UPSTOX", "FYERS"]);
+      expect(upstox.calls[0]!.nativeIdentifier).toBe("NSE_FO|73507|24-04-2025");
+      expect(fyers.calls[0]!.nativeIdentifier).toBe("NSE:NIFTY25APR22400CE");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("expired preference provider without a mapping falls back to the other provider (reported, not tried)", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const upstox = new FakeProvider("UPSTOX", [candle(ts, 100, "UPSTOX")]);
+    const fyers = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
+    const h = harness([upstox, fyers]);
+    try {
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [upstox, fyers],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: {
+          listMappingsByCanonicalId: async () => [],
+          listMappingHistoryByCanonicalId: async () => [
+            { provider: "FYERS", canonicalId: CANON, nativeIdentifier: "NSE:NIFTY25APR22400CE", status: "REMOVED", validFrom: "2025-01-01T00:00:00.000Z", validTo: "2025-04-25T00:00:00.000Z" }
+          ]
+        } as any
+      });
+      const result = await service.fetchOnDemand(request({ expired: true, provider: "UPSTOX" }));
+      expect(upstox.calls.length).toBe(0);
+      expect(result.providersTried).toEqual(["FYERS"]);
+      expect(result.unavailable.some((u) => u.provider === "UPSTOX" && u.reasonCode === "REQUEST_ERROR")).toBe(true);
+      expect(result.candles.length).toBe(1);
+      expect(result.candles[0]!.provider).toBe("FYERS");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("expired resolution works against a real temp-DB catalog with closed mappings (FYERS raw, Upstox suffixed)", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const DERIV = "v1|NSE|FO|OPT|CODE:NIFTY|EXP:2026-12-08|STRIKE:22400|CE";
+    const UNDERLYING = "v1|NSE|INDEX|INDEX|CODE:NIFTY50";
+    const nowIso = "2026-01-01T00:00:00.000Z";
+    const laterIso = "2026-01-02T00:00:00.000Z";
+    const fyers = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
+    const upstox = new FakeProvider("UPSTOX", [candle(ts, 100, "UPSTOX")]);
+    const h = harness([fyers, upstox]);
+    try {
+      const repo = new SqliteCatalogRepository(h.handle.db, h.handle.sqlite);
+      await repo.transaction(async (tx) => {
+        await tx.upsertInstrument({
+          canonicalId: UNDERLYING,
+          identityKey: "test-nifty50-index",
+          identityVersion: 1,
+          exchange: "NSE", segment: "NSE_INDEX", marketType: "INDEX",
+          instrumentCategory: "INDEX",
+          canonicalSymbol: "NIFTY50", displayName: "Nifty 50",
+          tradingStatus: "ACTIVE", lifecycleStatus: "ACTIVE",
+          createdAt: nowIso, updatedAt: nowIso
+        } as any);
+        await tx.upsertInstrument({
+          canonicalId: DERIV,
+          identityKey: "test-nifty-22400-ce-20261208",
+          identityVersion: 1,
+          exchange: "NSE", segment: "NSE_FO", marketType: "DERIVATIVE",
+          instrumentCategory: "INDEX_OPTION",
+          canonicalSymbol: "NIFTY", displayName: "NIFTY 22400 CE",
+          underlyingCanonicalId: UNDERLYING,
+          tradingStatus: "EXPIRED", lifecycleStatus: "EXPIRED",
+          derivative: { underlyingCanonicalId: UNDERLYING, expiryDate: "2026-12-08", strike: 22400, optionType: "CE" },
+          createdAt: nowIso, updatedAt: nowIso
+        } as any);
+        await tx.upsertMapping(
+          { provider: "FYERS", nativeIdentifier: "NSE:NIFTY26D0822400CE", canonicalId: DERIV, exchange: "NSE", segment: "NSE_FO", status: "ACTIVE" },
+          { now: nowIso, importTimestamp: nowIso }
+        );
+        await tx.upsertMapping(
+          { provider: "UPSTOX", nativeIdentifier: "NSE_FO|12345", canonicalId: DERIV, exchange: "NSE", segment: "NSE_FO", status: "ACTIVE" },
+          { now: nowIso, importTimestamp: nowIso }
+        );
+      });
+      // Close both mappings (REMOVED + validTo) via complete-snapshot reconciliation.
+      for (const provider of ["FYERS", "UPSTOX"] as const) {
+        await repo.transaction(async (tx) => {
+          await tx.reconcileProviderMappings({
+            provider,
+            coverage: [{ exchange: "NSE", segment: "NSE_FO", instrumentCategories: ["INDEX_OPTION"] }],
+            activeNativeIdentifiers: new Set(),
+            now: laterIso, sourceObservedAt: laterIso
+          });
+        });
+      }
+      expect(await repo.listMappingsByCanonicalId(DERIV)).toHaveLength(0);
+      expect(await repo.listMappingHistoryByCanonicalId(DERIV)).toHaveLength(2);
+      expect((await repo.getDerivativeContract(DERIV))?.expiryDate).toBe("2026-12-08");
+
+      const service = new HistoricalCandleService({
+        candles: h.candles, settings: h.settings, providers: [fyers, upstox],
+        now: () => Date.parse("2026-06-01T00:00:00.000Z"),
+        catalog: repo
+      });
+      const result = await service.fetchOnDemand({
+        canonicalId: DERIV, interval: "1D",
+        fromMs: Date.parse("2026-01-01T00:00:00Z"), toMs: Date.parse("2026-01-31T00:00:00Z"),
+        expired: true
+      });
+      expect(result.providersTried).toEqual(["FYERS", "UPSTOX"]);
+      expect(fyers.calls[0]!.nativeIdentifier).toBe("NSE:NIFTY26D0822400CE");
+      expect(upstox.calls[0]!.nativeIdentifier).toBe("NSE_FO|12345|08-12-2026");
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 });

@@ -1,8 +1,9 @@
-import type {
-  CandleRangeRequest,
-  CredentialStore,
-  ProviderId,
-  ProviderSettings
+import {
+  istDateString,
+  type CandleRangeRequest,
+  type CredentialStore,
+  type ProviderId,
+  type ProviderSettings
 } from "@markethub/contracts";
 import {
   createFyersRestCooldown,
@@ -13,7 +14,56 @@ import {
   snapshotFyersRestCooldown,
   type FyersRestCooldown
 } from "@markethub/broker-fyers";
-import type { FetchLike, HistoricalFetchOutcome, HistoricalProvider } from "@markethub/market-core";
+import { fetchWithTimeout, type FetchLike, type HistoricalFetchOutcome, type HistoricalProvider } from "@markethub/market-core";
+
+/**
+ * WP 4B-1b FYERS expired-intraday daily budget guard (plan §3.4/§8.3).
+ *
+ * Official FYERS documentation: Standard plan expired F&O intraday is limited
+ * to 10 API requests per day; Prime accounts have higher general limits. The
+ * budget is therefore a persistent, per-IST-day count of **physical** HTTP
+ * requests (every range chunk and every adapter retry counts), stored in the
+ * durable ProviderSettings (`app_meta`) store so it survives restart — a
+ * process-local cooldown must never be treated as the daily quota counter.
+ *
+ * Keys (non-secret counters only; no credential/account values are stored):
+ * - override: `fyers.expiredIntradayDailyBudget` — positive integer string;
+ *   read at request time (per physical request). Invalid/non-positive values
+ *   fall back fail-safe to the default 10. Set a higher value only for a
+ *   verified Prime account.
+ * - counter: `fyers.expiredIntraday.<YYYY-MM-DD IST>` — integer string count
+ *   for that IST calendar day. IST rollover resets naturally by key date.
+ */
+export const FYERS_EXPIRED_INTRADAY_BUDGET_SETTING = "fyers.expiredIntradayDailyBudget";
+export const FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET = 10;
+export const FYERS_EXPIRED_INTRADAY_BUDGET_EXHAUSTED = "FYERS_EXPIRED_INTRADAY_BUDGET_EXHAUSTED";
+
+/** Counter key for one IST calendar day (`YYYY-MM-DD`). */
+export function fyersExpiredIntradayCounterKey(istDate: string): string {
+  return `fyers.expiredIntraday.${istDate}`;
+}
+
+/** Expired intraday = expired flag with a minute/seconds-class interval (not 1D/1W/1M). */
+export function isFyersExpiredIntraday(request: CandleRangeRequest): boolean {
+  return request.expired === true && request.interval !== "1D" && request.interval !== "1W" && request.interval !== "1M";
+}
+
+/** Positive-integer budget override; anything else falls back to the Standard default 10. */
+export function parseFyersExpiredIntradayBudget(raw: string | null): number {
+  if (typeof raw !== "string") return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
+  const value = Number(trimmed);
+  return Number.isInteger(value) && value > 0 ? value : FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
+}
+
+function parseExpiredIntradayCounter(raw: string | null): number {
+  if (typeof raw !== "string") return 0;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return 0;
+  const value = Number(trimmed);
+  return Number.isInteger(value) && value >= 0 ? value : 0;
+}
 
 /**
  * Options for the request-time-credential FYERS historical provider wrapper.
@@ -80,6 +130,13 @@ export class FyersHistoricalProvider implements HistoricalProvider {
   private cachedAdapter: FyersHistoricalAdapter | null = null;
   private readonly cooldown: FyersRestCooldown;
   private readonly now: () => number;
+  /**
+   * Serializes expired-intraday counter read-modify-write sequences within
+   * this wrapper instance. ProviderSettings exposes no CAS/transaction, so
+   * this promise chain is the strongest atomicity the store allows; the
+   * single-owner local app has one wrapper instance in production.
+   */
+  private budgetQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: FyersHistoricalProviderOptions) {
     // One cooldown scope for the wrapper's lifetime. Injected state is used
@@ -126,6 +183,33 @@ export class FyersHistoricalProvider implements HistoricalProvider {
 
     const token = `${appId.trim()}:${accessToken.trim()}`;
 
+    // WP 4B-1b: expired-intraday requests go through a fresh adapter whose
+    // fetchImpl reserves one unit of the persistent daily budget BEFORE each
+    // physical HTTP request. Wrapping fetchImpl (rather than counting
+    // fetchCandles calls or chunks at this layer) counts every physical
+    // request reliably: each 100-day chunk and each fetchWithRetry attempt
+    // inside the adapter invokes fetchImpl separately. A fresh adapter per
+    // expired-intraday call keeps the cached non-expired adapter untouched;
+    // the shared cooldown instance is still passed unchanged. When the
+    // budget would be exceeded, reserve throws the value-free budget error
+    // before the underlying fetch is invoked — no request is made, no
+    // candles are fabricated, and the service reports it as REQUEST_ERROR.
+    if (isFyersExpiredIntraday(request)) {
+      const underlying: FetchLike = this.options.fetchImpl ?? fetchWithTimeout;
+      const countingFetch: FetchLike = async (url, init, timeoutMs) => {
+        await this.reserveExpiredIntradayRequest();
+        return underlying(url, init, timeoutMs);
+      };
+      const adapter = new FyersHistoricalAdapter({
+        token,
+        fetchImpl: countingFetch,
+        ...(this.options.timeoutMs !== undefined ? { timeoutMs: this.options.timeoutMs } : {}),
+        now: this.now,
+        cooldown: this.cooldown
+      });
+      return adapter.fetchCandles(request);
+    }
+
     if (this.cachedAdapter === null || this.cachedToken !== token) {
       this.cachedAdapter = new FyersHistoricalAdapter({
         token,
@@ -144,6 +228,36 @@ export class FyersHistoricalProvider implements HistoricalProvider {
     // adapter's single responsibility. Per-request window limits are not
     // enforced locally; chunking/window enforcement is caller/G4 responsibility.
     return this.cachedAdapter.fetchCandles(request);
+  }
+
+  /**
+   * Atomically (within this instance) check-and-increment today's persistent
+   * expired-intraday counter. Reads the budget override at request time;
+   * invalid/non-positive overrides fall back to 10. Throws the value-free
+   * budget-exhausted error BEFORE any physical request when the next request
+   * would exceed the budget. Counter values are counts only — never logged
+   * with credential/account data.
+   */
+  private reserveExpiredIntradayRequest(): Promise<void> {
+    const run = async (): Promise<void> => {
+      const counterKey = fyersExpiredIntradayCounterKey(istDateString(this.now()));
+      const [budgetRaw, counterRaw] = await Promise.all([
+        this.options.settings.get(FYERS_EXPIRED_INTRADAY_BUDGET_SETTING),
+        this.options.settings.get(counterKey)
+      ]);
+      const budget = parseFyersExpiredIntradayBudget(budgetRaw);
+      const current = parseExpiredIntradayCounter(counterRaw);
+      if (current >= budget) {
+        throw new Error(FYERS_EXPIRED_INTRADAY_BUDGET_EXHAUSTED);
+      }
+      await this.options.settings.set(counterKey, String(current + 1));
+    };
+    const queued = this.budgetQueue.then(run, run);
+    this.budgetQueue = queued.then(
+      () => undefined,
+      () => undefined
+    );
+    return queued;
   }
 
   /** Read-only snapshot of the shared cooldown state (diagnostics/tests). */

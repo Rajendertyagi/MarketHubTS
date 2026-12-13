@@ -2,7 +2,7 @@ import {
   providerPolicySchema,
   type CandleGap, type CandleRangeNote, type CandleRangeRequest, type CatalogWriteGuard,
   type DataUnavailableReport, type HistoricalCandle, type HistoricalSyncConfig, type ProviderId,
-  type RetentionSettings, type UnavailableReasonCode
+  type ProviderInstrumentMapping, type RetentionSettings, type UnavailableReasonCode
 } from "@markethub/contracts";
 import type { CatalogRepository } from "../types";
 import { assessGaps } from "./gaps";
@@ -122,6 +122,18 @@ export class HistoricalCandleService {
     const mappings = this.options.catalog
       ? await this.options.catalog.listMappingsByCanonicalId(request.canonicalId)
       : null;
+    // WP 4B-1b expired-resolution seam: expired requests resolve from the
+    // most recent mapping (including closed/REMOVED rows) via mapping
+    // history, not from current-only mappings. Fall back to the current
+    // list only for test doubles that lack the history method; production
+    // SqliteCatalogRepository implements listMappingHistoryByCanonicalId
+    // (ordered validFrom DESC, createdAt DESC, id DESC).
+    let expiredMappings: ProviderInstrumentMapping[] | null = null;
+    if (request.expired === true && this.options.catalog) {
+      expiredMappings = typeof this.options.catalog.listMappingHistoryByCanonicalId === "function"
+        ? await this.options.catalog.listMappingHistoryByCanonicalId(request.canonicalId)
+        : mappings;
+    }
 
     for (const provider of providers) {
       // Authoritative UNAVAILABLE notes are permanent: do not retry the same
@@ -140,17 +152,41 @@ export class HistoricalCandleService {
 
       let providerRequest = request;
       if (mappings !== null) {
-        const active = mappings.find((m) => m.provider === provider.id && m.status === "ACTIVE");
-        if (!active) {
-          unavailable.push({
-            canonicalId: request.canonicalId, interval: request.interval,
-            fromMs: request.fromMs, toMs: request.toMs, provider: provider.id,
-            reasonCode: "REQUEST_ERROR",
-            detail: "No active catalog mapping for provider"
-          });
-          continue;
+        if (request.expired === true) {
+          // Expired path (WP 4B-1b): resolve from the most recent mapping
+          // including closed rows. Caller-supplied nativeIdentifier is never
+          // trusted when a catalog is present — it is replaced by the
+          // catalog-resolved expired identifier, exactly as the active path
+          // replaces it with the ACTIVE mapping's identifier. No mapping /
+          // invalid shape / missing expiry fails closed as REQUEST_ERROR
+          // without calling the provider; preference/fallback and
+          // providersTried semantics are otherwise unchanged.
+          const resolved = await this.resolveExpiredNativeIdentifier(
+            request, provider.id, expiredMappings ?? mappings
+          );
+          if (!resolved.ok) {
+            unavailable.push({
+              canonicalId: request.canonicalId, interval: request.interval,
+              fromMs: request.fromMs, toMs: request.toMs, provider: provider.id,
+              reasonCode: "REQUEST_ERROR",
+              detail: resolved.detail
+            });
+            continue;
+          }
+          providerRequest = { ...request, nativeIdentifier: resolved.nativeIdentifier };
+        } else {
+          const active = mappings.find((m) => m.provider === provider.id && m.status === "ACTIVE");
+          if (!active) {
+            unavailable.push({
+              canonicalId: request.canonicalId, interval: request.interval,
+              fromMs: request.fromMs, toMs: request.toMs, provider: provider.id,
+              reasonCode: "REQUEST_ERROR",
+              detail: "No active catalog mapping for provider"
+            });
+            continue;
+          }
+          providerRequest = { ...request, nativeIdentifier: active.nativeIdentifier };
         }
-        providerRequest = { ...request, nativeIdentifier: active.nativeIdentifier };
       }
 
       providersTried.push(provider.id);
@@ -246,18 +282,86 @@ export class HistoricalCandleService {
   }
 
   /**
+   * WP 4B-1b expired-identifier resolution. FYERS: the latest mapping's
+   * nativeIdentifier already carries the expired symbol form (e.g.
+   * `NSE:NIFTY26D0822400CE` on closed rows) — validate non-empty/no
+   * whitespace and pass through; the adapter routes expired requests to
+   * the expired endpoint. Upstox: the expired V2 key is the standard key
+   * plus `|<expiry DD-MM-YYYY>` from the canonical derivative contract;
+   * an already-suffixed key is accepted only when its suffix exactly
+   * matches that expiry (never double-suffixed, never mismatched).
+   * All failures are value-free REQUEST_ERROR details (native identifiers
+   * and expiries are never placed in the detail).
+   */
+  private async resolveExpiredNativeIdentifier(
+    request: CandleRangeRequest,
+    providerId: ProviderId,
+    history: ProviderInstrumentMapping[]
+  ): Promise<{ ok: true; nativeIdentifier: string } | { ok: false; detail: string }> {
+    const latest = mostRecentMappingForProvider(history, providerId, request.canonicalId);
+    if (!latest) {
+      return { ok: false, detail: "No catalog mapping for expired provider resolution" };
+    }
+    const base = latest.nativeIdentifier.trim();
+    if (providerId === "FYERS") {
+      if (base === "" || /\s/.test(base)) {
+        return { ok: false, detail: "Invalid expired catalog mapping for provider" };
+      }
+      return { ok: true, nativeIdentifier: base };
+    }
+    if (providerId === "UPSTOX") {
+      const expiryDate = await this.resolveDerivativeExpiryDate(request.canonicalId);
+      if (!expiryDate || !isValidCalendarDateYmd(expiryDate)) {
+        return { ok: false, detail: "No derivative expiry for expired provider resolution" };
+      }
+      const constructed = buildUpstoxExpiredKey(base, expiryDate);
+      if (!constructed) {
+        return { ok: false, detail: "Invalid expired catalog mapping for provider" };
+      }
+      return { ok: true, nativeIdentifier: constructed };
+    }
+    return { ok: false, detail: "Invalid expired catalog mapping for provider" };
+  }
+
+  /** Derivative expiry (`YYYY-MM-DD`) from the catalog contract record, else the instrument's derivative spec. */
+  private async resolveDerivativeExpiryDate(canonicalId: string): Promise<string | null> {
+    const catalog = this.options.catalog;
+    if (!catalog) return null;
+    if (typeof catalog.getDerivativeContract === "function") {
+      try {
+        const contract = await catalog.getDerivativeContract(canonicalId);
+        if (contract && typeof contract.expiryDate === "string" && contract.expiryDate.trim() !== "") {
+          return contract.expiryDate.trim();
+        }
+      } catch {
+        // Fall through to the instrument record, then fail closed.
+      }
+    }
+    if (typeof catalog.getInstrumentByCanonicalId === "function") {
+      try {
+        const instrument = await catalog.getInstrumentByCanonicalId(canonicalId);
+        const expiry = instrument?.derivative?.expiryDate;
+        if (typeof expiry === "string" && expiry.trim() !== "") return expiry.trim();
+      } catch {
+        // Fail closed below.
+      }
+    }
+    return null;
+  }
+
+  /**
    * WP 4B-1a deterministic provider-selection policy (order-independent):
    * registration array order must never determine selection. Eligible
    * providers are the registered providers — eligibility itself (an ACTIVE
-   * catalog mapping for the canonical instrument, when a catalog is
-   * configured) is enforced in `fetchOnDemand`'s loop, which reports
-   * ineligible providers as unavailable without trying them. Among
-   * providers, an explicit request preference comes first (existing
-   * semantics, with fallback to the remaining providers and full
-   * `providersTried` reporting); all remaining providers follow in
-   * deterministic ProviderId order (sorted by id, not array order). The
-   * sort is stable, so any duplicate-id providers keep their relative
-   * registration order among themselves.
+   * catalog mapping for the canonical instrument, or a resolvable expired
+   * mapping for expired requests, when a catalog is configured) is enforced
+   * in `fetchOnDemand`'s loop, which reports ineligible providers as
+   * unavailable without trying them. Among providers, an explicit request
+   * preference comes first (existing semantics, with fallback to the
+   * remaining providers and full `providersTried` reporting); all remaining
+   * providers follow in deterministic ProviderId order (sorted by id, not
+   * array order). The sort is stable, so any duplicate-id providers keep
+   * their relative registration order among themselves.
    */
   private selectProviders(request: CandleRangeRequest): HistoricalProvider[] {
     const sorted = [...this.options.providers].sort((a, b) =>
@@ -296,4 +400,76 @@ export class HistoricalCandleService {
       requestedAtMs: this.now(), updatedAtMs: this.now()
     };
   }
+}
+
+/** Most recent mapping for provider+canonical (any status, including closed), deterministic order. */
+function mostRecentMappingForProvider(
+  mappings: ProviderInstrumentMapping[],
+  providerId: ProviderId,
+  canonicalId: string
+): ProviderInstrumentMapping | null {
+  const candidates = mappings.filter((m) =>
+    m.provider === providerId &&
+    typeof m.nativeIdentifier === "string" && m.nativeIdentifier.trim() !== "" &&
+    (!m.canonicalId || m.canonicalId === canonicalId)
+  );
+  if (candidates.length === 0) return null;
+  const sorted = [...candidates].sort((a, b) => {
+    const av = a.validFrom ?? "", bv = b.validFrom ?? "";
+    if (av !== bv) return av < bv ? 1 : -1;
+    const ac = a.createdAt ?? "", bc = b.createdAt ?? "";
+    if (ac !== bc) return ac < bc ? 1 : -1;
+    const at = a.validTo ?? "", bt = b.validTo ?? "";
+    if (at !== bt) return at < bt ? 1 : -1;
+    return a.nativeIdentifier < b.nativeIdentifier ? -1 : a.nativeIdentifier > b.nativeIdentifier ? 1 : 0;
+  });
+  return sorted[0]!;
+}
+
+function daysInMonth(year: number, month1Based: number): number {
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month1Based - 1] ?? 0;
+}
+
+function isValidCalendarDateYmd(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
+}
+
+function isValidDdMmYyyy(value: string): boolean {
+  const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(value);
+  if (!m) return false;
+  const day = Number(m[1]), month = Number(m[2]), year = Number(m[3]);
+  return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
+}
+
+/**
+ * Upstox expired V2 key: standard key + `|` + expiry `DD-MM-YYYY`.
+ * Returns null (fail closed) on any shape violation: whitespace, empty
+ * segments, fewer than segment|segment|date parts, an already-present
+ * suffix that does not exactly match the contract expiry, or an invalid
+ * calendar date. Never synthesizes a key from an exchange token.
+ */
+function buildUpstoxExpiredKey(baseRaw: string, expiryYmd: string): string | null {
+  const base = baseRaw.trim();
+  if (base === "" || /\s/.test(base)) return null;
+  if (!isValidCalendarDateYmd(expiryYmd)) return null;
+  const suffix = `${expiryYmd.slice(8, 10)}-${expiryYmd.slice(5, 7)}-${expiryYmd.slice(0, 4)}`;
+  const existing = /\|(\d{2}-\d{2}-\d{4})$/.exec(base);
+  let constructed: string;
+  if (existing) {
+    if (existing[1] !== suffix) return null;
+    constructed = base;
+  } else {
+    if (base.endsWith("|")) return null;
+    constructed = `${base}|${suffix}`;
+  }
+  const parts = constructed.split("|");
+  if (parts.length < 3) return null;
+  if (parts.some((p) => p === "")) return null;
+  const last = parts[parts.length - 1]!;
+  if (!isValidDdMmYyyy(last) || last !== suffix) return null;
+  return constructed;
 }
