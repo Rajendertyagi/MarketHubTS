@@ -59,6 +59,36 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  test("out-of-range provider candles are neither returned nor persisted", async () => {
+    // A provider that ignores the requested window (e.g. date-only Upstox
+    // params returning a full day for a 1-hour request) must not leak
+    // out-of-range candles into the result or the store. The service
+    // filters every provider outcome to [fromMs, toMs] inclusive on
+    // candle-start tsMs before upsert/return.
+    const jan1 = Date.parse("2026-01-01T00:00:00Z");
+    const jan15 = Date.parse("2026-01-15T00:00:00Z");
+    const jan31 = Date.parse("2026-01-31T00:00:00Z");
+    const unfiltered: HistoricalProvider = {
+      id: "UPSTOX",
+      async fetchCandles() {
+        return { candles: [
+          candle(Date.parse("2025-12-31T00:00:00Z"), 90),
+          candle(jan1, 100),
+          candle(jan15, 110),
+          candle(jan31, 120),
+          candle(Date.parse("2026-02-01T00:00:00Z"), 130)
+        ] };
+      }
+    };
+    const h = harness([unfiltered]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.candles.map((c) => c.tsMs)).toEqual([jan1, jan15, jan31]);
+      const stored = h.candles.getCandles(CANON, "1D", 0, 9999999999999);
+      expect(stored.map((c) => c.tsMs)).toEqual([jan1, jan15, jan31]);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("alternate provider fills a gap; original UNAVAILABLE note retained; no overwrite", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");

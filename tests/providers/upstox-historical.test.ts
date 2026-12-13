@@ -379,7 +379,7 @@ describe("UpstoxHistoricalAdapter", () => {
         ["2026-01-06T00:00:00+05:30", 10, 12, 9, 11, 1000, 50]
       ] } })
     });
-    const candles = (await adapter.fetchCandles(request())).candles;
+    const candles = (await adapter.fetchCandles(request({ toMs: Date.parse("2026-01-10T00:00:00Z") }))).candles;
     expect(candles.length).toBe(1);
     expect(candles[0]!.open).toBe(10);
     expect(candles[0]!.close).toBe(11);
@@ -396,7 +396,7 @@ describe("UpstoxHistoricalAdapter", () => {
         ["2026-01-06T00:00:00+05:30", 10, 12, 9, 11, 1000, 50]
       ] } })
     });
-    const candles = (await adapter.fetchCandles(request())).candles;
+    const candles = (await adapter.fetchCandles(request({ toMs: Date.parse("2026-01-10T00:00:00Z") }))).candles;
     expect(candles.length).toBe(5);
     expect(candles[0]!.volume).toBeNull();
     expect(candles[0]!.oi).toBeNull();
@@ -440,7 +440,7 @@ describe("UpstoxHistoricalAdapter", () => {
         ["2026-01-09T00:00:00+05:30", 10, 12, 9, 11, 1000, 50]
       ] } })
     });
-    const candles = (await adapter.fetchCandles(request())).candles;
+    const candles = (await adapter.fetchCandles(request({ toMs: Date.parse("2026-01-10T00:00:00Z") }))).candles;
     expect(candles.length).toBe(4);
     // rows with boolean/object/array OHLC skipped
     expect(candles.some((c) => c.open === 0 || c.open === 1)).toBe(false);
@@ -462,5 +462,102 @@ describe("UpstoxHistoricalAdapter", () => {
     expect(candles[3]!.open).toBe(10);
     expect(candles[3]!.volume).toBe(1000);
     expect(candles[3]!.oi).toBe(50);
+  });
+
+  test("filters returned candles to the exact requested intraday window (inclusive boundaries)", async () => {
+    // Upstox V3 accepts only calendar dates, so a 1-hour intraday request
+    // returns the full day. The adapter must restore the exact requested
+    // [fromMs, toMs] window (inclusive on candle-start tsMs) itself.
+    const fromMs = Date.parse("2026-01-02T09:15:00+05:30");
+    const toMs = Date.parse("2026-01-02T10:15:00+05:30");
+    const row = (iso: string, close: number) => [iso, 10, 12, 9, close, 100, 5];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ status: "success", data: { candles: [
+        row("2026-01-02T09:10:00+05:30", 90), // before window
+        row("2026-01-02T09:15:00+05:30", 91), // at fromMs (inclusive)
+        row("2026-01-02T09:20:00+05:30", 92), // inside
+        row("2026-01-02T10:15:00+05:30", 93), // at toMs (inclusive)
+        row("2026-01-02T10:20:00+05:30", 94) // after window
+      ] } })
+    });
+    const candles = (await adapter.fetchCandles(request({ interval: "5m", fromMs, toMs }))).candles;
+    expect(candles.map((c) => c.tsMs)).toEqual([
+      Date.parse("2026-01-02T09:15:00+05:30"),
+      Date.parse("2026-01-02T09:20:00+05:30"),
+      Date.parse("2026-01-02T10:15:00+05:30")
+    ]);
+    expect(candles.map((c) => c.close)).toEqual([91, 92, 93]);
+  });
+
+  test("filters daily candles to the exact requested range", async () => {
+    const row = (iso: string, close: number) => [iso, 10, 12, 9, close, 100, 5];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ status: "success", data: { candles: [
+        row("2026-01-01T00:00:00Z", 90),
+        row("2026-01-02T00:00:00Z", 91),
+        row("2026-01-03T00:00:00Z", 92),
+        row("2026-01-04T00:00:00Z", 93),
+        row("2026-01-05T00:00:00Z", 94)
+      ] } })
+    });
+    const candles = (await adapter.fetchCandles(request({
+      interval: "1D",
+      fromMs: Date.parse("2026-01-02T00:00:00Z"),
+      toMs: Date.parse("2026-01-04T00:00:00Z")
+    }))).candles;
+    expect(candles.map((c) => c.tsMs)).toEqual([
+      Date.parse("2026-01-02T00:00:00Z"),
+      Date.parse("2026-01-03T00:00:00Z"),
+      Date.parse("2026-01-04T00:00:00Z")
+    ]);
+  });
+
+  test("expired V2 path also filters to the exact requested window", async () => {
+    const fromMs = Date.parse("2026-01-02T09:15:00+05:30");
+    const toMs = Date.parse("2026-01-02T09:25:00+05:30");
+    const row = (iso: string, close: number) => [iso, 10, 12, 9, close, 100, 5];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ status: "success", data: { candles: [
+        row("2026-01-02T09:10:00+05:30", 90),
+        row("2026-01-02T09:15:00+05:30", 91),
+        row("2026-01-02T09:20:00+05:30", 92),
+        row("2026-01-02T09:30:00+05:30", 93)
+      ] } })
+    });
+    const candles = (await adapter.fetchCandles(request({
+      expired: true, interval: "5m", nativeIdentifier: "NSE_FO|73507|24-04-2025", fromMs, toMs
+    }))).candles;
+    expect(candles.map((c) => c.close)).toEqual([91, 92]);
+  });
+
+  test("multi-chunk: a candle outside its chunk window is dropped from that chunk, not merged early", async () => {
+    const calls: string[] = [];
+    const row = (iso: string, close: number) => [iso, 10, 12, 9, close, 100, 5];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => {
+        calls.push(String(u));
+        if (calls.length === 1) {
+          // Feb 10 candle inside a January chunk response must not win dedup.
+          return json({ status: "success", data: { candles: [
+            row("2026-01-10T09:15:00+05:30", 101),
+            row("2026-02-10T09:15:00+05:30", 999)
+          ] } });
+        }
+        return json({ status: "success", data: { candles: [row("2026-02-10T09:15:00+05:30", 102)] } });
+      }
+    });
+    const outcome = await adapter.fetchCandles(request({
+      interval: "1m",
+      fromMs: Date.parse("2026-01-01T00:00:00.000Z"),
+      toMs: Date.parse("2026-03-15T00:00:00.000Z")
+    }));
+    const feb10 = outcome.candles.filter((c) => c.tsMs === Date.parse("2026-02-10T09:15:00+05:30"));
+    expect(feb10.length).toBe(1);
+    expect(feb10[0]!.close).toBe(102);
+    expect(outcome.candles.some((c) => c.close === 999)).toBe(false);
   });
 });

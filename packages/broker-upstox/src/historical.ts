@@ -253,7 +253,7 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
 
     let body: unknown;
     try { body = await response.json(); } catch { throw new Error("MALFORMED_200"); }
-    const candles = this.parseBody(body, request);
+    const candles = this.parseBody(body, request, fromMs, toMs);
     this.cooldown.notBeforeMs = null;
     this.cooldown.unknownReset = false;
     this.cooldown.reason = null;
@@ -272,7 +272,7 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     this.cooldown.reason = sanitizeError(`Upstox ${status} throttle`);
   }
 
-  private parseBody(body: unknown, request: CandleRangeRequest): HistoricalCandle[] {
+  private parseBody(body: unknown, request: CandleRangeRequest, fromMs: number, toMs: number): HistoricalCandle[] {
     if (!body || typeof body !== "object") throw new Error("MALFORMED_200");
     const obj = body as { status?: unknown; data?: { candles?: unknown } };
     if (obj.status !== "success" || !obj.data || !Array.isArray(obj.data.candles)) throw new Error("MALFORMED_200");
@@ -280,6 +280,12 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     for (const row of obj.data.candles) {
       if (!Array.isArray(row) || row.length < 6) continue;
       const ts = Date.parse(String(row[0]));
+      // Upstox accepts only calendar dates, so the provider returns a wider
+      // set than an intraday [fromMs, toMs] window. Restore the exact chunk
+      // window here: inclusive on both ends, matching candle-start tsMs
+      // semantics and the repository's gte/lte range queries. Out-of-window
+      // candles are dropped — never returned, merged, or persisted.
+      if (!Number.isFinite(ts) || ts < fromMs || ts > toMs) continue;
       const open = strictFinite(row[1]);
       const high = strictFinite(row[2]);
       const low = strictFinite(row[3]);

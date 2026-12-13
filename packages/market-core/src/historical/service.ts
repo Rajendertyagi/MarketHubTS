@@ -192,10 +192,17 @@ export class HistoricalCandleService {
       providersTried.push(provider.id);
       try {
         const outcome = await provider.fetchCandles(providerRequest);
-        if (outcome.candles.length > 0) {
-          const result = this.options.candles.upsertCandles(outcome.candles);
+        // Defense in depth: never return or persist candles outside the
+        // exact requested [fromMs, toMs] window (inclusive on candle-start
+        // tsMs), whatever a provider adapter returned. Upstox date-only
+        // params are the known case; the adapter also filters per chunk.
+        const inRange = outcome.candles.filter(
+          (c) => c.tsMs >= request.fromMs && c.tsMs <= request.toMs
+        );
+        if (inRange.length > 0) {
+          const result = this.options.candles.upsertCandles(inRange);
           conflicts += result.conflicts;
-          allCandles = allCandles.concat(outcome.candles);
+          allCandles = allCandles.concat(inRange);
         }
         if (outcome.noData) {
           // Explicit provider no_data is authoritative and permanent: record an
