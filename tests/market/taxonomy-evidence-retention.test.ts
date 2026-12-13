@@ -24,6 +24,7 @@ import {
   openDatabase,
   probeTcpListening,
   pruneTaxonomyEvidence,
+  assessReconciliationStop,
   resolveApiProbeTarget,
   selectTaxonomyEvidenceRetentionCandidates
 } from "../../packages/database/src/index";
@@ -576,6 +577,25 @@ describe("taxonomy evidence retention concurrency refusal", () => {
     expect(resolveApiProbeTarget("", 7070)).toEqual({ host: "127.0.0.1", port: 7070 });
   });
 
+  test("assessReconciliationStop: stops on ANY issue-type increase, including equal-total shifts", () => {
+    const summary = (issuesByType: Record<string, number>) => ({
+      totalLinks: 0, attributable: 0, issueCount: Object.values(issuesByType).reduce((a, b) => a + b, 0), issuesByType
+    });
+    // No issues -> no stop.
+    expect(assessReconciliationStop(summary({}), summary({})).stop).toBe(false);
+    // Same type increased.
+    const same = assessReconciliationStop(summary({ a: 1 }), summary({ a: 2 }));
+    expect(same.stop).toBe(true);
+    expect(same.increasedTypes).toEqual(["a"]);
+    // Total unchanged but a NEW type appeared while another disappeared:
+    // the old total-only check missed this; it must stop.
+    const shift = assessReconciliationStop(summary({ a: 1 }), summary({ b: 1 }));
+    expect(shift.stop).toBe(true);
+    expect(shift.increasedTypes).toEqual(["b"]);
+    // Type decreased (cleanup) -> no stop.
+    expect(assessReconciliationStop(summary({ a: 2 }), summary({ a: 1 })).stop).toBe(false);
+  });
+
   test("custom probe port: a listening API on a non-default port refuses the run (real TCP probe)", async () => {
     const { dir, handle, sql } = freshDb();
     const server = createServer((socket) => socket.end());
@@ -705,6 +725,17 @@ describe("retention CLI --db-path validation (spawned process)", () => {
       // pre-fix bug created a SQLite file NAMED `--apply` there (observed and
       // removed during remediation). It must never be recreated.
       expect(existsSync(join(repoRoot, "--apply"))).toBe(false);
+    } finally { removeTempDir(dir); }
+  });
+
+  test("nonexistent --db-path is refused instead of creating an empty database", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-retention-cli-"));
+    const missing = join(dir, "does-not-exist.sqlite");
+    try {
+      const { stderr, exitCode } = await runCli(["--db-path", missing], dir);
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain("database file does not exist");
+      expect(existsSync(missing)).toBe(false); // never created
     } finally { removeTempDir(dir); }
   });
 

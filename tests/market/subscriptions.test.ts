@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   defaultMigrationsFolder, openDatabase, runMigrations, SqliteSubscriptionRepository, STREAMING_GENERATION_KEY
 } from "../../packages/database/src/index";
-import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
+import { closeDatabaseHandle, removeTempDir, removeTempDirAsync } from "../helpers/fs-cleanup";
 
 function tempDb(name: string) {
   const dir = mkdtemp(join(tmpdir(), "markethub-subs-"));
@@ -33,7 +33,7 @@ describe("streaming_subscriptions migration", () => {
     }
   });
 
-  test("upgrade from M3 migrations preserves existing data and adds the new table", () => {
+  test("upgrade from M3 migrations preserves existing data and adds the new table", async () => {
     const { dir, path } = tempDb("upgrade.sqlite");
     const legacyMigrations = join(dir, "m3-migrations");
     try {
@@ -65,7 +65,7 @@ describe("streaming_subscriptions migration", () => {
       expect(tables.length).toBe(1);
       closeDatabaseHandle(h2);
     } finally {
-      removeTempDir(dir);
+      await removeTempDirAsync(dir);
     }
   });
 });

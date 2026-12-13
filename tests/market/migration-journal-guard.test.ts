@@ -131,7 +131,8 @@ describe("migration journal guard (M1)", () => {
         "repairUpstoxTickSizePaise",
         "repairUpstoxMappingDaResidue",
         "repairIndexIdentityMerge",
-        "repairBseStockOptionCleanup"
+        "repairBseStockOptionCleanup",
+        "repairDailyCandleAnchors"
       ]);
       for (const e of repairEvents) {
         expect(typeof e.meta?.skipped).toBe("boolean");

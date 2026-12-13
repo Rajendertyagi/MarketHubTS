@@ -428,7 +428,7 @@ describe("FyersHistoricalProvider (WP5B request-time credential wrapper)", () =>
       });
       const service = new HistoricalCandleService({ candles, settings, providers: [provider], now: () => NOW });
 
-      const req = request();
+      const req = request({ fromMs: Date.parse("2025-12-31T18:30:00Z") }); // IST Jan 1 day start
       const first = await service.fetchOnDemand(req);
       expect(first.providersTried).toEqual(["FYERS"]);
       expect(first.conflicts).toBe(0);

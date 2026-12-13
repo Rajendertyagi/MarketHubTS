@@ -38,7 +38,7 @@ export function closeDatabaseHandle(handle: { close: () => void } | null | undef
  * the blocking `Atomics.wait` below starves the finalizers that release it
  * under full-suite parallel load (EBUSY on Windows).
  */
-export function removeTempDir(dir: string, attempts = 40, delayMs = 50): void {
+export function removeTempDir(dir: string, attempts = 100, delayMs = 50): void {
   let lastError: unknown;
   for (let i = 0; i < attempts; i++) {
     forceGc();

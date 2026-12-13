@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { loadConfig } from "@markethub/config";
-import { defaultMigrationsFolder, openDatabase } from "./index";
+import { defaultMigrationsFolder, openDatabase, resolveDatabasePath } from "./index";
 import { assertSchemaCurrent } from "./taxonomy-seed";
 import {
   TAXONOMY_EVIDENCE_RETENTION_BACKUP_PREREQUISITE,
@@ -81,6 +82,18 @@ if (apply && !confirm) {
 }
 
 const dbPath = dbPathArg ?? process.env.MARKETHUB_DB_PATH;
+// A destructive CLI must never let a mistyped path create a new empty SQLite
+// file (openDatabase uses create: true) and then operate on it. Refuse when an
+// explicitly selected database does not exist yet.
+if (dbPath !== undefined && dbPath.trim() !== "") {
+  const resolved = resolveDatabasePath(dbPath);
+  if (!existsSync(resolved)) {
+    console.error(
+      `database file does not exist: ${resolved} (refusing to create a new empty database; check --db-path / MARKETHUB_DB_PATH)`
+    );
+    process.exit(1);
+  }
+}
 const handle = openDatabase(dbPath ? { dbPath } : {});
 try {
   assertSchemaCurrent(handle.sqlite, defaultMigrationsFolder);

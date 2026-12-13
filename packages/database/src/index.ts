@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normIndexCode } from "@markethub/market-core";
+import { repairDailyCandleAnchors } from "./candle-anchor-repair";
 import * as schema from "./schema";
 
 export type MarketHubDb = ReturnType<typeof drizzle<typeof schema>>;
@@ -4059,6 +4060,19 @@ export function runMigrations(db: MarketHubDb, migrationsFolderOrOpts: string | 
           selected: r.selected, distinctCanonicals: r.distinctCanonicals, distinctUnderlyings: r.distinctUnderlyings
         });
       }
+      // Daily/weekly/monthly candle IST-anchor repair: runs on EVERY startup
+      // (not gated by the drizzle journal), marker-gated in app_meta. Rows
+      // written before canonicalization (FYERS UTC midnight vs Upstox IST
+      // midnight) are re-anchored; same-period duplicates merge
+      // first-observation-wins. A no-op writes no marker (absent-target
+      // convention), so a later-restored database is still repaired.
+      {
+        const r = repairDailyCandleAnchors(opts.sqlite);
+        opts.logger?.info("repair_pass", {
+          pass: "repairDailyCandleAnchors", skipped: r.skipped, reason: r.reason,
+          scanned: r.scanned, updated: r.updated, mergedDuplicates: r.mergedDuplicates
+        });
+      }
     }
   }
 }
@@ -4087,6 +4101,8 @@ export function getDatabaseInfo(sqlite: Database): { ok: boolean; journalMode?: 
 }
 
 export { schema };
+export { DAILY_CANDLE_ANCHOR_MARKER_KEY, repairDailyCandleAnchors } from "./candle-anchor-repair";
+export type { DailyCandleAnchorRepairResult } from "./candle-anchor-repair";
 export { SqliteCatalogRepository, getTaxonomyLinkReconciliationReport } from "./repositories/catalog";
 export { CandleRepository } from "./repositories/candles";
 export type { UpsertCandlesOptions, UpsertCandlesResult } from "./repositories/candles";
@@ -4146,6 +4162,7 @@ export {
   TAXONOMY_EVIDENCE_RETENTION_META_KEY,
   TAXONOMY_EVIDENCE_RETENTION_RULE_VERSION,
   TaxonomyEvidenceRetentionError,
+  assessReconciliationStop,
   findUnfinishedRecentRuns,
   getReferencedCanonicalCounts,
   getReferencedTaxonomyRunIds,

@@ -20,7 +20,7 @@ import { createLogger } from "../../apps/api/src/lib/logger";
 import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
 
 const CANON = "v1|NSE|EQ|EQ|CODE:SBIN";
-const FROM = Date.parse("2026-01-01T00:00:00Z");
+const FROM = Date.parse("2025-12-31T18:30:00Z"); // IST 2026-01-01 00:00 — canonical daily start
 const TO = Date.parse("2026-01-31T00:00:00Z");
 
 function harness() {

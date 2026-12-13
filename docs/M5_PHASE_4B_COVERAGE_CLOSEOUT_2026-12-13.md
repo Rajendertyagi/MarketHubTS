@@ -71,8 +71,12 @@ Snapshots stored: 4 (UPSTOX 3 incl. repeat-capture immutability proof, FYERS 1).
   was performed or is authorized by this close-out.
 - **Retention:** candle/snapshot retention settings govern stored growth;
   taxonomy-evidence retention CLI available (dry-run default, probes the
-  configured `MARKETHUB_HOST`/`MARKETHUB_PORT`, not yet run live; `--apply`
-  remains disabled pending dry-run review).
+  configured `MARKETHUB_HOST`/`MARKETHUB_PORT`). **Dry-run and one authorized
+  apply executed 2026-12-13** against the live DB: 2 superseded runs / 409
+  evidence rows pruned, reconciliation 0 issues before and after, run rows and
+  `conflicts_json` preserved; closed-folder backup taken and verified first
+  (SHA-256 `B255C406…6797`). Further applies require a fresh backup and
+  explicit approval.
 
 ## 4. Phase 4B acceptance
 
@@ -123,6 +127,7 @@ in audit order:
 5. **Documentation sweep:** current-state documents and source comments
    corrected in the follow-up docs commit (see PROJECT_STATUS §14).
 
-Until the gated items above are resolved: no retention `--apply`, no
-FYERS expired-intraday enablement, no scheduler/backfill activation, and
-no broader provider activation beyond the tested scope.
+Until the gated items above are resolved: no further retention `--apply`
+(the 2026-12-13 apply ran under explicit authorization after a verified
+backup), no FYERS expired-intraday enablement, no scheduler/backfill
+activation, and no broader provider activation beyond the tested scope.

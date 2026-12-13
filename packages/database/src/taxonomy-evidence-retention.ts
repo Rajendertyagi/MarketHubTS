@@ -326,6 +326,23 @@ function summarizeReconciliation(sqlite: Database): TaxonomyEvidenceRetentionRec
   };
 }
 
+/**
+ * Tripwire assessment: STOP when ANY issue type increased, not merely when the
+ * total increased. A total-only check misses an equal-total shift (one type
+ * fixed while another appeared), which the retention plan counts as an
+ * increase in an issue category.
+ */
+export function assessReconciliationStop(
+  before: TaxonomyEvidenceRetentionReconciliationSummary,
+  after: TaxonomyEvidenceRetentionReconciliationSummary
+): { stop: boolean; increasedTypes: string[] } {
+  const increasedTypes = Object.entries(after.issuesByType)
+    .filter(([type, count]) => count > (before.issuesByType[type] ?? 0))
+    .map(([type]) => type)
+    .sort();
+  return { stop: increasedTypes.length > 0, increasedTypes };
+}
+
 function clampBatchLimit(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) return TAXONOMY_EVIDENCE_RETENTION_BATCH_LIMIT;
   return Math.max(1, Math.min(Math.trunc(value), TAXONOMY_EVIDENCE_RETENTION_BATCH_LIMIT));
@@ -437,7 +454,8 @@ export async function pruneTaxonomyEvidence(
   }
 
   const reconciliationAfter = summarizeReconciliation(sqlite);
-  const reconciliationStop = reconciliationAfter.issueCount > reconciliationBefore.issueCount;
+  const reconciliationAssessment = assessReconciliationStop(reconciliationBefore, reconciliationAfter);
+  const reconciliationStop = reconciliationAssessment.stop;
 
   const result: TaxonomyEvidenceRetentionResult = {
     pass: "pruneTaxonomyEvidence",
@@ -460,7 +478,7 @@ export async function pruneTaxonomyEvidence(
     ...(reconciliationStop
       ? {
           stopReason:
-            `STOP: taxonomy-link reconciliation issues increased from ${reconciliationBefore.issueCount} to ${reconciliationAfter.issueCount} during pruning. ` +
+            `STOP: taxonomy-link reconciliation issues increased (${reconciliationAssessment.increasedTypes.join(", ")}) from ${reconciliationBefore.issueCount} to ${reconciliationAfter.issueCount} during pruning. ` +
             "Batches already committed cannot be rolled back in-process; restore from the pre-apply backup (see backupPrerequisite)."
         }
       : {}),

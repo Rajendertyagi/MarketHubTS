@@ -7,7 +7,7 @@ import {
   checkDatabase, defaultMigrationsFolder, openDatabase, repoRoot, resolveDatabasePath, runMigrations
 } from "../packages/database/src/index";
 import type { HistoricalCandle, OptionChainSnapshot, OptionChainCaptureConfig, RetentionSettings } from "../packages/contracts/src/index";
-import { closeDatabaseHandle, removeTempDir } from "./helpers/fs-cleanup";
+import { closeDatabaseHandle, removeTempDir, removeTempDirAsync } from "./helpers/fs-cleanup";
 
 function tempDbPath(name: string) {
   const dir = mkdtempSync(join(tmpdir(), "markethub-db-"));
@@ -139,7 +139,7 @@ describe("M5 storage", () => {
     } finally { removeTempDir(dir); }
   });
 
-  test("0004 to 0005 upgrade preserves app_meta, catalog and subscriptions", () => {
+  test("0004 to 0005 upgrade preserves app_meta, catalog and subscriptions", async () => {
     const { dir, path } = tempDbPath("m5-upgrade.sqlite");
     const oldMigrations = join(dir, "migrations-0004");
     try {
@@ -169,7 +169,7 @@ describe("M5 storage", () => {
       const names = h2.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='historical_candles'").all();
       expect(names.length).toBe(1);
       closeDatabaseHandle(h2);
-    } finally { removeTempDir(dir); }
+    } finally { await removeTempDirAsync(dir); }
   });
 
   test("first valid write wins; conflicts recorded; duplicates idempotent; refresh explicit", () => {

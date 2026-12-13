@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type {
   CandleRangeRequest, HistoricalCandle, HistoricalSyncConfig, ProviderId
 } from "../../packages/contracts/src/index";
+import { IST_OFFSET_MS, istDateString, istDayStartMs } from "../../packages/contracts/src/index";
 import { AppSettings, CandleRepository, openDatabase, SqliteCatalogRepository } from "../../packages/database/src/index";
 import { HistoricalCandleService, assessGaps, type HistoricalProvider, type HistoricalFetchOutcome } from "../../packages/market-core/src/index";
 import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
@@ -51,7 +52,9 @@ describe("HistoricalCandleService", () => {
     const p = new FakeProvider("UPSTOX", [candle(jan1, 100), candle(jan20, 110)]);
     const h = harness([p]);
     try {
-      await h.service.fetchOnDemand(request());
+      // IST-aligned daily range: canonical daily starts are exchange-local, so
+      // a UTC-midnight start would exclude the first IST day's candle.
+      await h.service.fetchOnDemand(request({ fromMs: istDayStartMs(jan1) }));
       const gaps = h.service.getCoverage(request());
       expect(gaps.length).toBeGreaterThan(0);
       expect(gaps.every((g) => g.basis === "WEEKDAY_ONLY" && g.confirmed === false)).toBe(true);
@@ -82,10 +85,71 @@ describe("HistoricalCandleService", () => {
     };
     const h = harness([unfiltered]);
     try {
-      const result = await h.service.fetchOnDemand(request());
-      expect(result.candles.map((c) => c.tsMs)).toEqual([jan1, jan15, jan31]);
+      const result = await h.service.fetchOnDemand(request({ fromMs: istDayStartMs(jan1) }));
+      const expected = [jan1, jan15, jan31].map((ts) => istDayStartMs(ts));
+      expect(result.candles.map((c) => c.tsMs)).toEqual(expected);
       const stored = h.candles.getCandles(CANON, "1D", 0, 9999999999999);
-      expect(stored.map((c) => c.tsMs)).toEqual([jan1, jan15, jan31]);
+      expect(stored.map((c) => c.tsMs)).toEqual(expected);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("daily candles from both providers normalize to one exchange-local timestamp per IST date", async () => {
+    // FYERS stamps daily candles at UTC midnight of the trading date; Upstox
+    // at IST midnight. Same IST trading date must collapse to ONE canonical
+    // timestamp (IST day start), not two rows that never conflict.
+    const tradingDate = "2026-01-05";
+    const fyersTs = Date.parse(`${tradingDate}T00:00:00Z`); // FYERS-style
+    const upstoxTs = istDayStartMs(Date.parse(`${tradingDate}T00:00:00Z`)); // Upstox-style
+    expect(fyersTs).not.toBe(upstoxTs);
+    const expected = istDayStartMs(Date.parse(`${tradingDate}T12:00:00Z`));
+    const fyers = new FakeProvider("FYERS", [candle(fyersTs, 100, "FYERS")]);
+    const upstox = new FakeProvider("UPSTOX", [candle(upstoxTs, 200, "UPSTOX")]);
+    const h = harness([fyers, upstox]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      const returnedForDate = result.candles.filter(
+        (c) => c.interval === "1D" && new Date(c.tsMs + IST_OFFSET_MS).toISOString().startsWith(tradingDate)
+      );
+      expect(returnedForDate.length).toBe(1);
+      expect(returnedForDate[0]!.tsMs).toBe(expected);
+      expect(returnedForDate[0]!.close).toBe(100); // first write (FYERS) preserved
+      const stored = h.candles.getCandles(CANON, "1D", expected, expected);
+      expect(stored.length).toBe(1);
+      expect(result.conflicts).toBeGreaterThanOrEqual(1);
+      // No duplicate trading dates anywhere in the returned series.
+      const dayKeys = result.candles.map((c) => istDateString(c.tsMs));
+      expect(new Set(dayKeys).size).toBe(dayKeys.length);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("intraday candle timestamps are not re-anchored", async () => {
+    const ts = Date.parse("2026-01-05T09:15:00+05:30");
+    const p = new FakeProvider("UPSTOX", [{ ...candle(ts, 100), interval: "5m" }]);
+    const h = harness([p]);
+    try {
+      const result = await h.service.fetchOnDemand(request({ interval: "5m" }));
+      expect(result.candles.map((c) => c.tsMs)).toEqual([ts]);
+      expect(h.candles.getCandles(CANON, "5m", ts, ts).length).toBe(1);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("fetch result returns one canonical persisted candle per timestamp, conflicts reported not duplicated", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const fyers = new FakeProvider("FYERS", [candle(ts, 100, "FYERS")]);
+    const upstox = new FakeProvider("UPSTOX", [candle(ts, 200, "UPSTOX")]);
+    const h = harness([fyers, upstox]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.candles.length).toBe(1);
+      expect(result.candles[0]!.tsMs).toBe(istDayStartMs(ts));
+      expect(result.candles[0]!.close).toBe(100); // persisted first-write value
+      expect(result.conflicts).toBe(1);
+      const stored = h.candles.getCandles(CANON, "1D", istDayStartMs(ts), istDayStartMs(ts));
+      expect(stored.length).toBe(1);
+      expect(stored[0]!.close).toBe(100);
+      // The rejected observation is preserved in conflict metadata instead.
+      const notes = h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999);
+      expect(notes.some((n) => n.kind === "CONFLICT")).toBe(true);
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
@@ -199,11 +263,11 @@ describe("HistoricalCandleService", () => {
     const h = harness([p]);
     try {
       await h.service.fetchOnDemand(request());
-      expect(h.candles.getCandles(CANON, "1D", ts, ts)[0]!.close).toBe(100);
-      const refreshed = candle(ts, 110);
-      refreshed.receivedAtMs += 1000;
+      expect(h.candles.getCandles(CANON, "1D", istDayStartMs(ts), istDayStartMs(ts))[0]!.close).toBe(100);
+      const refreshed = candle(istDayStartMs(ts), 110);
+      refreshed.receivedAtMs = ts + 1000; // strictly newer than the stored row
       expect(h.candles.upsertCandles([refreshed], { refresh: true }).refreshed).toBe(1);
-      expect(h.candles.getCandles(CANON, "1D", ts, ts)[0]!.close).toBe(110);
+      expect(h.candles.getCandles(CANON, "1D", istDayStartMs(ts), istDayStartMs(ts))[0]!.close).toBe(110);
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 

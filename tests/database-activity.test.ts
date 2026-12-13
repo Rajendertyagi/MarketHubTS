@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   AppSettings, McpActivityRepository, defaultMigrationsFolder, openDatabase, runMigrations
 } from "../packages/database/src/index";
-import { closeDatabaseHandle, removeTempDir } from "./helpers/fs-cleanup";
+import { closeDatabaseHandle, removeTempDir, removeTempDirAsync } from "./helpers/fs-cleanup";
 
 const OP = "11111111-1111-4111-8111-111111111111";
 const OP2 = "22222222-2222-4222-8222-222222222222";
@@ -43,7 +43,7 @@ describe("M6-C activity repository", () => {
     } finally { h.cleanup(); }
   });
 
-  test("migration upgrades a database already at 0005", () => {
+  test("migration upgrades a database already at 0005", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mh-activity-upgrade-"));
     const oldMigrations = join(dir, "old-migrations");
     mkdirSync(oldMigrations);
@@ -63,7 +63,7 @@ describe("M6-C activity repository", () => {
       expect(after).toBeDefined();
     } finally {
       closeDatabaseHandle(handle);
-      removeTempDir(dir);
+      await removeTempDirAsync(dir);
     }
   });
 

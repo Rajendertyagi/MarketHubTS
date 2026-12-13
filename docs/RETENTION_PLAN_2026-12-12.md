@@ -326,9 +326,13 @@ required, per-batch referenced-run re-check, reconciliation tripwire,
 `catalog_sync_runs`/`conflicts_json` never touched. Deep-audit hardening
 (`1ec20de`): the CLI probes the configured `MARKETHUB_HOST`/`MARKETHUB_PORT`
 (wildcards normalized to loopback) instead of hardcoded `127.0.0.1:7070`.
-**The CLI has not been run live; `--apply` remains disabled pending a
-reviewed dry-run against the live DB with a closed-folder backup (database +
-key file) and separate approval.**
+**The CLI has since been run live (2026-12-13): dry-run first, then one
+authorized `--apply --confirm` after a verified closed-folder backup
+(DB + key) pruned 2 superseded runs / 409 evidence rows with 0
+reconciliation issues before and after; run rows and `conflicts_json`
+were preserved. Record: `docs/evidence/retention-dry-run-and-apply-2026-12-13.md`.
+Further applies require a fresh backup and explicit approval (the CLI
+prints but does not verify the backup prerequisite).**
 
 ## Appendix — measurement method
 

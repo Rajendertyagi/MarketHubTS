@@ -6,6 +6,7 @@ import {
 } from "@markethub/contracts";
 import type { CatalogRepository } from "../types";
 import { assessGaps } from "./gaps";
+import { normalizeCandleStartMs } from "./candle-time";
 
 /** Structural seams — market-core never imports the database package. */
 export interface CandleStore {
@@ -117,7 +118,6 @@ export class HistoricalCandleService {
     const providers = this.selectProviders(request);
     const providersTried: ProviderId[] = [];
     const unavailable: DataUnavailableReport[] = [];
-    let allCandles: HistoricalCandle[] = [];
     let conflicts = 0;
     const mappings = this.options.catalog
       ? await this.options.catalog.listMappingsByCanonicalId(request.canonicalId)
@@ -192,17 +192,26 @@ export class HistoricalCandleService {
       providersTried.push(provider.id);
       try {
         const outcome = await provider.fetchCandles(providerRequest);
+        // Canonicalize period-class candle starts (exchange-local) before any
+        // filtering/persistence: providers disagree on daily/weekly/monthly
+        // timestamp conventions for the same IST trading date. Dedupe by
+        // canonical tsMs within this outcome (first wins) so two raw
+        // timestamps collapsing to one period cannot double-write.
+        const byTs = new Map<number, HistoricalCandle>();
+        for (const raw of outcome.candles) {
+          const tsMs = normalizeCandleStartMs(raw.tsMs, raw.interval);
+          if (!byTs.has(tsMs)) byTs.set(tsMs, tsMs === raw.tsMs ? raw : { ...raw, tsMs });
+        }
         // Defense in depth: never return or persist candles outside the
         // exact requested [fromMs, toMs] window (inclusive on candle-start
         // tsMs), whatever a provider adapter returned. Upstox date-only
         // params are the known case; the adapter also filters per chunk.
-        const inRange = outcome.candles.filter(
+        const inRange = [...byTs.values()].filter(
           (c) => c.tsMs >= request.fromMs && c.tsMs <= request.toMs
         );
         if (inRange.length > 0) {
           const result = this.options.candles.upsertCandles(inRange);
           conflicts += result.conflicts;
-          allCandles = allCandles.concat(inRange);
         }
         if (outcome.noData) {
           // Explicit provider no_data is authoritative and permanent: record an
@@ -232,7 +241,14 @@ export class HistoricalCandleService {
     }
 
     const gaps = this.getCoverage(request);
-    return { candles: allCandles, gaps, unavailable, conflicts, providersTried };
+    // One canonical persisted candle per timestamp: the store is the single
+    // source of truth (first-write-wins), so return what was actually kept
+    // instead of concatenating provider responses that may contain
+    // conflicting duplicates. Rejected observations live in CONFLICT notes.
+    const candles = this.options.candles.getCandles(
+      request.canonicalId, request.interval, request.fromMs, request.toMs
+    );
+    return { candles, gaps, unavailable, conflicts, providersTried };
   }
 
   /** User-configured synchronization reads the saved config; on-demand does not. */
