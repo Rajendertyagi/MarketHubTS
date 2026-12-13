@@ -572,6 +572,7 @@ describe("taxonomy evidence retention concurrency refusal", () => {
     expect(resolveApiProbeTarget("192.168.1.10", 7070)).toEqual({ host: "192.168.1.10", port: 7070 });
     expect(resolveApiProbeTarget("0.0.0.0", 7070)).toEqual({ host: "127.0.0.1", port: 7070 });
     expect(resolveApiProbeTarget("::", 7070)).toEqual({ host: "127.0.0.1", port: 7070 });
+    expect(resolveApiProbeTarget("0:0:0:0:0:0:0:0", 7070)).toEqual({ host: "127.0.0.1", port: 7070 });
     expect(resolveApiProbeTarget("", 7070)).toEqual({ host: "127.0.0.1", port: 7070 });
   });
 

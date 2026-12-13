@@ -665,4 +665,13 @@ describe("FyersHistoricalProvider expired-intraday budget guard (WP 4B-1b)", () 
     expect(prime.fetch.calls.length).toBe(11);
     expect(await prime.settings.get(fyersExpiredIntradayCounterKey("2026-01-10"))).toBe("11");
   });
+
+  test("unsafe-integer budget override falls back to 10 even when Prime-attested", async () => {
+    const { fetch, provider, settings } = harness({ responder: () => expiredResponse() });
+    await settings.set(FYERS_EXPIRED_INTRADAY_BUDGET_SETTING, "9999999999999999999999");
+    await settings.set(FYERS_EXPIRED_INTRADAY_PRIME_VERIFIED_SETTING, "true");
+    for (let i = 0; i < 10; i++) await provider.fetchCandles(expiredIntraday());
+    await expect(provider.fetchCandles(expiredIntraday())).rejects.toThrow("FYERS_EXPIRED_INTRADAY_BUDGET_EXHAUSTED");
+    expect(fetch.calls.length).toBe(10);
+  });
 });

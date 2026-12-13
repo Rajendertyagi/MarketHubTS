@@ -141,7 +141,7 @@ export class TaxonomyEvidenceRetentionError extends Error {
  */
 export function resolveApiProbeTarget(host: string, port: number): { host: string; port: number } {
   const trimmed = host.trim();
-  if (trimmed === "" || trimmed === "0.0.0.0" || trimmed === "::") {
+  if (trimmed === "" || trimmed === "0.0.0.0" || trimmed === "::" || trimmed === "0:0:0:0:0:0:0:0") {
     return { host: DEFAULT_API_PROBE_HOST, port };
   }
   return { host: trimmed, port };

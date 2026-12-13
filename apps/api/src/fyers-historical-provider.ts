@@ -83,7 +83,7 @@ export function parseFyersExpiredIntradayBudget(raw: string | null, primeVerifie
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
   const value = Number(trimmed);
-  if (!Number.isInteger(value) || value <= 0) return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
+  if (!Number.isSafeInteger(value) || value <= 0) return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
   if (value > FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET && !primeVerified) {
     return FYERS_EXPIRED_INTRADAY_DEFAULT_BUDGET;
   }
