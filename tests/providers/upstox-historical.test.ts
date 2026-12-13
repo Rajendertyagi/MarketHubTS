@@ -65,6 +65,38 @@ describe("UpstoxHistoricalAdapter", () => {
     await expect(adapter.fetchCandles(request({ expired: true, interval: "120m" }))).rejects.toThrow("UNSUPPORTED_EXPIRED_INTERVAL");
   });
 
+  test("expired intervals outside 1m,3m,5m,15m,30m,1D are rejected pre-fetch at the adapter", async () => {
+    // WP 4B-1a: the adapter itself (not only the apps/api wrapper) must reject
+    // 1W/1M/2m etc. for expired requests before any network call.
+    for (const interval of ["1W", "1M", "2m", "10m", "60m", "180m"] as const) {
+      let calls = 0;
+      const adapter = new UpstoxHistoricalAdapter({
+        token: "t", now: () => NOW,
+        fetchImpl: async () => { calls++; return json({ status: "success", data: { candles: [] } }); }
+      });
+      await expect(
+        adapter.fetchCandles(request({ expired: true, interval, nativeIdentifier: "NSE_FO|73507|24-04-2025" }))
+      ).rejects.toThrow("UNSUPPORTED_EXPIRED_INTERVAL");
+      expect(calls).toBe(0);
+    }
+  });
+
+  test("allowed expired interval set passes mapping at the adapter", async () => {
+    const cases: Array<[string, string]> = [
+      ["1m", "1minute"], ["3m", "3minute"], ["5m", "5minute"],
+      ["15m", "15minute"], ["30m", "30minute"], ["1D", "day"]
+    ];
+    for (const [interval, token] of cases) {
+      let url = "";
+      const adapter = new UpstoxHistoricalAdapter({
+        token: "t", now: () => NOW,
+        fetchImpl: async (u) => { url = String(u); return json({ status: "success", data: { candles: [] } }); }
+      });
+      await adapter.fetchCandles(request({ expired: true, interval: interval as never, nativeIdentifier: "NSE_FO|73507|24-04-2025" }));
+      expect(url).toContain(`/v2/expired-instruments/historical-candle/NSE_FO%7C73507%7C24-04-2025/${token}/`);
+    }
+  });
+
   test("malformed HTTP 200 is rejected", async () => {
     const adapter = new UpstoxHistoricalAdapter({ token: "t", fetchImpl: async () => json({ unexpected: true }) });
     await expect(adapter.fetchCandles(request())).rejects.toThrow("MALFORMED_200");

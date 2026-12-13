@@ -272,9 +272,24 @@ export class OptionChainSnapshotService {
   }
 
   private async capture(request: OptionChainRequest, configId: string | null): Promise<CaptureResult> {
+    // WP 4B-1a / plan §8.4: a non-null strike range is never silently ignored
+    // (neither adapter implements provider-specific range semantics in v1).
+    // Reject BEFORE any catalog resolution, credential read or provider call.
+    // Null/undefined proceeds exactly as before (provider-default range).
+    // Only null/undefined means default range; empty string is an invalid range, rejected deliberately.
+    if (request.strikeRangeJson !== null && request.strikeRangeJson !== undefined) {
+      return { snapshot: null, error: "OPTION_CHAIN_STRIKE_RANGE_UNSUPPORTED" };
+    }
+    // WP 4B-1a deterministic provider-selection policy: an explicit provider
+    // remains exclusive (unchanged); with no explicit provider, eligible
+    // providers are tried in deterministic ProviderId order (sorted by id),
+    // never registration array order. First success wins; on error the next
+    // provider in that deterministic order is tried (existing semantics).
+    // Eligibility (ACTIVE mapping / product scope) is still enforced
+    // per-provider by resolveRequestForProvider below.
     const providers = request.provider
       ? this.options.providers.filter((p) => p.id === request.provider)
-      : this.options.providers;
+      : [...this.options.providers].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     let lastError: string | null = null;
     for (const provider of providers) {
       const resolved = await this.resolveRequestForProvider(request, provider.id);

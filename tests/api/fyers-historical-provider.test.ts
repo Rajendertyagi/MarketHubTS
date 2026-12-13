@@ -164,7 +164,13 @@ describe("FyersHistoricalProvider (WP5B request-time credential wrapper)", () =>
     ];
     for (const [interval, resolution] of cases) {
       const { fetch, provider } = harness();
-      const outcome = await provider.fetchCandles(request({ interval }));
+      // Completed Dec 2025 range for every interval: the default Jan 2026
+      // range_to falls in the current 1W/1M candle at harness NOW (Jan 10),
+      // so the completed-candle clamp would move it before range_from and
+      // throw RANGE_ENDS_IN_INCOMPLETE_CANDLE before any fetch.
+      const fromMs = Date.parse("2025-12-01T00:00:00Z");
+      const toMs = Date.parse("2025-12-05T00:00:00Z");
+      const outcome = await provider.fetchCandles(request({ interval, fromMs, toMs }));
       const call = fetch.calls[0]!;
       const p = paramsOf(call.url);
       expect(call.url).toContain("/data/history?");
@@ -172,8 +178,8 @@ describe("FyersHistoricalProvider (WP5B request-time credential wrapper)", () =>
       expect(p.get("symbol")).toBe(NATIVE_EQ);
       expect(p.get("resolution")).toBe(resolution);
       expect(p.get("date_format")).toBe("0");
-      expect(p.get("range_from")).toBe(String(Math.floor(Date.parse("2026-01-01T00:00:00Z") / 1000)));
-      expect(p.get("range_to")).toBe(String(Math.floor(Date.parse("2026-01-05T00:00:00Z") / 1000)));
+      expect(p.get("range_from")).toBe(String(Math.floor(fromMs / 1000)));
+      expect(p.get("range_to")).toBe(String(Math.floor(toMs / 1000)));
       expect(p.get("cont_flag")).toBe("1");
       expect(p.get("oi_flag")).toBe("1");
       expect(call.authorization).toBe(`${APP_ID}:${TOKEN_A}`);
@@ -193,11 +199,19 @@ describe("FyersHistoricalProvider (WP5B request-time credential wrapper)", () =>
     }
   });
 
-  test("regular history rejects a resolution outside the documented set before any network call", async () => {
-    // 180 minutes is supported ONLY by the expired F&O endpoint.
-    const { fetch, provider } = harness();
-    await expect(provider.fetchCandles(request({ interval: "180m" }))).rejects.toThrow("UNSUPPORTED_RESOLUTION");
-    expect(fetch.calls.length).toBe(0);
+  test("regular history allows active 180m (official docs list 180) and rejects expired 1M pre-network", async () => {
+    // WP 4B-1a: 180 is a supported active resolution; expired monthly is not
+    // available ("coming soon") and must be rejected before any network call.
+    const active180 = harness();
+    await active180.provider.fetchCandles(request({ interval: "180m" }));
+    expect(paramsOf(active180.fetch.calls[0]!.url).get("resolution")).toBe("180");
+    expect(active180.fetch.calls.length).toBe(1);
+
+    const expiredMonthly = harness();
+    await expect(
+      expiredMonthly.provider.fetchCandles(request({ expired: true, interval: "1M", nativeIdentifier: NATIVE_FO }))
+    ).rejects.toThrow("UNSUPPORTED_RESOLUTION");
+    expect(expiredMonthly.fetch.calls.length).toBe(0);
   });
 
   test("expired F&O history uses the distinct endpoint and columns-driven OI (not positional)", async () => {

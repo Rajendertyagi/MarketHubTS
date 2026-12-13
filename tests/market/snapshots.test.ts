@@ -220,18 +220,21 @@ describe("OptionChainSnapshotService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
-  test("omitted provider tries injected providers in their existing order", async () => {
+  test("omitted provider tries providers in deterministic ProviderId order, invariant under reversed registration", async () => {
+    // WP 4B-1a: sorted ProviderId order is FYERS before UPSTOX, regardless of
+    // registration array order. FYERS fails, UPSTOX succeeds in both orders.
     const trace: string[] = [];
-    const upstox = new FailingOptionProvider("UPSTOX", "up down", trace);
-    const fyers = new FakeOptionProvider("FYERS", envelope(), trace);
+    const upstox = new FakeOptionProvider("UPSTOX", envelope(), trace);
+    const fyers = new FailingOptionProvider("FYERS", "fy down", trace);
     const h = harness([upstox, fyers]);
     try {
       const result = await h.service.captureOnDemand({ underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29" });
       expect(result.error).toBeNull();
-      expect(trace).toEqual(["UPSTOX", "FYERS"]);
+      expect(result.snapshot?.provider).toBe("UPSTOX");
+      expect(trace).toEqual(["FYERS", "UPSTOX"]);
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
 
-    // Reversed injection order must be honoured — no fixed provider preference.
+    // Reversed registration order produces the identical trace/result.
     const reverseTrace: string[] = [];
     const fyersFirst = new FailingOptionProvider("FYERS", "fy down", reverseTrace);
     const upstoxSecond = new FakeOptionProvider("UPSTOX", envelope(), reverseTrace);
@@ -239,21 +242,23 @@ describe("OptionChainSnapshotService", () => {
     try {
       const result = await h2.service.captureOnDemand({ underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29" });
       expect(result.error).toBeNull();
+      expect(result.snapshot?.provider).toBe("UPSTOX");
       expect(reverseTrace).toEqual(["FYERS", "UPSTOX"]);
     } finally { closeDatabaseHandle(h2.handle); removeTempDir(h2.dir); }
   });
 
   test("first provider fails, next succeeds: snapshot identifies the successful provider", async () => {
-    const upstox = new FailingOptionProvider("UPSTOX", "up down");
-    const fyers = new FakeOptionProvider("FYERS");
+    // WP 4B-1a deterministic order: FYERS is tried first, UPSTOX second.
+    const fyers = new FailingOptionProvider("FYERS", "fy down");
+    const upstox = new FakeOptionProvider("UPSTOX");
     const h = harness([upstox, fyers]);
     try {
       const result = await h.service.captureOnDemand({ underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29" });
       expect(result.error).toBeNull();
-      expect(result.snapshot?.provider).toBe("FYERS");
-      expect(result.snapshot?.provenance.provider).toBe("FYERS");
-      expect(upstox.calls.length).toBe(1);
+      expect(result.snapshot?.provider).toBe("UPSTOX");
+      expect(result.snapshot?.provenance.provider).toBe("UPSTOX");
       expect(fyers.calls.length).toBe(1);
+      expect(upstox.calls.length).toBe(1);
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
@@ -265,7 +270,8 @@ describe("OptionChainSnapshotService", () => {
       const result = await h.service.captureOnDemand({ underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29" });
       expect(result.snapshot).toBeNull();
       expect(result.error).toBeTruthy();
-      expect(result.error).toContain("fy down"); // last sanitized error
+      // WP 4B-1a deterministic order FYERS -> UPSTOX: UPSTOX error is last.
+      expect(result.error).toContain("up down"); // last sanitized error
       expect(upstox.calls.length).toBe(1);
       expect(fyers.calls.length).toBe(1);
       expect(h.service.listSnapshots().length).toBe(0);
@@ -434,10 +440,106 @@ describe("OptionChainSnapshotService", () => {
         underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29"
       });
       expect(result.error).toBeNull();
-      expect(result.snapshot?.provider).toBe("UPSTOX");
-      expect(upstox.calls.length).toBe(1);
-      expect(upstox.calls[0]!.nativeIdentifier).toBe("NSE_FO|UPSTOX-NIFTY");
+      // WP 4B-1a: deterministic ProviderId order tries FYERS first; it
+      // succeeds, so UPSTOX is never called. Native id is FYERS-resolved.
+      expect(result.snapshot?.provider).toBe("FYERS");
+      expect(fyers.calls.length).toBe(1);
+      expect(fyers.calls[0]!.nativeIdentifier).toBe("NSE:NIFTY-FYERS");
+      expect(upstox.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  // --- WP 4B-1a: strikeRangeJson rejection + reversed-order invariance ---
+  test("reversed registration order produces identical omitted-provider result", async () => {
+    const run = async (reversed: boolean) => {
+      const upstox = new FakeOptionProvider("UPSTOX");
+      const fyers = new FakeOptionProvider("FYERS");
+      const h = harness(reversed ? [fyers, upstox] : [upstox, fyers]);
+      try {
+        const result = await h.service.captureOnDemand({
+          underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29"
+        });
+        return {
+          provider: result.snapshot?.provider,
+          upstoxCalls: upstox.calls.length,
+          fyersCalls: fyers.calls.length,
+          error: result.error
+        };
+      } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+    };
+    const a = await run(false);
+    const b = await run(true);
+    expect(a).toEqual(b);
+    expect(a.provider).toBe("FYERS"); // deterministic ProviderId order, first success wins
+  });
+
+  test("non-null strikeRangeJson is rejected before any provider call (on-demand)", async () => {
+    const upstox = new FakeOptionProvider("UPSTOX");
+    const fyers = new FakeOptionProvider("FYERS");
+    const h = harness([upstox, fyers]);
+    try {
+      const result = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29",
+        strikeRangeJson: JSON.stringify({ min: 24000, max: 26000 })
+      });
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_STRIKE_RANGE_UNSUPPORTED");
+      expect(upstox.calls.length).toBe(0);
       expect(fyers.calls.length).toBe(0);
+      expect(h.service.listSnapshots().length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("non-null strikeRangeJson is rejected before any provider call (scheduled)", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const h = harness([fyers]);
+    try {
+      const result = await h.service.captureScheduled(config({
+        provider: "FYERS",
+        strikeRangeJson: JSON.stringify({ strikes: 5 })
+      }));
+      expect(result.snapshot).toBeNull();
+      expect(result.error).toBe("OPTION_CHAIN_STRIKE_RANGE_UNSUPPORTED");
+      expect(fyers.calls.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("null/undefined strikeRangeJson proceeds as before", async () => {
+    const fyers = new FakeOptionProvider("FYERS");
+    const h = harness([fyers]);
+    try {
+      const withNull = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", strikeRangeJson: null
+      });
+      expect(withNull.error).toBeNull();
+      expect(withNull.snapshot?.provider).toBe("FYERS");
+      const withUndefined = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29"
+      });
+      expect(withUndefined.error).toBeNull();
+      expect(fyers.calls.length).toBe(2);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("empty-string strikeRangeJson is rejected before any provider call (on-demand and scheduled)", async () => {
+    const upstox = new FakeOptionProvider("UPSTOX");
+    const fyers = new FakeOptionProvider("FYERS");
+    const h = harness([upstox, fyers]);
+    try {
+      const onDemand = await h.service.captureOnDemand({
+        underlyingCanonicalId: UNDERLYING, expiryDate: "2026-01-29", strikeRangeJson: ""
+      });
+      expect(onDemand.snapshot).toBeNull();
+      expect(onDemand.error).toBe("OPTION_CHAIN_STRIKE_RANGE_UNSUPPORTED");
+      const scheduled = await h.service.captureScheduled(config({
+        provider: "FYERS",
+        strikeRangeJson: ""
+      }));
+      expect(scheduled.snapshot).toBeNull();
+      expect(scheduled.error).toBe("OPTION_CHAIN_STRIKE_RANGE_UNSUPPORTED");
+      expect(upstox.calls.length).toBe(0);
+      expect(fyers.calls.length).toBe(0);
+      expect(h.service.listSnapshots().length).toBe(0);
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 

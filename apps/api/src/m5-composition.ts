@@ -28,6 +28,14 @@ import { FuturesChainService } from "./futures-chain-service";
  * injected seams for deterministic offline tests; it is never used by the
  * production composition root and is not an activation grant.
  *
+ * WP 4B-1a adds an `"allowlist"` mode: only the explicitly enabled
+ * provider/capability wrappers are constructed (unselected providers are
+ * never constructed, so they cannot read credentials or expose a callable
+ * instance). Production composition in `index.ts` stays `"locked"` in this
+ * task — allowlist activation is a later, separately approved step
+ * (WP 4B-3/4B-4). `"live"` remains exactly equivalent to an all-enabled
+ * allowlist for existing callers/tests.
+ *
  * The canonical services themselves are always built here so REST, MCP and
  * WebUI share ONE instance per process and the G0 write guard is threaded
  * identically in both composition roots (`app.ts` and `index.ts`).
@@ -42,10 +50,24 @@ export interface RestProviderRegistration {
   optionChain: OptionChainProvider[];
 }
 
+/**
+ * Per-provider/capability allowlist (WP 4B-1a). Each flag independently
+ * controls one wrapper; omitted/false means that wrapper is NOT constructed.
+ * This is the backend-owned rollout control — there is no frontend/MCP
+ * duplicate of this state and no new settings store.
+ */
+export interface RestProviderAllowlist {
+  upstoxHistorical?: boolean;
+  fyersHistorical?: boolean;
+  upstoxOptionChain?: boolean;
+  fyersOptionChain?: boolean;
+}
+
 /** Locked requests carry no credentials and no seams at all. */
 export type RestProviderRegistrationRequest =
   | { readonly mode: "locked" }
-  | ({ readonly mode: "live" } & LiveRestProviderOptions);
+  | ({ readonly mode: "live" } & LiveRestProviderOptions)
+  | ({ readonly mode: "allowlist"; readonly enabled: RestProviderAllowlist } & LiveRestProviderOptions);
 
 export interface LiveRestProviderOptions {
   credentials: CredentialStore;
@@ -56,15 +78,18 @@ export interface LiveRestProviderOptions {
 }
 
 /**
- * Register the four request-time-credential REST wrappers into the shared M5
+ * Register the request-time-credential REST wrappers into the shared M5
  * services. Locked mode returns two empty arrays — the honest production
  * state while Stage G activation remains separately authorized.
  *
- * Live mode constructs the wrappers but makes NO call at construction time;
- * every wrapper still reads the current credential at request time and fails
- * closed when none is configured. One FYERS REST cooldown instance is shared
- * by the history and option-chain wrappers so a throttle/account block cannot
- * be bypassed by an independent state instance (plan §7.4/§7.6).
+ * Live mode constructs all four wrappers but makes NO call at construction
+ * time; every wrapper still reads the current credential at request time and
+ * fails closed when none is configured. Allowlist mode constructs ONLY the
+ * enabled wrappers — unselected providers are not constructed at all (no
+ * credential reads, no callable instance). One FYERS REST cooldown instance
+ * is shared by the FYERS history and option-chain wrappers whenever any
+ * FYERS wrapper is enabled, so a throttle/account block cannot be bypassed
+ * by an independent state instance (plan §7.4/§7.6).
  */
 export function createRestProviderRegistration(
   request: RestProviderRegistrationRequest
@@ -74,22 +99,39 @@ export function createRestProviderRegistration(
   }
   const { mode: _mode, credentials, settings, fetchImpl, timeoutMs, now } = request;
   void _mode; // intentionally discarded: only the wrapper options are forwarded
-  const cooldown = createFyersRestCooldown();
+  const enabled: RestProviderAllowlist = request.mode === "live"
+    ? {
+        upstoxHistorical: true,
+        fyersHistorical: true,
+        upstoxOptionChain: true,
+        fyersOptionChain: true
+      }
+    : request.enabled;
   const common = {
     ...(fetchImpl ? { fetchImpl } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(now ? { now } : {})
   };
-  return {
-    historical: [
-      new UpstoxHistoricalProvider({ credentials, ...common }),
-      new FyersHistoricalProvider({ credentials, settings, cooldown, ...common })
-    ],
-    optionChain: [
-      new UpstoxOptionChainProvider({ credentials, ...common }),
-      new FyersOptionChainProvider({ credentials, settings, cooldown, ...common })
-    ]
-  };
+  // Shared single FYERS cooldown whenever any FYERS wrapper is enabled;
+  // not created at all when no FYERS capability is selected.
+  const cooldown = (enabled.fyersHistorical || enabled.fyersOptionChain)
+    ? createFyersRestCooldown()
+    : undefined;
+  const historical: HistoricalProvider[] = [];
+  if (enabled.upstoxHistorical) {
+    historical.push(new UpstoxHistoricalProvider({ credentials, ...common }));
+  }
+  if (enabled.fyersHistorical) {
+    historical.push(new FyersHistoricalProvider({ credentials, settings, cooldown: cooldown!, ...common }));
+  }
+  const optionChain: OptionChainProvider[] = [];
+  if (enabled.upstoxOptionChain) {
+    optionChain.push(new UpstoxOptionChainProvider({ credentials, ...common }));
+  }
+  if (enabled.fyersOptionChain) {
+    optionChain.push(new FyersOptionChainProvider({ credentials, settings, cooldown: cooldown!, ...common }));
+  }
+  return { historical, optionChain };
 }
 
 // --- Canonical service construction ----------------------------------------

@@ -43,10 +43,12 @@ function mapInterval(interval: string): { unit: string; value: string } | null {
 
 /**
  * The expired-contract V2 endpoint uses single interval tokens, distinct from
- * the V3 active endpoint's {unit}/{value} form. Official documented values:
- * 1minute, 3minute, 5minute, 15minute, 30minute, day (week/month also listed
- * in the endpoint's error-code documentation). Unsupported intervals are
- * rejected rather than silently mapped to a wrong token.
+ * the V3 active endpoint's {unit}/{value} form. Official documented values
+ * are exactly 1minute, 3minute, 5minute, 15minute, 30minute, day. Every
+ * other interval (including 1W/1M and undocumented minute values such as 2m)
+ * is rejected here — before any network call — rather than silently mapped
+ * to a wrong/undocumented token. The apps/api wrapper enforces the same
+ * gate; this adapter-level rejection closes the direct-adapter path.
  */
 function mapExpiredInterval(interval: string): string | null {
   switch (interval) {
@@ -56,8 +58,6 @@ function mapExpiredInterval(interval: string): string | null {
     case "15m": return "15minute";
     case "30m": return "30minute";
     case "1D": return "day";
-    case "1W": return "week";
-    case "1M": return "month";
     default: return null;
   }
 }

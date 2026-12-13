@@ -44,19 +44,98 @@ function strictNonNegativeInt(value: unknown): number | null {
 /**
  * Canonical interval -> FYERS resolution token. Official FYERS uses bare
  * minute numbers (1, 5, 60, 120, 240 …) and 1D/1W/1M, not canonical `1m`/`5m`
- * tokens. 180 minutes is supported only by the expired F&O endpoint.
+ * tokens. 180 minutes is a supported active resolution (official regular
+ * history docs list 180 among the minute resolutions) as well as an expired
+ * F&O resolution, so it is allowed for both. Expired monthly (`1M`) is NOT
+ * available — official expired F&O docs say monthly is "coming soon" — so
+ * `expired && interval === "1M"` is rejected here (null -> the caller's
+ * unsupported-resolution error) before any network call.
  */
 function mapFyersResolution(interval: string, expired: boolean): string | null {
+  if (expired && interval === "1M") return null;
   const minute = /^(\d+)m$/.exec(interval);
   if (minute) {
     const n = Number(minute[1]);
-    const allowed = expired
-      ? [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120, 180, 240]
-      : [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120, 240];
+    const allowed = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120, 180, 240];
     return allowed.includes(n) ? String(n) : null;
   }
   if (interval === "1D" || interval === "1W" || interval === "1M") return interval;
   return null;
+}
+
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** IST (UTC+05:30) midnight start of the IST calendar day containing `ms`. */
+function istMidnightStartMs(ms: number): number {
+  const istMs = ms + IST_OFFSET_MS;
+  return Math.floor(istMs / DAY_MS) * DAY_MS - IST_OFFSET_MS;
+}
+
+function resolutionDurationMs(interval: string): number | null {
+  const minute = /^(\d+)m$/.exec(interval);
+  if (minute) return Number(minute[1]) * 60 * 1000;
+  if (interval === "1D") return DAY_MS;
+  if (interval === "1W") return 7 * DAY_MS;
+  return null; // 1M is a calendar month, handled separately
+}
+
+/**
+ * Start (epoch ms) of the candle containing `ms` for `interval`.
+ * Minute/daily/weekly candles are IST-aligned (IST midnight base; weekly
+ * starts Monday 00:00 IST); monthly candles start on the 1st at 00:00 IST.
+ * Returns null for intervals with no defined candle boundary here.
+ */
+function candleStartMs(ms: number, interval: string): number | null {
+  if (interval === "1M") {
+    const ist = new Date(ms + IST_OFFSET_MS);
+    return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), 1) - IST_OFFSET_MS;
+  }
+  if (interval === "1W") {
+    const ist = new Date(ms + IST_OFFSET_MS);
+    const daysSinceMonday = (ist.getUTCDay() + 6) % 7;
+    return istMidnightStartMs(ms) - daysSinceMonday * DAY_MS;
+  }
+  if (interval === "1D") return istMidnightStartMs(ms);
+  const duration = resolutionDurationMs(interval);
+  if (duration === null) return null;
+  const base = istMidnightStartMs(ms);
+  return base + Math.floor((ms - base) / duration) * duration;
+}
+
+/** `ms` minus one resolution: fixed durations, or one IST calendar month for 1M. */
+function subtractResolution(ms: number, interval: string): number {
+  if (interval === "1M") {
+    const ist = new Date(ms + IST_OFFSET_MS);
+    const target = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth() - 1, 1));
+    const ty = target.getUTCFullYear();
+    const tm = target.getUTCMonth();
+    const maxDay = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+    const day = Math.min(ist.getUTCDate(), maxDay);
+    return Date.UTC(ty, tm, day, ist.getUTCHours(), ist.getUTCMinutes(), ist.getUTCSeconds(), ist.getUTCMilliseconds()) - IST_OFFSET_MS;
+  }
+  const duration = resolutionDurationMs(interval);
+  return duration === null ? ms : ms - duration;
+}
+
+/**
+ * Completed-candle boundary (WP 4B-1a, official FYERS guidance): `range_to`
+ * must end before the current incomplete candle — for 1-minute requests use
+ * the previous minute, for other resolutions subtract the resolution. When
+ * `rangeToMs` falls inside the candle that contains `nowMs` or in any future
+ * candle (`toStart >= nowStart`), clamp into the last completed candle
+ * preserving the intra-candle offset:
+ * `effectiveTo = prevCandleStart + (rangeToMs - toStart)` where
+ * `prevCandleStart = subtractResolution(nowStart, interval)`. For the
+ * same-candle case this reduces to subtracting one resolution from
+ * `rangeToMs`. A `rangeToMs` already in a completed candle is unchanged.
+ */
+function clampToCompletedCandle(rangeToMs: number, interval: string, nowMs: number): number {
+  const nowStart = candleStartMs(nowMs, interval);
+  const toStart = candleStartMs(rangeToMs, interval);
+  if (nowStart === null || toStart === null || toStart < nowStart) return rangeToMs;
+  const prevCandleStart = subtractResolution(nowStart, interval);
+  return prevCandleStart + (rangeToMs - toStart);
 }
 
 /**
@@ -136,7 +215,12 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
     const resolution = mapFyersResolution(request.interval, Boolean(request.expired));
     if (!resolution) throw new Error(`UNSUPPORTED_RESOLUTION:${request.interval}`);
 
-    const chunks = splitFyersRange(request.fromMs, request.toMs, fyersMaxChunkMs(request.interval));
+    // Completed-candle boundary: clamp the final range_to (see
+    // clampToCompletedCandle) before chunking so no chunk can end inside
+    // the current incomplete candle.
+    const effectiveToMs = clampToCompletedCandle(request.toMs, request.interval, this.now());
+    if (effectiveToMs < request.fromMs) throw new Error("RANGE_ENDS_IN_INCOMPLETE_CANDLE");
+    const chunks = splitFyersRange(request.fromMs, effectiveToMs, fyersMaxChunkMs(request.interval));
     const chunkCandles: HistoricalCandle[][] = [];
     let allNoData = true;
 

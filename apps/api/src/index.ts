@@ -476,9 +476,11 @@ async function main() {
   // M6-B2 / WP5E: construct the M5 services once and share the same instances
   // with REST routes and the MCP adapter. No second app/DB/provider/service.
   // The REST provider registration remains LOCKED (historical/option-chain
-  // reads stay unavailable pending M5 Phase 4B); the dedicated M5 read
-  // services (on-demand quote/depth + futures chain) run LIVE under the
-  // Stage G standing activation with the shared credential store.
+  // reads stay unavailable pending M5 Phase 4B activation in WP 4B-3/4B-4;
+  // the factory's per-capability allowlist exists offline but is not used
+  // here); the dedicated M5 read services (on-demand quote/depth + futures
+  // chain) run LIVE under the Stage G standing activation with the shared
+  // credential store.
   const appSettings = new AppSettings(db.db, writeCoordinator ?? undefined);
   const candleRepo = new CandleRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);

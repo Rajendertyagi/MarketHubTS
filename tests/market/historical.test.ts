@@ -66,7 +66,8 @@ describe("HistoricalCandleService", () => {
     const h = harness([a, b]);
     try {
       const result = await h.service.fetchOnDemand(request());
-      expect(result.providersTried).toEqual(["UPSTOX", "FYERS"]);
+      // WP 4B-1a: deterministic ProviderId order (FYERS < UPSTOX), not registration order.
+      expect(result.providersTried).toEqual(["FYERS", "UPSTOX"]);
       expect(result.candles.length).toBe(1);
       expect(result.candles[0]!.provider).toBe("FYERS");
       expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).some((n) => n.kind === "UNAVAILABLE" && n.reasonCode === "ENTITLEMENT")).toBe(true);
@@ -200,7 +201,8 @@ describe("HistoricalCandleService", () => {
     const h = harness([a, b]);
     try {
       const first = await h.service.fetchOnDemand(request());
-      expect(first.providersTried).toEqual(["UPSTOX", "FYERS"]);
+      // WP 4B-1a: deterministic ProviderId order (FYERS < UPSTOX).
+      expect(first.providersTried).toEqual(["FYERS", "UPSTOX"]);
       expect(a.calls.length).toBe(1);
 
       // Second call for the same range: UPSTOX has a permanent note, so it is
@@ -224,6 +226,30 @@ describe("HistoricalCandleService", () => {
       expect(result.unavailable.some((u) => u.reasonCode === "NO_DATA" && u.provider === "FYERS")).toBe(true);
       const notes = h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999);
       expect(notes.some((n) => n.kind === "UNAVAILABLE" && n.reasonCode === "NO_DATA")).toBe(true);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("no preference: FYERS NO_DATA first (deterministic order), UPSTOX fills, NO_DATA note retained", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const fyersNoData: HistoricalProvider = {
+      id: "FYERS",
+      fetchCandles: async () => ({ candles: [], noData: true })
+    };
+    const upstox = new FakeProvider("UPSTOX", [candle(ts, 100, "UPSTOX")]);
+    // Registration order reversed on purpose: deterministic ProviderId order
+    // (FYERS < UPSTOX), not array order, must decide who is tried first.
+    const h = harness([upstox, fyersNoData]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.providersTried).toEqual(["FYERS", "UPSTOX"]);
+      expect(result.candles.length).toBe(1);
+      expect(result.candles[0]!.provider).toBe("UPSTOX");
+      expect(result.candles[0]!.close).toBe(100);
+      expect(result.unavailable.some((u) => u.reasonCode === "NO_DATA" && u.provider === "FYERS")).toBe(true);
+      // Alternate fill does not erase the original provider's NO_DATA note.
+      const notes = h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999);
+      expect(notes.some((n) => n.kind === "UNAVAILABLE" && n.reasonCode === "NO_DATA" && n.provider === "FYERS")).toBe(true);
+      expect(h.candles.getCandles(CANON, "1D", 0, 9999999999999).length).toBe(1);
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
@@ -327,6 +353,56 @@ describe("HistoricalCandleService", () => {
       expect(result.unavailable.every((u) => u.reasonCode === "REQUEST_ERROR")).toBe(true);
       expect(result.unavailable.every((u) => u.detail === "No active catalog mapping for provider")).toBe(true);
       expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  // --- WP 4B-1a: order-independent provider selection ---
+  test("reversed registration order produces identical selection and results (no preference)", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const run = async (order: "UPSTOX_FIRST" | "FYERS_FIRST") => {
+      const upstox = new FakeProvider("UPSTOX", [candle(ts, 100, "UPSTOX")]);
+      const fyers = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
+      const providers = order === "UPSTOX_FIRST" ? [upstox, fyers] : [fyers, upstox];
+      const h = harness(providers);
+      try {
+        const result = await h.service.fetchOnDemand(request());
+        return {
+          providersTried: result.providersTried,
+          providers: result.candles.map((c) => c.provider),
+          closes: result.candles.map((c) => c.close)
+        };
+      } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+    };
+    const a = await run("UPSTOX_FIRST");
+    const b = await run("FYERS_FIRST");
+    expect(a).toEqual(b);
+    // Deterministic ProviderId order: FYERS before UPSTOX regardless of registration.
+    expect(a.providersTried).toEqual(["FYERS", "UPSTOX"]);
+  });
+
+  test("explicit preference still wins first with fallback, in either registration order", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    for (const reversed of [false, true]) {
+      const upstox = new FakeProvider("UPSTOX", [candle(ts, 100, "UPSTOX")]);
+      const fyers = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
+      const h = harness(reversed ? [fyers, upstox] : [upstox, fyers]);
+      try {
+        const result = await h.service.fetchOnDemand(request({ provider: "UPSTOX" }));
+        expect(result.providersTried).toEqual(["UPSTOX", "FYERS"]); // preference first, fallback retained
+      } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+    }
+  });
+
+  test("preference provider failing falls back to the other provider and reports both tried", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const upstox = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");
+    const fyers = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
+    const h = harness([fyers, upstox]); // reversed registration must not matter
+    try {
+      const result = await h.service.fetchOnDemand(request({ provider: "UPSTOX" }));
+      expect(result.providersTried).toEqual(["UPSTOX", "FYERS"]);
+      expect(result.candles.length).toBe(1);
+      expect(result.candles[0]!.provider).toBe("FYERS");
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 });

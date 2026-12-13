@@ -226,8 +226,9 @@ export class HistoricalCandleService {
       }
     }
     // Apply the saved provider preference defensively. Invalid/missing policy
-    // means no preference — never a hardcoded priority. Alternate providers
-    // are still tried by fetchOnDemand (prefer-then-fallback).
+    // means no preference — fallback order is the deterministic ProviderId
+    // order documented on selectProviders, never registration order.
+    // Alternate providers are still tried by fetchOnDemand (prefer-then-fallback).
     let preferredProvider: ProviderId | undefined;
     if (config.providerPolicyJson) {
       try {
@@ -244,13 +245,29 @@ export class HistoricalCandleService {
     return this.fetchOnDemand(request);
   }
 
+  /**
+   * WP 4B-1a deterministic provider-selection policy (order-independent):
+   * registration array order must never determine selection. Eligible
+   * providers are the registered providers — eligibility itself (an ACTIVE
+   * catalog mapping for the canonical instrument, when a catalog is
+   * configured) is enforced in `fetchOnDemand`'s loop, which reports
+   * ineligible providers as unavailable without trying them. Among
+   * providers, an explicit request preference comes first (existing
+   * semantics, with fallback to the remaining providers and full
+   * `providersTried` reporting); all remaining providers follow in
+   * deterministic ProviderId order (sorted by id, not array order). The
+   * sort is stable, so any duplicate-id providers keep their relative
+   * registration order among themselves.
+   */
   private selectProviders(request: CandleRangeRequest): HistoricalProvider[] {
-    const all = this.options.providers;
+    const sorted = [...this.options.providers].sort((a, b) =>
+      a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    );
     if (request.provider) {
-      const preferred = all.filter((p) => p.id === request.provider);
-      return preferred.length ? preferred.concat(all.filter((p) => p.id !== request.provider)) : all;
+      const preferred = sorted.filter((p) => p.id === request.provider);
+      return preferred.length ? preferred.concat(sorted.filter((p) => p.id !== request.provider)) : sorted;
     }
-    return all; // caller-supplied order; no hardcoded priority
+    return sorted;
   }
 
   private toUnavailable(request: CandleRangeRequest, provider: ProviderId, error: unknown): DataUnavailableReport {

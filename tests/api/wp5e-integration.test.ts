@@ -180,6 +180,71 @@ describe("WP5E — locked-by-default composition seam", () => {
     expect(fetchCalls).toEqual([]);
   });
 
+  // --- WP 4B-1a: per-provider/capability allowlist matrix ---
+  test("allowlist matrix: locked/none, each single capability, both FYERS, all four, live equivalence", () => {
+    const mk = (enabled: Record<string, boolean>) => {
+      const credentials = fakeCredentials();
+      const fetchCalls: string[] = [];
+      const registration = createRestProviderRegistration({
+        mode: "allowlist", enabled, credentials, settings: fakeSettings(),
+        fetchImpl: fakeFetch({}, fetchCalls)
+      });
+      // Construction alone must never read credentials or call the network,
+      // regardless of which subset is enabled.
+      expect((credentials as any).reads).toEqual([]);
+      expect(fetchCalls).toEqual([]);
+      return registration;
+    };
+
+    // None enabled == locked shape.
+    const none = mk({});
+    expect(none.historical).toEqual([]);
+    expect(none.optionChain).toEqual([]);
+
+    // Each single capability alone: only that wrapper exists.
+    const upHist = mk({ upstoxHistorical: true });
+    expect(upHist.historical.map((p) => p.id)).toEqual(["UPSTOX"]);
+    expect(upHist.optionChain).toEqual([]);
+
+    const fyHist = mk({ fyersHistorical: true });
+    expect(fyHist.historical.map((p) => p.id)).toEqual(["FYERS"]);
+    expect(fyHist.optionChain).toEqual([]);
+
+    const upChain = mk({ upstoxOptionChain: true });
+    expect(upChain.historical).toEqual([]);
+    expect(upChain.optionChain.map((p) => p.id)).toEqual(["UPSTOX"]);
+
+    const fyChain = mk({ fyersOptionChain: true });
+    expect(fyChain.historical).toEqual([]);
+    expect(fyChain.optionChain.map((p) => p.id)).toEqual(["FYERS"]);
+
+    // Both FYERS capabilities: one shared cooldown instance.
+    const bothFyers = mk({ fyersHistorical: true, fyersOptionChain: true });
+    expect(bothFyers.historical.map((p) => p.id)).toEqual(["FYERS"]);
+    expect(bothFyers.optionChain.map((p) => p.id)).toEqual(["FYERS"]);
+    expect((bothFyers.historical[0] as any).cooldown).toBe((bothFyers.optionChain[0] as any).cooldown);
+
+    // All four via allowlist.
+    const all = mk({
+      upstoxHistorical: true, fyersHistorical: true,
+      upstoxOptionChain: true, fyersOptionChain: true
+    });
+    expect(all.historical.map((p) => p.id)).toEqual(["UPSTOX", "FYERS"]);
+    expect(all.optionChain.map((p) => p.id)).toEqual(["UPSTOX", "FYERS"]);
+    expect((all.historical[1] as any).cooldown).toBe((all.optionChain[1] as any).cooldown);
+
+    // Live mode is exactly equivalent to the all-enabled allowlist.
+    const live = createRestProviderRegistration({
+      mode: "live", credentials: fakeCredentials(), settings: fakeSettings(),
+      fetchImpl: fakeFetch({})
+    });
+    expect(live.historical.map((p) => p.id)).toEqual(all.historical.map((p) => p.id));
+    expect(live.optionChain.map((p) => p.id)).toEqual(all.optionChain.map((p) => p.id));
+    expect(live.historical.map((p) => p.constructor.name)).toEqual(all.historical.map((p) => p.constructor.name));
+    expect(live.optionChain.map((p) => p.constructor.name)).toEqual(all.optionChain.map((p) => p.constructor.name));
+    expect((live.historical[1] as any).cooldown).toBe((live.optionChain[1] as any).cooldown);
+  });
+
   test("live read services require a catalogue (type contract + runtime guard)", () => {
     const credentials = fakeCredentials();
     const settings = fakeSettings();

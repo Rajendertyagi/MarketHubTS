@@ -53,14 +53,139 @@ describe("FyersHistoricalAdapter", () => {
       }
     });
     for (const interval of ["1m", "5m", "15m", "60m", "120m", "240m", "1D", "1W", "1M"] as const) {
-      await adapter.fetchCandles(request({ interval }));
+      // Completed Dec 2025 range: the Jan 2026 default range_to falls in the
+      // current 1W/1M candle at NOW and would now throw
+      // RANGE_ENDS_IN_INCOMPLETE_CANDLE instead of reaching the mapping.
+      await adapter.fetchCandles(request({
+        interval,
+        fromMs: Date.parse("2025-12-01T00:00:00Z"),
+        toMs: Date.parse("2025-12-05T00:00:00Z")
+      }));
     }
     expect(seen).toEqual(["1", "5", "15", "60", "120", "240", "1D", "1W", "1M"]);
   });
 
-  test("unsupported regular-history resolution is rejected explicitly", async () => {
-    const adapter = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({ s: "ok", candles: [] }) });
-    await expect(adapter.fetchCandles(request({ interval: "180m" }))).rejects.toThrow("UNSUPPORTED_RESOLUTION");
+  test("active 180m maps to the 180 resolution (official regular-history docs list 180)", async () => {
+    let url = "";
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => { url = String(u); return json({ s: "ok", candles: [] }); }
+    });
+    await adapter.fetchCandles(request({ interval: "180m" }));
+    expect(new URL(url).searchParams.get("resolution")).toBe("180");
+  });
+
+  test("expired 1M is rejected before any network call; active 1M still allowed", async () => {
+    let calls = 0;
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => { calls++; return json({ s: "ok", candles: [] }); }
+    });
+    await expect(adapter.fetchCandles(request({ expired: true, interval: "1M" }))).rejects.toThrow("UNSUPPORTED_RESOLUTION");
+    expect(calls).toBe(0); // rejected pre-fetch
+    // Active 1M over a completed month (Dec 2025) reaches the network; the
+    // default Jan range ends in the current monthly candle at NOW.
+    await adapter.fetchCandles(request({
+      interval: "1M",
+      fromMs: Date.parse("2025-12-01T00:00:00Z"),
+      toMs: Date.parse("2025-12-05T00:00:00Z")
+    }));
+    expect(calls).toBe(1);
+  });
+
+  test("completed-candle boundary: range_to inside current 5m candle is clamped by one resolution", async () => {
+    const now = Date.parse("2026-01-10T10:30:45.000Z");
+    let rangeTo = "";
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => now,
+      fetchImpl: async (u) => { rangeTo = new URL(String(u)).searchParams.get("range_to") ?? ""; return json({ s: "ok", candles: [] }); }
+    });
+    await adapter.fetchCandles(request({
+      interval: "5m",
+      fromMs: Date.parse("2026-01-10T09:00:00.000Z"),
+      toMs: Date.parse("2026-01-10T10:32:00.000Z") // inside the 10:30-10:35 IST-aligned candle containing now
+    }));
+    expect(rangeTo).toBe(String(Math.floor(Date.parse("2026-01-10T10:27:00.000Z") / 1000)));
+  });
+
+  test("completed-candle boundary: range_to already in a completed candle is unchanged", async () => {
+    const now = Date.parse("2026-01-10T10:30:45.000Z");
+    let rangeTo = "";
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => now,
+      fetchImpl: async (u) => { rangeTo = new URL(String(u)).searchParams.get("range_to") ?? ""; return json({ s: "ok", candles: [] }); }
+    });
+    const toMs = Date.parse("2026-01-10T10:29:00.000Z"); // previous, completed 5m candle
+    await adapter.fetchCandles(request({
+      interval: "5m",
+      fromMs: Date.parse("2026-01-10T09:00:00.000Z"),
+      toMs
+    }));
+    expect(rangeTo).toBe(String(Math.floor(toMs / 1000)));
+  });
+
+  test("completed-candle boundary: daily range_to inside today's IST candle is clamped by one day", async () => {
+    const now = Date.parse("2026-01-10T10:00:00.000Z"); // 15:30 IST on Jan 10
+    let rangeTo = "";
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => now,
+      fetchImpl: async (u) => { rangeTo = new URL(String(u)).searchParams.get("range_to") ?? ""; return json({ s: "ok", candles: [] }); }
+    });
+    await adapter.fetchCandles(request({
+      interval: "1D",
+      fromMs: Date.parse("2026-01-01T00:00:00.000Z"),
+      toMs: Date.parse("2026-01-10T05:00:00.000Z") // 10:30 IST Jan 10 — inside today's daily candle
+    }));
+    expect(rangeTo).toBe(String(Math.floor(Date.parse("2026-01-09T05:00:00.000Z") / 1000)));
+  });
+
+  test("completed-candle boundary: 5m range wholly inside current candle throws RANGE_ENDS_IN_INCOMPLETE_CANDLE without fetching", async () => {
+    const now = Date.parse("2026-01-10T10:33:00.000Z");
+    let calls = 0;
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => now,
+      fetchImpl: async () => { calls++; return json({ s: "ok", candles: [] }); }
+    });
+    await expect(adapter.fetchCandles(request({
+      interval: "5m",
+      fromMs: Date.parse("2026-01-10T10:30:00.000Z"),
+      toMs: Date.parse("2026-01-10T10:32:00.000Z") // inside the current 10:30-10:35 IST-aligned candle
+    }))).rejects.toThrow("RANGE_ENDS_IN_INCOMPLETE_CANDLE");
+    expect(calls).toBe(0);
+  });
+
+  test("completed-candle boundary: 1D same-day range throws RANGE_ENDS_IN_INCOMPLETE_CANDLE without fetching", async () => {
+    const now = Date.parse("2026-01-10T10:00:00.000Z"); // 15:30 IST on Jan 10
+    let calls = 0;
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => now,
+      fetchImpl: async () => { calls++; return json({ s: "ok", candles: [] }); }
+    });
+    const sameDay = Date.parse("2026-01-10T05:00:00.000Z"); // 10:30 IST Jan 10 — inside today's daily candle
+    await expect(adapter.fetchCandles(request({
+      interval: "1D",
+      fromMs: sameDay,
+      toMs: sameDay
+    }))).rejects.toThrow("RANGE_ENDS_IN_INCOMPLETE_CANDLE");
+    expect(calls).toBe(0);
+  });
+
+  test("completed-candle boundary: future range_to is clamped into the last completed candle preserving intra-candle offset", async () => {
+    const now = Date.parse("2026-01-10T10:00:00.000Z"); // 15:30 IST on Jan 10
+    let calls = 0;
+    let rangeTo = "";
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => now,
+      fetchImpl: async (u) => { calls++; rangeTo = new URL(String(u)).searchParams.get("range_to") ?? ""; return json({ s: "ok", candles: [] }); }
+    });
+    await adapter.fetchCandles(request({
+      interval: "1D",
+      fromMs: Date.parse("2026-01-01T00:00:00.000Z"),
+      toMs: Date.parse("2026-01-11T05:00:00.000Z") // tomorrow 10:30 IST — a future daily candle
+    }));
+    expect(calls).toBe(1);
+    // prevCandleStart (Jan 9 IST) + intra-candle offset (10:30 IST) = Jan 9 10:30 IST.
+    expect(rangeTo).toBe(String(Math.floor(Date.parse("2026-01-09T05:00:00.000Z") / 1000)));
   });
 
   test("expired F&O uses GET with query params, distinct endpoint and columns by name", async () => {
@@ -187,7 +312,9 @@ describe("FyersHistoricalAdapter", () => {
     const fromMs = Date.parse("2026-01-01T00:00:00.000Z");
     const toMs = fromMs + 250 * day; // 250 days => 3 chunks (100,100,50)
     const adapter = new FyersHistoricalAdapter({
-      token: "t", now: () => NOW,
+      // Clock after toMs so the whole range is in completed candles (a future
+      // range_to would now be clamped into the last completed candle).
+      token: "t", now: () => toMs + day,
       fetchImpl: async (u) => {
         const url = new URL(String(u));
         calls.push(url);
@@ -239,7 +366,8 @@ describe("FyersHistoricalAdapter", () => {
     const fromMs = Date.parse("2026-01-01T00:00:00.000Z");
     const toMs = fromMs + 250 * day;
     const adapter = new FyersHistoricalAdapter({
-      token: "t", now: () => NOW,
+      // Clock after toMs so the whole range is in completed candles.
+      token: "t", now: () => toMs + day,
       fetchImpl: async (u) => {
         calls.push(String(u));
         if (calls.length === 1) {
@@ -250,7 +378,7 @@ describe("FyersHistoricalAdapter", () => {
     });
     await expect(adapter.fetchCandles(request({ interval: "5m", fromMs, toMs }))).rejects.toThrow("TRANSIENT_THROTTLE_429");
     expect(calls.length).toBe(2); // first succeeded, second throttled, third not attempted
-    expect(adapter.getCooldown().dataApi.notBeforeMs).toBe(NOW + 5000);
+    expect(adapter.getCooldown().dataApi.notBeforeMs).toBe(toMs + day + 5000);
   });
 
   test("active futures historical candles (non-expired FO) use regular endpoint with cont_flag/oi_flag", async () => {
