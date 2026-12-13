@@ -668,8 +668,11 @@ describe("retention CLI --db-path validation (spawned process)", () => {
       );
       expect(exitCode).not.toBe(0);
       expect(stderr).toContain("--db-path requires a non-empty path value");
+      // Real check: pre-fix the parser consumed `undefined` and fell back to
+      // MARKETHUB_DB_PATH, creating this database. (The default relative path
+      // resolves against the repo root, so its absence cannot be asserted
+      // without inspecting the live database.)
       expect(existsSync(sentinel)).toBe(false);
-      expect(existsSync(join(dir, "data/markethub.sqlite"))).toBe(false);
     } finally { removeTempDir(dir); }
   });
 
@@ -684,19 +687,24 @@ describe("retention CLI --db-path validation (spawned process)", () => {
       );
       expect(exitCode).not.toBe(0);
       expect(stderr).toContain("--db-path requires a non-empty path value");
+      // Pre-fix, "" was falsy and openDatabase({}) resolved to the DEFAULT
+      // repo database (the dangerous case); that path cannot be asserted
+      // non-destructively here. The sentinel proves no env fallback either.
       expect(existsSync(sentinel)).toBe(false);
-      expect(existsSync(join(dir, "data/markethub.sqlite"))).toBe(false);
     } finally { removeTempDir(dir); }
   });
 
   test("option-looking --db-path value is rejected, not consumed as a path", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mh-retention-cli-"));
+    const repoRoot = process.cwd();
     try {
       const { stderr, exitCode } = await runCli(["--db-path", "--apply", "--confirm"], dir);
       expect(exitCode).not.toBe(0);
       expect(stderr).toContain("--db-path requires a non-empty path value");
-      expect(existsSync(join(dir, "--apply"))).toBe(false);
-      expect(existsSync(join(dir, "data/markethub.sqlite"))).toBe(false);
+      // Real check: relative db paths resolve against the repo root, so the
+      // pre-fix bug created a SQLite file NAMED `--apply` there (observed and
+      // removed during remediation). It must never be recreated.
+      expect(existsSync(join(repoRoot, "--apply"))).toBe(false);
     } finally { removeTempDir(dir); }
   });
 
@@ -704,11 +712,19 @@ describe("retention CLI --db-path validation (spawned process)", () => {
     const { dir, handle } = freshDb();
     const dbPath = join(dir, "test.sqlite");
     try {
-      const { stdout, exitCode } = await runCli(["--db-path", dbPath], dir);
-      expect(exitCode).toBe(0);
-      const parsed = JSON.parse(stdout) as { dryRun: boolean; pass: string };
+      const { stdout, stderr, exitCode } = await runCli(["--db-path", dbPath], dir);
+      // A locally listening API makes the CLI refuse (exit 1) by design; the
+      // point here is that the explicit path was ACCEPTED, never an arg error.
+      expect(stderr).not.toContain("requires a non-empty path value");
+      const parsed = JSON.parse(stdout) as { dryRun?: boolean; pass: string; refused?: boolean; code?: string };
       expect(parsed.pass).toBe("pruneTaxonomyEvidence");
-      expect(parsed.dryRun).toBe(true);
+      if (parsed.refused) {
+        expect(parsed.code).toBe("CONCURRENCY_REFUSAL");
+        expect(exitCode).not.toBe(0);
+      } else {
+        expect(parsed.dryRun).toBe(true);
+        expect(exitCode).toBe(0);
+      }
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);

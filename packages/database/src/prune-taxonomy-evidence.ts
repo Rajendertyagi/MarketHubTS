@@ -49,7 +49,8 @@ for (let i = 0; i < args.length; i++) {
       "Usage: bun run db:prune-taxonomy-evidence [--apply --confirm] [--db-path <path>]\n" +
         "Dry-run by default (prints candidates, writes nothing). --apply --confirm deletes\n" +
         "superseded taxonomy evidence (keeps latest 2 eligible runs per provider tuple and\n" +
-        "any referenced run). Stop the app and take a backup before --apply."
+        "any referenced run). Stop the app and take a backup before --apply.\n" +
+        "A --db-path value starting with '-' is rejected; use ./-name for such files."
     );
     process.exit(0);
   } else {

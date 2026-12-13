@@ -157,7 +157,7 @@
 
 **Objective:** reliable historical retrieval/caching and configurable option-chain snapshot capture/storage.
 
-**Prerequisites:** M2–M4 foundations as applicable; verified historical/expired/option-chain APIs and entitlements. **The offline phases did not require live verification**; provider capabilities/limits verified for the tested scope under Stage G REST scenarios (plan §3A); broader coverage remains UNVERIFIED.
+**Prerequisites:** M2–M4 foundations as applicable; verified historical/expired/option-chain APIs and entitlements. **The offline phases did not require live verification**; provider capabilities/limits verified for the tested scope under Stage G / Phase 4B REST scenarios (plan §3A); broader coverage remains UNVERIFIED.
 
 **Key work (offline, implemented):** historical request/sync workflows, local candle cache, derived coverage and gap fill policy, unavailable-period reporting; snapshot schema/store, WebUI capture config (underlying/expiry/strikes/capture independent of streaming), retention integration; offline Upstox/FYERS REST adapters with mocked fetch; local API/WebUI (Phase 4A).
 
@@ -167,7 +167,7 @@
 
 **Verification:** persistence/restart tests, provider-unavailable tests, retention/cleanup tests, mocked-fetch adapter tests — all offline and passing locally (see `PROJECT_STATUS.md` §3.12 for current figures; local verification, not CI).
 
-**Risks:** provider historical limits/entitlements, large data volumes, schema evolution — verified for the tested scope under Stage G; broader coverage remains unverified.
+**Risks:** provider historical limits/entitlements, large data volumes, schema evolution — verified for the tested scope under Stage G / Phase 4B; broader coverage remains unverified.
 
 **Non-goals:** exhaustive broker DB replication; Phase 4B activation without Stage G authorization.
 
