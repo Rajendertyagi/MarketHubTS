@@ -13,9 +13,9 @@
 | HEAD/tree at preflight | source-proven | `ad0ae18` lineage; tree clean except known untracked (`MAPPING_HISTORY_*V7–V10`, tmp files) |
 | Factory constructs all 4 wrappers in live mode, no allowlist | **source-proven BLOCKER for activation sequencing** | `m5-composition.ts:69-93` — live returns Upstox/FYERS × historical/option-chain unconditionally, one shared FYERS cooldown (`:77`) |
 | Wrappers read credentials at request time, no construction calls | source-proven | `upstox-historical-provider.ts:54-91`, `fyers-historical-provider.ts:92-147`, option-chain wrappers same pattern; fail-closed value-free errors |
-| Shared service construction (one instance each) | source-proven | `index.ts:482-496` single `createM5Services` shared by REST + MCP; `app.ts` fallback only when not injected |
-| Startup side effects | source-proven | Both streaming drivers live + coordinator + M5 reads live (Stage G standing); REST registration locked (`index.ts:480`); catalog freshness gate may SKIP or run refresh on start — never start API during verification windows without freshness check |
-| Scheduler for `runSync()`/`captureScheduled()` | **NOT ESTABLISHED** | Zero call sites in `apps/` (grep); definitions only in market-core services. Scheduled sync/capture stays out of Phase 4B v1 |
+| Shared service construction (one instance each) | source-proven | `index.ts:488-496` single `createM5Services` shared by REST + MCP; `app.ts` fallback only when not injected |
+| Startup side effects | source-proven | Both streaming drivers live + coordinator + M5 reads live (Stage G standing); REST registration locked (`index.ts:486`); catalog freshness gate may SKIP or run refresh on start — never start API during verification windows without freshness check |
+| Scheduler for `runSync()`/`captureScheduled()` | **NOT ESTABLISHED** | Zero non-test call sites in `apps/` or `packages/` (grep); definitions only in market-core services. Scheduled sync/capture stays out of Phase 4B v1 |
 | Docs reconciliation | source-proven | Stage-G plan banner current (FYERS live in composition); PROJECT_STATUS §14 current; preliminary 4B plan marked SUPERSEDED |
 
 ## 2. Mapping and identity (§7.2)
@@ -24,7 +24,7 @@
 |---|---|---|
 | Active-contract native-ID resolution (historical) | source-proven + DB-verified | `historical/service.ts:143` ACTIVE mapping find; readonly DB: MARUTI EQUITY ACTIVE mappings both providers (`NSE_EQ\|INE585B01010`, `NSE:MARUTI-EQ`); NIFTY/BANKNIFTY/FINNIFTY/MIDCPNIFTY/NIFTYNXT50/NIFTYFPI/SENSEX index canonicals present with ACTIVE mappings |
 | Expired-contract resolution after mapping closure | **source-proven GAP (blocker)** | Service requires ACTIVE mapping (`service.ts:143-149` → `REQUEST_ERROR` otherwise); live example: NIFTY 2026-12-08 options' mappings are REMOVED/closed (valid_to 2026-12-10/11) — no expired-identifier path exists in the service. Expired capability stays disabled until a reviewed resolution seam (WP 4B-1) |
-| Product-scope boundaries | source-proven | `product-scope.ts` (NSE approved underlyings + NSE stock derivatives; BSE SENSEX only; BANKEX/SENSEX50/BSE stock derivatives rejected); F2 cleanup state consistent (BSE stock options 0 current) |
+| Product-scope boundaries | source-proven | `product-scope.ts` (NSE approved underlyings + NSE stock derivatives; BSE SENSEX only; BANKEX/SENSEX50/BSE stock derivatives rejected); F2 cleanup state consistent (2,390 BSE stock-option instruments present but **0 with ACTIVE mappings** — not currently mapped) |
 | Option-chain underlying mapping validation | source-proven | `snapshots/service.ts` ACTIVE-mapping + scope validation fail-closed (`:193-272` per prior audits); SENSEX UPSTOX BSE_FO mappings ACTIVE in DB (readonly spot-check) |
 | Baseline data state | DB-verified | `historical_candles` = 0 rows, `option_chain_snapshots` = 0 rows (clean baseline for activation verification) |
 
@@ -55,8 +55,10 @@ scheduler absence assertion (no production call path).
   REST historical/option-chain entitlements remain **UNVERIFIED** until WP 4B-2.
 - **Blockers carried to WP 4B-1:** per-provider/capability allowlist design;
   selection-policy design (order-independence); strike-range semantics;
-  FYERS expired `1M` rejection; completed-candle boundary; expired-intraday
-  quota guard design; expired-identifier resolution seam design.
+  FYERS expired `1M` rejection; Upstox expired-interval rejection for every
+  interval outside `1m,3m,5m,15m,30m,1D` (plan §8.3); completed-candle
+  boundary; expired-intraday quota guard design; expired-identifier
+  resolution seam design.
 
 ## 5. Acceptance
 
