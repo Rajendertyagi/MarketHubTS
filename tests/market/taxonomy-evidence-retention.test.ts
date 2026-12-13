@@ -627,6 +627,27 @@ describe("taxonomy evidence retention concurrency refusal", () => {
 });
 
 describe("taxonomy evidence retention reconciliation tripwire", () => {
+  test("marker-write failure after committed deletions reports counts instead of throwing", async () => {
+    const { dir, handle, sql } = freshDb();
+    try {
+      seedMainFixture(sql);
+      sql.exec(
+        `CREATE TRIGGER block_retention_marker BEFORE INSERT ON app_meta
+         WHEN NEW.key = 'taxonomy_evidence_retention_last_run'
+         BEGIN SELECT RAISE(ABORT, 'test: marker write blocked'); END;`
+      );
+      const result = await pruneTaxonomyEvidence(handle, { apply: true, now: NOW, probeApiListening: noApi });
+      // Deletions are already committed: the caller must still get the result.
+      expect(result.rowsDeleted).toBe(5);
+      expect(result.runsPruned).toHaveLength(2);
+      expect(result.markerWriteError).toContain("marker write blocked");
+      expect(evidenceCount(sql)).toBe(8); // 13 - 5 committed
+      expect(metaValue(sql, TAXONOMY_EVIDENCE_RETENTION_META_KEY)).toBeNull();
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
   test("issue-count increase during apply reports STOP loudly (committed batches stay)", async () => {
     const { dir, handle, sql } = freshDb();
     try {

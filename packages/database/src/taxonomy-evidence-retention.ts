@@ -86,6 +86,12 @@ export interface TaxonomyEvidenceRetentionResult {
   reconciliationStop: boolean;
   stopReason?: string;
   backupPrerequisite?: string;
+  /**
+   * Set when deletions committed but the audit marker could not be written.
+   * The committed counts above remain valid; the marker is missing, so treat
+   * the run as needing operator attention (the CLI exits nonzero).
+   */
+  markerWriteError?: string;
 }
 
 export interface TaxonomyEvidenceRetentionBatchInfo {
@@ -457,7 +463,32 @@ export async function pruneTaxonomyEvidence(
   const reconciliationAssessment = assessReconciliationStop(reconciliationBefore, reconciliationAfter);
   const reconciliationStop = reconciliationAssessment.stop;
 
-  const result: TaxonomyEvidenceRetentionResult = {
+  // Audit marker (recurring, not one-shot): records what this apply did.
+  // Deletion batches are already committed at this point, so a marker failure
+  // must never throw away the structured result (committed counts) from the
+  // caller: it is reported as markerWriteError and the CLI surfaces it loudly.
+  let markerWriteError: string | undefined;
+  if (apply) {
+    const marker = {
+      at,
+      ruleVersion: TAXONOMY_EVIDENCE_RETENTION_RULE_VERSION,
+      keepPerTuple: TAXONOMY_EVIDENCE_RETENTION_KEEP_PER_TUPLE,
+      runsPruned,
+      rowsDeleted,
+      dryRun: false
+    };
+    try {
+      handle.db
+        .insert(appMeta)
+        .values({ key: TAXONOMY_EVIDENCE_RETENTION_META_KEY, value: JSON.stringify(marker), updatedAt: now })
+        .onConflictDoUpdate({ target: appMeta.key, set: { value: JSON.stringify(marker), updatedAt: now } })
+        .run();
+    } catch (error) {
+      markerWriteError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  return {
     pass: "pruneTaxonomyEvidence",
     dryRun: !apply,
     ruleVersion: TAXONOMY_EVIDENCE_RETENTION_RULE_VERSION,
@@ -475,6 +506,7 @@ export async function pruneTaxonomyEvidence(
     reconciliationBefore,
     reconciliationAfter,
     reconciliationStop,
+    ...(markerWriteError !== undefined ? { markerWriteError } : {}),
     ...(reconciliationStop
       ? {
           stopReason:
@@ -484,24 +516,4 @@ export async function pruneTaxonomyEvidence(
       : {}),
     ...(apply ? { backupPrerequisite: TAXONOMY_EVIDENCE_RETENTION_BACKUP_PREREQUISITE } : {})
   };
-
-  if (apply) {
-    // Audit marker (recurring, not one-shot): records what this apply did.
-    // Written only after a successful apply; dry-run writes nothing.
-    const marker = {
-      at,
-      ruleVersion: TAXONOMY_EVIDENCE_RETENTION_RULE_VERSION,
-      keepPerTuple: TAXONOMY_EVIDENCE_RETENTION_KEEP_PER_TUPLE,
-      runsPruned: result.runsPruned,
-      rowsDeleted: result.rowsDeleted,
-      dryRun: false
-    };
-    handle.db
-      .insert(appMeta)
-      .values({ key: TAXONOMY_EVIDENCE_RETENTION_META_KEY, value: JSON.stringify(marker), updatedAt: now })
-      .onConflictDoUpdate({ target: appMeta.key, set: { value: JSON.stringify(marker), updatedAt: now } })
-      .run();
-  }
-
-  return result;
 }

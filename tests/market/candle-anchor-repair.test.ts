@@ -17,14 +17,14 @@ const INTRADAY = Date.parse("2026-01-05T09:15:00+05:30");
 
 type Sql = ReturnType<typeof openDatabase>["sqlite"];
 
-function seed(sql: Sql, rows: Array<[string, string, number, string, string]>): void {
+function seed(sql: Sql, rows: Array<[string, string, number, string, string]>, close = 11): void {
   for (const [canonicalId, interval, tsMs, provider, receivedAt] of rows) {
     sql.query(
       `INSERT INTO historical_candles
        (canonical_id, interval, ts_ms, open, high, low, close, volume, oi, provider, provenance_json, received_at)
-       VALUES (?, ?, ?, 10, 12, 9, 11, 100, 50, ?, ?, ?)`
+       VALUES (?, ?, ?, 10, 12, 9, ?, 100, 50, ?, ?, ?)`
     ).run(
-      canonicalId, interval, tsMs, provider,
+      canonicalId, interval, tsMs, close, provider,
       JSON.stringify({ source: "provider-rest", provider, receivedAt }),
       receivedAt
     );
@@ -116,6 +116,38 @@ describe("daily candle IST anchor repair pass", () => {
       expect(result.mergedDuplicates).toBe(1);
       const kept = handle.sqlite.query("SELECT ts_ms, provider FROM historical_candles WHERE canonical_id = 'cat-C'").all();
       expect(kept).toEqual([{ ts_ms: IST_DAY_START, provider: "FYERS" }]);
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
+  test("merging preserves the rejected observation as a CONFLICT note (equal received_at included)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
+    const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });
+    try {
+      const T = "2026-01-06T10:00:00.000Z";
+      // Equal received_at: tie-break keeps FYERS. The UPSTOX row (close 77)
+      // is deleted, so its values must survive in conflict metadata.
+      seed(handle.sqlite, [["cat-C", "1D", IST_DAY_START, "UPSTOX", T]], 77);
+      seed(handle.sqlite, [["cat-C", "1D", FYERS_DAILY, "FYERS", T]], 99);
+      const result = repairDailyCandleAnchors(handle.sqlite);
+      expect(result.mergedDuplicates).toBe(1);
+      expect(result.conflictNotesWritten).toBe(1);
+      const kept = handle.sqlite.query("SELECT ts_ms, provider, close FROM historical_candles WHERE canonical_id = 'cat-C'").all();
+      expect(kept).toEqual([{ ts_ms: IST_DAY_START, provider: "FYERS", close: 99 }]);
+      const notes = handle.sqlite.query(
+        "SELECT provider, range_start_ms, kind, reason_json FROM candle_range_notes WHERE canonical_id = 'cat-C'"
+      ).all() as Array<{ provider: string; range_start_ms: number; kind: string; reason_json: string }>;
+      expect(notes.length).toBe(1);
+      expect(notes[0]!.provider).toBe("UPSTOX"); // the rejected observation's provider
+      expect(notes[0]!.kind).toBe("CONFLICT");
+      expect(notes[0]!.range_start_ms).toBe(IST_DAY_START);
+      const reason = JSON.parse(notes[0]!.reason_json) as { stored: { close: number }; competing: { close: number }; competingProvider: string; storedProvider: string };
+      expect(reason.storedProvider).toBe("FYERS");
+      expect(reason.stored.close).toBe(99);
+      expect(reason.competingProvider).toBe("UPSTOX");
+      expect(reason.competing.close).toBe(77);
     } finally {
       closeDatabaseHandle(handle);
       removeTempDir(dir);

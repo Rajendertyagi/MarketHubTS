@@ -112,7 +112,9 @@ describe("UpstoxHistoricalProvider (WP5A request-time credential wrapper)", () =
     ];
     for (const [interval, mapping] of cases) {
       const { fetch, provider } = harness();
-      const outcome = await provider.fetchCandles(request({ interval }));
+      // Wide IST-aligned range: the fixed fixture candle (Jan 2 IST) must stay
+      // in window after canonical 1W/1M period anchoring.
+      const outcome = await provider.fetchCandles(request({ interval, fromMs: Date.parse("2025-12-01T00:00:00+05:30") }));
       const call = fetch.calls[0]!;
       expect(call.url).toContain(`/v3/historical-candle/${encodeURIComponent(NATIVE_EQ)}/${mapping}/`);
       expect(call.url).not.toContain("/v2/expired-instruments");

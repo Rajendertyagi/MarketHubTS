@@ -193,6 +193,23 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  test("single-day IST request keeps the provider daily candle stamped UTC midnight", async () => {
+    // End-to-end boundary: a provider returns the raw UTC-midnight candle
+    // (no pre-normalization window filter), the service normalizes it to the
+    // IST start (== toMs) and keeps it.
+    const day = Date.parse("2026-01-05T00:00:00+05:30");
+    const passthrough: HistoricalProvider = {
+      id: "FYERS",
+      async fetchCandles() { return { candles: [candle(Date.parse("2026-01-05T00:00:00Z"), 100, "FYERS")] }; }
+    };
+    const h = harness([passthrough]);
+    try {
+      const result = await h.service.fetchOnDemand(request({ fromMs: day, toMs: day }));
+      expect(result.candles.map((c) => c.tsMs)).toEqual([day]);
+      expect(h.candles.getCandles(CANON, "1D", day, day).length).toBe(1);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("alternate provider fills a gap; original UNAVAILABLE note retained; no overwrite", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");

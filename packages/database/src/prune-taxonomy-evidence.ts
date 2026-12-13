@@ -118,6 +118,13 @@ try {
     console.error(`STOP: ${result.stopReason ?? "reconciliation issues increased during pruning"}`);
     process.exitCode = 1;
   }
+  if (result.markerWriteError !== undefined) {
+    console.error(
+      `WARNING: ${result.rowsDeleted} evidence rows were deleted but the audit marker could not be written: ${result.markerWriteError}. ` +
+        "The deletion is committed; record this run manually before any further apply."
+    );
+    process.exitCode = 1;
+  }
 } catch (error) {
   if (error instanceof TaxonomyEvidenceRetentionError) {
     console.log(

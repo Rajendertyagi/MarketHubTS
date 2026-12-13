@@ -28,14 +28,16 @@ NIFTY index 5m×13, 2026-12-11 09:15–10:15 IST from S2), UPSTOX 69 (MARUTI
 1D×5; NIFTY index 5m×64 stored remainder, 10:20–15:35 IST, after conflicts);
 14 range notes (13 CONFLICT on UPSTOX NIFTY 5m overlapping the FYERS S2
 timestamps — first-write-wins preserved FYERS values; 1 UNAVAILABLE/NO_DATA
-on FYERS NIFTY 22400CE 5m from S4). Note: daily-candle `tsMs` conventions
-differ by provider (FYERS MARUTI at 00:00Z vs Upstox at 18:30Z previous day
-= same IST dates), so cross-provider daily duplicates do not
-conflict-detect; recorded as an observation for future normalization work,
-not changed by the smokes. (The WP4B-3 evidence note “cached set is 9”
-reflects the smoke-time read count; the current stored MARUTI daily rows
-are 10 — 5 per provider under their distinct `tsMs` conventions. The
-evidence file is preserved verbatim; the DB count above is authoritative.)
+on FYERS NIFTY 22400CE 5m from S4). Note (measured state at that time): daily-candle `tsMs` conventions
+differed by provider (FYERS MARUTI at 00:00Z vs Upstox at 18:30Z previous day
+= same IST dates), so cross-provider daily duplicates did not
+conflict-detect. **Post-remediation (2026-12-13):** daily/weekly/monthly starts are now canonical IST period starts
+(`normalizeCandleStartMs`, `987ec07`), the stored rows were repaired by the marker-guarded pass
+(applied live: scanned 15, merged 5 duplicates; backup `DE0A29A7…0F86` preserved), and the Upstox adapter
+filters on canonical starts. (The WP4B-3 evidence note “cached set is 9”
+reflects the smoke-time read count; the stored MARUTI daily rows
+were 10 at reconciliation (5 per provider under the old conventions), now 5 after the repair. The
+evidence file is preserved verbatim; the DB counts above are authoritative.)
 
 ## 2. Option-chain coverage matrix (measured)
 
@@ -103,12 +105,16 @@ correctness, operational-safety and documentation defects). The earlier
 “contradiction-free / READY” close-out claim is withdrawn. Remediation,
 in audit order:
 
-1. **Upstox window filtering (`71d495d`, audited READY):** the adapter now
-   drops candles outside its chunk `[fromMs, toMs]` window (inclusive on
-   candle-start `tsMs`) and the historical service filters every provider
-   outcome before upsert/return. The 77-for-1-hour behavior above cannot
-   recur; pre-fix stored candles remain as the historical record (no
-   rewrite of stored data was performed).
+1. **Upstox window filtering (`71d495d`, audited READY):** the adapter
+   dropped candles outside its chunk `[fromMs, toMs]` window and the
+   historical service filters every provider outcome before upsert/return.
+   The 77-for-1-hour behavior above cannot recur. Later refinement
+   (`987ec07` + follow-ups): the adapter now filters on canonical IST candle
+   starts, so a UTC-midnight daily candle is not lost at an IST boundary. The
+   historical stored data was subsequently repaired by the marker-guarded
+   IST-anchor pass (applied live 2026-12-13: scanned 15, merged 5 duplicate
+   daily rows; pre-repair backup `DE0A29A7…0F86` preserved) — superseding the
+   earlier statement that no stored-data rewrite was performed.
 2. **Provider selection (`23daedd`, audited READY):** alphabetical
    ProviderId order is an interim deterministic fallback only.
    PRODUCT_REQUIREMENTS §5.3 automatic selection is explicitly marked

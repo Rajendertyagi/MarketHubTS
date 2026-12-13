@@ -3,7 +3,7 @@ import type {
 } from "@markethub/contracts";
 import { istDateString } from "@markethub/contracts";
 import {
-  fetchWithTimeout, fetchWithRetry, parseRetryAfter, sanitizeError,
+  fetchWithTimeout, fetchWithRetry, normalizeCandleStartMs, parseRetryAfter, sanitizeError,
   type FetchLike, type HistoricalProvider, type HistoricalFetchOutcome
 } from "@markethub/market-core";
 
@@ -280,19 +280,22 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     for (const row of obj.data.candles) {
       if (!Array.isArray(row) || row.length < 6) continue;
       const ts = Date.parse(String(row[0]));
+      if (!Number.isFinite(ts)) continue;
       // Upstox accepts only calendar dates, so the provider returns a wider
-      // set than an intraday [fromMs, toMs] window. Restore the exact chunk
-      // window here: inclusive on both ends, matching candle-start tsMs
-      // semantics and the repository's gte/lte range queries. Out-of-window
-      // candles are dropped — never returned, merged, or persisted.
-      if (!Number.isFinite(ts) || ts < fromMs || ts > toMs) continue;
+      // set than an intraday [fromMs, toMs] window. Compare and return the
+      // canonical exchange-local candle start (never the raw stamp): a daily
+      // candle stamped UTC midnight belongs to the IST start of that date and
+      // must not be dropped at the inclusive boundary. Out-of-window candles
+      // are dropped — never returned, merged, or persisted.
+      const canonicalTs = normalizeCandleStartMs(ts, request.interval);
+      if (canonicalTs < fromMs || canonicalTs > toMs) continue;
       const open = strictFinite(row[1]);
       const high = strictFinite(row[2]);
       const low = strictFinite(row[3]);
       const close = strictFinite(row[4]);
-      if (!Number.isFinite(ts) || open === null || high === null || low === null || close === null) continue;
+      if (open === null || high === null || low === null || close === null) continue;
       out.push({
-        canonicalId: request.canonicalId, interval: request.interval, tsMs: ts,
+        canonicalId: request.canonicalId, interval: request.interval, tsMs: canonicalTs,
         open, high, low, close,
         volume: strictNonNegativeInt(row[5]),
         oi: strictNonNegativeInt(row[6]),

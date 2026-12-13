@@ -464,6 +464,22 @@ describe("UpstoxHistoricalAdapter", () => {
     expect(candles[3]!.oi).toBe(50);
   });
 
+  test("single-day daily request whose toMs is the IST candle start keeps a UTC-midnight candle", async () => {
+    // Boundary bug class: the adapter filters raw timestamps before the
+    // canonical IST normalization. A daily candle stamped UTC midnight of D
+    // is canonically IST start of D; a request [IST start D, IST start D]
+    // must keep it rather than dropping it as "after toMs".
+    const day = Date.parse("2026-01-05T00:00:00+05:30"); // IST start of Jan 5
+    const row = ["2026-01-05T00:00:00Z", 10, 12, 9, 11, 100, 5];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ status: "success", data: { candles: [row] } })
+    });
+    const candles = (await adapter.fetchCandles(request({ interval: "1D", fromMs: day, toMs: day }))).candles;
+    expect(candles.length).toBe(1);
+    expect(candles[0]!.tsMs).toBe(day); // exchange-local canonical start
+  });
+
   test("filters returned candles to the exact requested intraday window (inclusive boundaries)", async () => {
     // Upstox V3 accepts only calendar dates, so a 1-hour intraday request
     // returns the full day. The adapter must restore the exact requested
@@ -502,15 +518,14 @@ describe("UpstoxHistoricalAdapter", () => {
         row("2026-01-05T00:00:00Z", 94)
       ] } })
     });
-    const candles = (await adapter.fetchCandles(request({
-      interval: "1D",
-      fromMs: Date.parse("2026-01-02T00:00:00Z"),
-      toMs: Date.parse("2026-01-04T00:00:00Z")
-    }))).candles;
+    // IST-aligned bounds: canonical daily starts are exchange-local.
+    const fromMs = Date.parse("2026-01-02T00:00:00+05:30");
+    const toMs = Date.parse("2026-01-04T00:00:00+05:30");
+    const candles = (await adapter.fetchCandles(request({ interval: "1D", fromMs, toMs }))).candles;
     expect(candles.map((c) => c.tsMs)).toEqual([
-      Date.parse("2026-01-02T00:00:00Z"),
-      Date.parse("2026-01-03T00:00:00Z"),
-      Date.parse("2026-01-04T00:00:00Z")
+      Date.parse("2026-01-02T00:00:00+05:30"),
+      Date.parse("2026-01-03T00:00:00+05:30"),
+      Date.parse("2026-01-04T00:00:00+05:30")
     ]);
   });
 

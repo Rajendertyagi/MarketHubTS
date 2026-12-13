@@ -43,6 +43,30 @@ describe("FyersHistoricalAdapter", () => {
     expect(candles[0]!.provider).toBe("FYERS");
   });
 
+  test("single-day daily request whose toMs is the IST candle start passes the UTC-midnight candle through", async () => {
+    // FYERS has no adapter-side window filter (epoch params only), so the
+    // UTC-midnight daily candle reaches the service, which normalizes it to
+    // the IST start and keeps it at the inclusive boundary.
+    const day = Date.parse("2026-01-05T00:00:00+05:30");
+    const candleEpoch = Math.floor(Date.parse("2026-01-05T00:00:00Z") / 1000);
+    let rangeFrom = "";
+    let rangeTo = "";
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (u) => {
+        const p = new URL(String(u)).searchParams;
+        rangeFrom = p.get("range_from") ?? "";
+        rangeTo = p.get("range_to") ?? "";
+        return json({ s: "ok", candles: [[candleEpoch, 10, 12, 9, 11, 100]] });
+      }
+    });
+    const candles = (await adapter.fetchCandles(request({ interval: "1D", fromMs: day, toMs: day }))).candles;
+    expect(rangeFrom).toBe(String(Math.floor(day / 1000)));
+    expect(rangeTo).toBe(String(Math.floor(day / 1000)));
+    expect(candles.length).toBe(1);
+    expect(candles[0]!.tsMs).toBe(candleEpoch * 1000); // raw preserved; service normalizes
+  });
+
   test("canonical intraday intervals map to FYERS bare-number resolutions", async () => {
     const seen: string[] = [];
     const adapter = new FyersHistoricalAdapter({
