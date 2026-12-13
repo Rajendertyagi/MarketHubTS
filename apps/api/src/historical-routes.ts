@@ -93,9 +93,10 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     return c.json({ gaps, basis: gaps[0]?.basis ?? null, confirmed: false, unavailableNotes });
   });
 
-  // On-demand fetch. In M5 no live providers are wired (Phase 4B/Stage G), so
-  // this honestly reports no data rather than fabricating candles. It never
-  // reads or mutates saved sync config.
+  // On-demand fetch. Live historical providers are wired under the WP 4B-3
+  // allowlist activation (Upstox + FYERS historical); with no eligible
+  // provider this honestly reports no data rather than fabricating candles.
+  // It never reads or mutates saved sync config.
   app.post("/api/historical/fetch", async (c) => {
     if (!isLocalPeer(c.req.raw, c.env)) {
       return c.json(apiErrorSchema.parse({ error: "forbidden", message: "On-demand fetch is local-owner only" }), 403);
