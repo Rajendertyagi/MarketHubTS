@@ -15,7 +15,7 @@
 | FYERS | Regular daily | MARUTI 1D 2026-12-07→12 | **AVAILABLE** — 5 candles | WP 4B-2 F1; 4B-3 S1 |
 | FYERS | Regular intraday | MARUTI 5m 2026-12-11 09:15–10:15 IST | **AVAILABLE** — 13 candles (exact window) | WP 4B-2 F1b |
 | FYERS | Expired daily | NIFTY 22400CE expiry 2026-12-08, 1D | **AVAILABLE** — 5 candles | WP 4B-2 F2; 4B-3 S3 |
-| FYERS | Expired intraday | NIFTY 22400CE 5m window | **NO_DATA** (honest empty; budget counter = 1 physical call) | WP 4B-3 S4 |
+| FYERS | Expired intraday | NIFTY 22400CE 5m window | **NO_DATA observed in tested case** (honest empty result; entitlement beyond this case UNVERIFIED — budget guard applied, counter = 1) | WP 4B-3 S4 |
 
 Stored state after smokes: 92 candles (FYERS 23: 1D×10 + 5m×13; UPSTOX 69:
 1D×5 + 5m×64); 14 range notes (13 CONFLICT from overlapping NIFTY 5m provider
