@@ -59,8 +59,10 @@ export interface CoverageStatus {
 export interface HistoricalFetchResult {
   /** Canonical persisted candles for the requested [fromMs, toMs] window
    * (inclusive on candle-start tsMs), read back from the store after this
-   * call. Conflicting provider observations are never duplicated here; they
-   * are counted in `conflicts` and recorded as CONFLICT range notes. */
+   * call. Conflicting provider observations are never duplicated here:
+   * cross-provider rejects are counted in `conflicts` and recorded as
+   * CONFLICT range notes by the store; same-response collapses are counted
+   * in `conflicts` only. */
   candles: HistoricalCandle[];
   gaps: CandleGap[];
   unavailable: DataUnavailableReport[];

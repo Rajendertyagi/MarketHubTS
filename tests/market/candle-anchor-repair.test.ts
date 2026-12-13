@@ -101,6 +101,27 @@ describe("daily candle IST anchor repair pass", () => {
     }
   });
 
+  test("equal received_at ties break deterministically on provider id regardless of insert order", () => {
+    const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
+    const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });
+    try {
+      const T = "2026-01-06T10:00:00.000Z";
+      // Insert the lexicographically LARGER provider first: the tie-break must
+      // still keep FYERS (< UPSTOX) on equal received_at.
+      seed(handle.sqlite, [
+        ["cat-C", "1D", IST_DAY_START, "UPSTOX", T],
+        ["cat-C", "1D", FYERS_DAILY, "FYERS", T]
+      ]);
+      const result = repairDailyCandleAnchors(handle.sqlite);
+      expect(result.mergedDuplicates).toBe(1);
+      const kept = handle.sqlite.query("SELECT ts_ms, provider FROM historical_candles WHERE canonical_id = 'cat-C'").all();
+      expect(kept).toEqual([{ ts_ms: IST_DAY_START, provider: "FYERS" }]);
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
   test("table-absent upgrade paths are a no-op without a marker", () => {
     const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
     const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });

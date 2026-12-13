@@ -133,6 +133,21 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  test("within-response collapsed duplicates with differing values are counted as conflicts", async () => {
+    // Two raw timestamps that normalize to the same IST day with different
+    // closes: one candle is kept, the disagreement is counted, never dropped.
+    const fyersTs = Date.parse("2026-01-05T00:00:00Z");
+    const laterSameDay = Date.parse("2026-01-05T03:00:00Z");
+    const p = new FakeProvider("FYERS", [candle(fyersTs, 100, "FYERS"), candle(laterSameDay, 200, "FYERS")]);
+    const h = harness([p]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.candles.length).toBe(1);
+      expect(result.candles[0]!.close).toBe(100);
+      expect(result.conflicts).toBe(1);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("fetch result returns one canonical persisted candle per timestamp, conflicts reported not duplicated", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const fyers = new FakeProvider("FYERS", [candle(ts, 100, "FYERS")]);
