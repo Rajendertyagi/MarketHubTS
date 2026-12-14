@@ -4105,6 +4105,19 @@ export { DAILY_CANDLE_ANCHOR_MARKER_KEY, repairDailyCandleAnchors } from "./cand
 export type { DailyCandleAnchorRepairResult } from "./candle-anchor-repair";
 export { SqliteCatalogRepository, getTaxonomyLinkReconciliationReport } from "./repositories/catalog";
 export { CandleRepository } from "./repositories/candles";
+export {
+  HistoricalSyncJobRepository,
+  HISTORICAL_JOB_HEARTBEAT_MS,
+  HISTORICAL_JOB_LEASE_TTL_MS,
+  isHistoricalJobResumable
+} from "./repositories/historical-sync-jobs";
+export type {
+  CheckpointHistoricalJobInput,
+  ClaimHistoricalJobInput,
+  EnqueueHistoricalJobInput,
+  FinishHistoricalJobInput,
+  HistoricalSyncJobRow
+} from "./repositories/historical-sync-jobs";
 export type { UpsertCandlesOptions, UpsertCandlesResult } from "./repositories/candles";
 export { SnapshotRepository } from "./repositories/snapshots";
 export { McpActivityRepository } from "./repositories/mcp-activity";

@@ -536,6 +536,54 @@ export const optionChainCaptureConfigs = sqliteTable(
   ]
 );
 
+/**
+ * Durable historical sync/backfill job records (SCHEDULER_AND_BACKFILL_PLAN
+ * §5.4). One row per run; the config row is never used as run history.
+ * `next_from_ms` is retained on terminal jobs as the cursor floor.
+ */
+export const historicalSyncJobs = sqliteTable(
+  "historical_sync_jobs",
+  {
+    runId: text("run_id").primaryKey(),
+    configId: text("config_id"),
+    canonicalId: text("canonical_id").notNull(),
+    interval: text("interval").notNull(),
+    kind: text("kind").notNull(), // SCHEDULED_INCREMENTAL | MANUAL_INCREMENTAL | BACKFILL
+    status: text("status").notNull(), // QUEUED | RUNNING | PAUSED | SUCCEEDED | PARTIAL | FAILED | CANCELLED | INTERRUPTED
+    requestedFromMs: integer("requested_from_ms").notNull(),
+    requestedToMs: integer("requested_to_ms").notNull(),
+    nextFromMs: integer("next_from_ms"),
+    nextAttemptAtMs: integer("next_attempt_at_ms"),
+    pauseReason: text("pause_reason"),
+    cancelRequestedAtMs: integer("cancel_requested_at_ms"),
+    scheduledForMs: integer("scheduled_for_ms"),
+    configSnapshotJson: text("config_snapshot_json").notNull(),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAtMs: integer("lease_expires_at_ms"),
+    heartbeatAtMs: integer("heartbeat_at_ms"),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    providerRequests: integer("provider_requests").notNull().default(0),
+    providersTriedJson: text("providers_tried_json").notNull().default("[]"),
+    consecutiveEmpty: integer("consecutive_empty").notNull().default(0),
+    candlesInserted: integer("candles_inserted").notNull().default(0),
+    candlesUnchanged: integer("candles_unchanged").notNull().default(0),
+    conflicts: integer("conflicts").notNull().default(0),
+    candlesRefreshed: integer("candles_refreshed").notNull().default(0),
+    unavailableJson: text("unavailable_json").notNull().default("[]"),
+    lastErrorCode: text("last_error_code"),
+    lastErrorDetail: text("last_error_detail"),
+    createdAt: text("created_at").notNull(),
+    startedAt: text("started_at"),
+    finishedAt: text("finished_at"),
+    updatedAt: text("updated_at").notNull()
+  },
+  (t) => [
+    uniqueIndex("historical_sync_jobs_scheduled_occurrence_uq").on(t.configId, t.scheduledForMs),
+    index("historical_sync_jobs_status_due_idx").on(t.status, t.nextAttemptAtMs),
+    index("historical_sync_jobs_config_idx").on(t.configId, t.createdAt)
+  ]
+);
+
 export const optionChainSnapshots = sqliteTable(
   "option_chain_snapshots",
   {

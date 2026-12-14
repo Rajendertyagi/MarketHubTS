@@ -90,6 +90,7 @@ export * from "./provider";
 export * from "./live";
 export * from "./live-components";
 export * from "./historical";
+export * from "./historical-sync";
 export * from "./snapshots";
 export * from "./mcp-activity";
 export * from "./mcp-operations";

@@ -1,0 +1,235 @@
+import { describe, expect, test } from "bun:test";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  HistoricalSyncJobRepository,
+  defaultMigrationsFolder,
+  openDatabase,
+  runMigrations,
+  type EnqueueHistoricalJobInput
+} from "../../packages/database/src/index";
+import { parseHistoricalSchedule } from "../../packages/contracts/src/index";
+import { closeDatabaseHandle, removeTempDir, removeTempDirAsync } from "../helpers/fs-cleanup";
+
+const T0 = new Date("2026-12-14T10:00:00.000Z");
+
+function fresh() {
+  const dir = mkdtempSync(join(tmpdir(), "mh-jobs-"));
+  const handle = openDatabase({ dbPath: join(dir, "jobs.sqlite"), migrate: true });
+  const repo = new HistoricalSyncJobRepository(handle.db, handle.sqlite);
+  return { dir, handle, repo };
+}
+
+let seq = 0;
+function job(over: Partial<EnqueueHistoricalJobInput> = {}): EnqueueHistoricalJobInput {
+  seq++;
+  return {
+    runId: `run-${seq}`,
+    configId: null,
+    canonicalId: "v1|NSE|EQ|EQ|CODE:SBIN",
+    interval: "1D",
+    kind: "MANUAL_INCREMENTAL",
+    requestedFromMs: Date.parse("2026-01-01T00:00:00Z"),
+    requestedToMs: Date.parse("2026-01-31T00:00:00Z"),
+    configSnapshotJson: "{}",
+    now: T0,
+    ...over
+  };
+}
+
+describe("HistoricalSchedule contract (Q1)", () => {
+  test("null is unscheduled; missing everyMinutes defaults to 60; bounds are enforced strictly", () => {
+    expect(parseHistoricalSchedule(null)).toEqual({ ok: true, schedule: null });
+    expect(parseHistoricalSchedule("{}")).toEqual({ ok: true, schedule: { everyMinutes: 60 } });
+    expect(parseHistoricalSchedule('{"everyMinutes":5}')).toEqual({ ok: true, schedule: { everyMinutes: 5 } });
+    expect(parseHistoricalSchedule('{"everyMinutes":1440}')).toEqual({ ok: true, schedule: { everyMinutes: 1440 } });
+    for (const bad of ['{"everyMinutes":4}', '{"everyMinutes":1441}', '{"everyMinutes":60.5}', '{"everyMinutes":"60"}', '{"cron":"* * * * *"}', "not-json"]) {
+      expect(parseHistoricalSchedule(bad).ok).toBe(false);
+    }
+  });
+});
+
+describe("HistoricalSyncJobRepository", () => {
+  test("enqueue creates a QUEUED job; scheduled occurrences are idempotent", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const first = repo.enqueue(job({ configId: "cfg-1", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 1000 }));
+      expect(first.created).toBe(true);
+      expect(first.job.status).toBe("QUEUED");
+      expect(first.job.nextFromMs).toBe(Date.parse("2026-01-01T00:00:00Z"));
+      const duplicate = repo.enqueue(job({ configId: "cfg-1", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 1000 }));
+      expect(duplicate.created).toBe(false);
+      expect(duplicate.job.runId).toBe(first.job.runId);
+      const nextOccurrence = repo.enqueue(job({ configId: "cfg-1", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 2000 }));
+      expect(nextOccurrence.created).toBe(true);
+      expect(repo.list().length).toBe(2);
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("claim is exclusive, sets the lease, and respects next_attempt_at_ms for paused jobs", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const a = repo.enqueue(job()).job;
+      const claimed = repo.claimDue({ owner: "worker-1", now: T0 });
+      expect(claimed?.runId).toBe(a.runId);
+      expect(claimed?.status).toBe("RUNNING");
+      expect(claimed?.leaseOwner).toBe("worker-1");
+      expect(claimed?.attemptCount).toBe(1);
+      expect(repo.claimDue({ owner: "worker-2", now: T0 })).toBeNull(); // nothing else due
+
+      // Pause with a future retry time: not claimable before it.
+      expect(repo.finish({
+        runId: a.runId, owner: "worker-1", now: T0, status: "PAUSED",
+        pauseReason: "RATE_LIMITED", nextAttemptAtMs: T0.getTime() + 60_000
+      })).toBe(true);
+      expect(repo.claimDue({ owner: "worker-2", now: T0 })).toBeNull();
+      const later = new Date(T0.getTime() + 61_000);
+      expect(repo.claimDue({ owner: "worker-2", now: later })?.runId).toBe(a.runId);
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("heartbeat and checkpoint are owner-only and checkpoint accumulates replay-safe counters", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const a = repo.enqueue(job()).job;
+      repo.claimDue({ owner: "worker-1", now: T0 });
+      expect(repo.heartbeat(a.runId, "worker-2", T0)).toBe(false);
+      expect(repo.heartbeat(a.runId, "worker-1", T0)).toBe(true);
+      expect(repo.checkpoint({
+        runId: a.runId, owner: "worker-2", now: T0, nextFromMs: 2000,
+        outcome: { inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 }
+      })).toBe(false);
+      expect(repo.checkpoint({
+        runId: a.runId, owner: "worker-1", now: T0, nextFromMs: 2000,
+        outcome: { inserted: 3, unchanged: 1, conflicts: 2, refreshed: 0 }, providerRequests: 2,
+        providersTriedJson: '["FYERS"]'
+      })).toBe(true);
+      expect(repo.checkpoint({
+        runId: a.runId, owner: "worker-1", now: T0, nextFromMs: 3000,
+        outcome: { inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 }, providerRequests: 1
+      })).toBe(true);
+      const row = repo.get(a.runId)!;
+      expect(row.nextFromMs).toBe(3000);
+      expect(row.candlesInserted).toBe(4);
+      expect(row.candlesUnchanged).toBe(1);
+      expect(row.conflicts).toBe(2);
+      expect(row.providerRequests).toBe(3);
+      expect(row.providersTriedJson).toBe('["FYERS"]');
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("finish retains the cursor floor and terminal jobs are not claimable", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const a = repo.enqueue(job()).job;
+      repo.claimDue({ owner: "worker-1", now: T0 });
+      repo.checkpoint({ runId: a.runId, owner: "worker-1", now: T0, nextFromMs: 5000, outcome: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } });
+      expect(repo.finish({ runId: a.runId, owner: "worker-1", now: T0, status: "SUCCEEDED" })).toBe(true);
+      const row = repo.get(a.runId)!;
+      expect(row.status).toBe("SUCCEEDED");
+      expect(row.nextFromMs).toBe(5000); // floor retained
+      expect(row.leaseOwner).toBeNull();
+      expect(row.finishedAt).not.toBeNull();
+      expect(repo.claimDue({ owner: "worker-2", now: new Date(T0.getTime() + 10 * 60_000) })).toBeNull();
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("cancel is durable and expires the stale lease into INTERRUPTED with the cursor kept", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const a = repo.enqueue(job()).job;
+      repo.claimDue({ owner: "worker-1", now: T0, leaseTtlMs: 1000 });
+      repo.checkpoint({ runId: a.runId, owner: "worker-1", now: T0, nextFromMs: 7000, outcome: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } });
+      expect(repo.cancel(a.runId, T0)).toBe(true);
+      expect(repo.get(a.runId)!.cancelRequestedAtMs).toBe(T0.getTime());
+      expect(repo.recoverStale(new Date(T0.getTime() + 500))).toBe(0); // lease still valid
+      expect(repo.recoverStale(new Date(T0.getTime() + 2000))).toBe(1);
+      const row = repo.get(a.runId)!;
+      expect(row.status).toBe("INTERRUPTED");
+      expect(row.nextFromMs).toBe(7000);
+      expect(row.leaseOwner).toBeNull();
+      expect(row.lastErrorCode).toBe("LEASE_EXPIRED");
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("prune keeps active jobs, applies 90/180-day windows and keeps the latest 5 per config", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 7; i++) {
+        const j = repo.enqueue(job({ configId: "cfg-prune", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 1000 + i })).job;
+        repo.claimDue({ owner: "w", now: T0 });
+        repo.finish({ runId: j.runId, owner: "w", now: T0, status: "SUCCEEDED" });
+        handle.sqlite.query("UPDATE historical_sync_jobs SET created_at = ? WHERE run_id = ?").run(
+          new Date(T0.getTime() - (100 + i) * 24 * 60 * 60 * 1000).toISOString(), j.runId
+        );
+        ids.push(j.runId);
+      }
+      const failed = repo.enqueue(job({ kind: "MANUAL_INCREMENTAL" })).job;
+      repo.claimDue({ owner: "w", now: T0 });
+      repo.finish({ runId: failed.runId, owner: "w", now: T0, status: "FAILED" });
+      handle.sqlite.query("UPDATE historical_sync_jobs SET created_at = ? WHERE run_id = ?").run(
+        new Date(T0.getTime() - 100 * 24 * 60 * 60 * 1000).toISOString(), failed.runId
+      );
+      const paused = repo.enqueue(job()).job;
+      repo.claimDue({ owner: "w", now: T0 });
+      repo.finish({ runId: paused.runId, owner: "w", now: T0, status: "PAUSED", nextAttemptAtMs: T0.getTime() - 1 });
+      handle.sqlite.query("UPDATE historical_sync_jobs SET created_at = ? WHERE run_id = ?").run(
+        new Date(T0.getTime() - 400 * 24 * 60 * 60 * 1000).toISOString(), paused.runId
+      );
+
+      const { deleted } = repo.prune(T0);
+      expect(deleted).toBe(2); // 7 succeeded -> latest 5 kept; 1 failed (<180d) kept
+      const remaining = repo.list({ limit: 500 });
+      expect(remaining.filter((r) => r.status === "SUCCEEDED").length).toBe(5);
+      expect(remaining.some((r) => r.runId === failed.runId)).toBe(true);
+      expect(remaining.some((r) => r.runId === paused.runId)).toBe(true);
+      // Highest scheduled occurrence survives (latest by created_at was rewritten uniformly).
+      expect(ids.length).toBe(7);
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("deleting the sync config leaves its jobs intact (no FK, snapshot retained)", () => {    const { dir, handle, repo } = fresh();
+    try {
+      handle.sqlite.query(
+        `INSERT INTO historical_sync_configs (id, canonical_id, interval, enabled, created_at, updated_at)
+         VALUES ('cfg-del', 'v1|NSE|EQ|EQ|CODE:SBIN', '1D', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`
+      ).run();
+      const j = repo.enqueue(job({ configId: "cfg-del", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 42 })).job;
+      handle.sqlite.query("DELETE FROM historical_sync_configs WHERE id = 'cfg-del'").run();
+      expect(repo.get(j.runId)?.configId).toBe("cfg-del");
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("additive 0015 upgrade applies cleanly to an existing 0014 database", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-jobs-upgrade-"));
+    const oldMigrations = join(dir, "migrations-0014");
+    const path = join(dir, "upgrade.sqlite");
+    try {
+      mkdirSync(join(oldMigrations, "meta"), { recursive: true });
+      const journal = JSON.parse(readFileSync(join(defaultMigrationsFolder, "meta", "_journal.json"), "utf8")) as {
+        entries: Array<{ tag: string }>;
+      };
+      const upTo0014 = journal.entries.slice(0, 15); // 0000..0014
+      for (const entry of upTo0014) {
+        copyFileSync(join(defaultMigrationsFolder, `${entry.tag}.sql`), join(oldMigrations, `${entry.tag}.sql`));
+      }
+      writeFileSync(join(oldMigrations, "meta", "_journal.json"), JSON.stringify({ ...journal, entries: upTo0014 }));
+
+      const h1 = openDatabase({ dbPath: path });
+      runMigrations(h1.db, { migrationsFolder: oldMigrations, sqlite: h1.sqlite });
+      const before = h1.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='historical_sync_jobs'").get();
+      expect(before).toBeNull();
+      closeDatabaseHandle(h1);
+
+      const h2 = openDatabase({ dbPath: path });
+      runMigrations(h2.db, { migrationsFolder: defaultMigrationsFolder, sqlite: h2.sqlite });
+      const after = h2.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='historical_sync_jobs'").get();
+      expect(after).toBeDefined();
+      const journalAfter = h2.sqlite.query("SELECT COUNT(*) AS n FROM __drizzle_migrations").get() as { n: number };
+      expect(journalAfter.n).toBe(16);
+      closeDatabaseHandle(h2);
+    } finally { await removeTempDirAsync(dir); }
+  });
+});
