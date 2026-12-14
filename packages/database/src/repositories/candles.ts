@@ -47,12 +47,42 @@ export class CandleRepository {
   /** G0-C: optional injected write guard; absent = legacy behaviour. */
   constructor(private readonly db: MarketHubDb, private readonly sqlite: Database, private readonly guard?: CatalogWriteGuard) {}
 
-  /** First valid write wins. Conflicts are recorded, never silently applied. */
+  /** True while a caller-owned `withWriteTransaction` scope is open on this instance. */
+  private inTransaction = false;
+
+  /**
+   * Run `fn` inside ONE `BEGIN IMMEDIATE` transaction at background priority,
+   * so candle writes, range notes and a job checkpoint commit atomically.
+   * The callback must be synchronous (no await while the transaction is open
+   * on the shared connection). Returns `committed: false` when the catalog
+   * refresh owns the write permit (never queues).
+   */
+  withWriteTransaction<T>(fn: () => T): { committed: true; value: T } | { committed: false; reason: "WRITE_BUSY" } {
+    if (this.inTransaction) return { committed: true, value: fn() };
+    if (this.guard?.assertWritable("B") === "SKIP") return { committed: false, reason: "WRITE_BUSY" };
+    this.sqlite.exec("BEGIN IMMEDIATE");
+    this.inTransaction = true;
+    try {
+      const value = fn();
+      this.sqlite.exec("COMMIT");
+      return { committed: true, value };
+    } catch (error) {
+      try { this.sqlite.exec("ROLLBACK"); } catch {}
+      throw error;
+    } finally {
+      this.inTransaction = false;
+    }
+  }
+
+  /** First valid write wins. Conflicts are recorded, never silently applied.
+   * Inside a caller-owned `withWriteTransaction` scope this joins that
+   * transaction (no nested BEGIN, no second guard check). */
   upsertCandles(candles: HistoricalCandle[], options: UpsertCandlesOptions = {}): UpsertCandlesResult {
-    this.guard?.assertWritable("I"); // G0-C #21/#22: before BEGIN IMMEDIATE
+    const ownTransaction = !this.inTransaction;
+    if (ownTransaction) this.guard?.assertWritable("I"); // G0-C #21/#22: before BEGIN IMMEDIATE
     const result: UpsertCandlesResult = { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 };
     if (candles.length === 0) return result;
-    this.sqlite.exec("BEGIN IMMEDIATE");
+    if (ownTransaction) this.sqlite.exec("BEGIN IMMEDIATE");
     try {
       for (const candle of candles) {
         const existing = this.db.select().from(historicalCandles).where(
@@ -96,10 +126,10 @@ export class CandleRepository {
         this.recordConflict(candle, existingCandle);
         result.conflicts++;
       }
-      this.sqlite.exec("COMMIT");
+      if (ownTransaction) this.sqlite.exec("COMMIT");
       return result;
     } catch (error) {
-      try { this.sqlite.exec("ROLLBACK"); } catch {}
+      if (ownTransaction) { try { this.sqlite.exec("ROLLBACK"); } catch {} }
       throw error;
     }
   }

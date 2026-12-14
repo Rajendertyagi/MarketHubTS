@@ -84,6 +84,9 @@ export interface CheckpointHistoricalJobInput {
   providersTriedJson?: string;
   consecutiveEmpty?: number;
   unavailableJson?: string;
+  /** Chunk identity for the durable ledger: counters apply only to a NEW chunk. */
+  chunkFromMs?: number;
+  chunkToMs?: number;
 }
 
 export interface FinishHistoricalJobInput {
@@ -261,6 +264,12 @@ export class HistoricalSyncJobRepository {
    */
   checkpoint(input: CheckpointHistoricalJobInput): boolean {
     const o = input.outcome;
+    const hasChunk = input.chunkFromMs !== undefined && input.chunkToMs !== undefined;
+    // Ledger guard: a replayed chunk identity never applies counters twice.
+    const ledgerSet = hasChunk ? ", last_chunk_from_ms = ?, last_chunk_to_ms = ?" : "";
+    const ledgerGuard = hasChunk
+      ? " AND (last_chunk_from_ms IS NULL OR last_chunk_from_ms != ? OR last_chunk_to_ms IS NULL OR last_chunk_to_ms != ?)"
+      : "";
     const result = this.sqlite.query(
       `UPDATE historical_sync_jobs SET
          next_from_ms = ?,
@@ -272,16 +281,19 @@ export class HistoricalSyncJobRepository {
          providers_tried_json = COALESCE(?, providers_tried_json),
          consecutive_empty = COALESCE(?, consecutive_empty),
          unavailable_json = COALESCE(?, unavailable_json),
-         updated_at = ?
+         updated_at = ?${ledgerSet}
        WHERE run_id = ? AND lease_owner = ? AND status = 'RUNNING'
-         AND (next_from_ms IS NULL OR ? > next_from_ms)`
+         AND (next_from_ms IS NULL OR ? > next_from_ms)${ledgerGuard}`
     ).run(
       input.nextFromMs, o.inserted, o.unchanged, o.conflicts, o.refreshed,
       input.providerRequests ?? 0,
       input.providersTriedJson ?? null,
       input.consecutiveEmpty ?? null,
       input.unavailableJson ?? null,
-      input.now.toISOString(), input.runId, input.owner, input.nextFromMs
+      input.now.toISOString(),
+      ...(hasChunk ? [input.chunkFromMs!, input.chunkToMs!] : []),
+      input.runId, input.owner, input.nextFromMs,
+      ...(hasChunk ? [input.chunkFromMs!, input.chunkToMs!] : [])
     ) as { changes: number };
     return result.changes > 0;
   }

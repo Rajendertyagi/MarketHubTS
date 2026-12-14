@@ -285,8 +285,7 @@ describe("HistoricalSyncJobRepository", () => {
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
   });
 
-  test("getLatestCandleTs returns the newest stored start, not the first page", () => {
-    const { dir, handle } = fresh();
+  test("getLatestCandleTs returns the newest stored start, not the first page", () => {    const { dir, handle } = fresh();
     try {
       const candles = new CandleRepository(handle.db, handle.sqlite);
       const insert = (tsMs: number) => handle.sqlite.query(
@@ -297,6 +296,69 @@ describe("HistoricalSyncJobRepository", () => {
       insert(300); insert(100); insert(200); // out of order
       expect(candles.getLatestCandleTs("cat-L", "1D")).toBe(300);
       expect(candles.getLatestCandleTs("cat-L", "5m")).toBeNull();
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("chunk ledger prevents counter double-count on a replayed chunk identity", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const a = repo.enqueue(job()).job;
+      repo.claimDue({ owner: "w", now: T0 });
+      const base = a.requestedFromMs;
+      expect(repo.checkpoint({
+        runId: a.runId, owner: "w", now: T0, nextFromMs: base + 1000,
+        outcome: { inserted: 3, unchanged: 0, conflicts: 0, refreshed: 0 },
+        chunkFromMs: base, chunkToMs: base + 999
+      })).toBe(true);
+      // Same chunk identity replayed (even with a further cursor) is rejected.
+      expect(repo.checkpoint({
+        runId: a.runId, owner: "w", now: T0, nextFromMs: base + 2000,
+        outcome: { inserted: 3, unchanged: 0, conflicts: 0, refreshed: 0 },
+        chunkFromMs: base, chunkToMs: base + 999
+      })).toBe(false);
+      const row = repo.get(a.runId)!;
+      expect(row.candlesInserted).toBe(3);
+      expect(row.nextFromMs).toBe(base + 1000);
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("withWriteTransaction rolls back candle writes on failure and commits atomically on success", () => {
+    const { dir, handle } = fresh();
+    try {
+      const candles = new CandleRepository(handle.db, handle.sqlite);
+      const row = (tsMs: number) => ({
+        canonicalId: "cat-TX", interval: "1D" as const, tsMs, open: 10, high: 12, low: 9, close: 11,
+        volume: 100, oi: 50, provider: "FYERS" as const,
+        provenance: { source: "provider-rest" as const, provider: "FYERS" as const, receivedAt: "2026-01-01T00:00:00.000Z" },
+        receivedAtMs: tsMs
+      });
+      expect(() => candles.withWriteTransaction(() => {
+        candles.upsertCandles([row(1000)]);
+        throw new Error("checkpoint failed");
+      })).toThrow("checkpoint failed");
+      const afterRollback = handle.sqlite.query("SELECT COUNT(*) AS n FROM historical_candles").get() as { n: number };
+      expect(afterRollback.n).toBe(0); // candle write rolled back with the failed checkpoint
+
+      const committed = candles.withWriteTransaction(() => candles.upsertCandles([row(1000)]));
+      expect(committed.committed).toBe(true);
+      const afterCommit = handle.sqlite.query("SELECT COUNT(*) AS n FROM historical_candles").get() as { n: number };
+      expect(afterCommit.n).toBe(1);
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("withWriteTransaction defers (never queues) when the refresh owns the permit", () => {
+    const { dir, handle } = fresh();
+    try {
+      const busyGuard = {
+        assertWritable: () => "SKIP" as const,
+        acquireWriteScope: () => ({ priority: "B" as const, id: "x" }),
+        releaseWriteScope: () => {}
+      };
+      const candles = new CandleRepository(handle.db, handle.sqlite, busyGuard as never);
+      let ran = false;
+      const result = candles.withWriteTransaction(() => { ran = true; return 1; });
+      expect(result).toEqual({ committed: false, reason: "WRITE_BUSY" });
+      expect(ran).toBe(false);
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
   });
 
@@ -326,7 +388,7 @@ describe("HistoricalSyncJobRepository", () => {
       const after = h2.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='historical_sync_jobs'").get();
       expect(after).toBeDefined();
       const journalAfter = h2.sqlite.query("SELECT COUNT(*) AS n FROM __drizzle_migrations").get() as { n: number };
-      expect(journalAfter.n).toBe(16);
+      expect(journalAfter.n).toBe(17); // 0000..0016
       closeDatabaseHandle(h2);
     } finally { await removeTempDirAsync(dir); }
   });

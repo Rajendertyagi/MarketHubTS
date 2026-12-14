@@ -553,6 +553,8 @@ export const historicalSyncJobs = sqliteTable(
     requestedFromMs: integer("requested_from_ms").notNull(),
     requestedToMs: integer("requested_to_ms").notNull(),
     nextFromMs: integer("next_from_ms"),
+    lastChunkFromMs: integer("last_chunk_from_ms"),
+    lastChunkToMs: integer("last_chunk_to_ms"),
     nextAttemptAtMs: integer("next_attempt_at_ms"),
     pauseReason: text("pause_reason"),
     cancelRequestedAtMs: integer("cancel_requested_at_ms"),
