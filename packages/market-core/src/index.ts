@@ -105,6 +105,18 @@ export {
 } from "./historical/rate-gate-runtime";
 export type { RateGatedFetch, RateGateStore, RateGatedFetchOptions } from "./historical/rate-gate-runtime";
 export { currentRequestContext, runWithRequestContext } from "./historical/request-context";
+export { HistoricalScheduleRunner } from "./historical/sync-runner";
+export type {
+  HistoricalScheduleRunnerOptions,
+  RunnerCandleStore,
+  RunnerChunkOutcome,
+  RunnerConfigSource,
+  RunnerEnqueueInput,
+  RunnerHistoricalService,
+  RunnerJob,
+  RunnerJobStore,
+  RunnerTickResult
+} from "./historical/sync-runner";
 export type { HistoricalProvider, HistoricalFetchOutcome, HistoricalServiceOptions, HistoricalFetchResult, RetentionCleanupResult, CandleStore, RetentionReader } from "./historical/service";
 export { assessGaps } from "./historical/gaps";
 export { OptionChainSnapshotService, hasMappingExchangeMismatch } from "./snapshots/service";

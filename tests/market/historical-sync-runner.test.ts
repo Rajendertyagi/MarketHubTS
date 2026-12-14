@@ -1,0 +1,203 @@
+import { describe, expect, test } from "bun:test";
+import type { CandleRangeRequest, HistoricalSyncConfig } from "../../packages/contracts/src/index";
+import {
+  HistoricalScheduleRunner,
+  type RunnerChunkOutcome,
+  type RunnerEnqueueInput,
+  type RunnerHistoricalService,
+  type RunnerJob,
+  type RunnerJobStore
+} from "../../packages/market-core/src/index";
+
+const NOW = Date.parse("2026-01-05T10:00:00Z");
+const CANON = "v1|NSE|INDEX|INDEX|CODE:NIFTY";
+const MIN = 60_000;
+
+class MemoryJobStore implements RunnerJobStore {
+  rows: RunnerJob[] = [];
+  enqueue(input: RunnerEnqueueInput): { job: RunnerJob; created: boolean } {
+    const existing = this.rows.find((r) => r.configId === input.configId && r.scheduledForMs === input.scheduledForMs && input.scheduledForMs !== null);
+    if (existing) return { job: existing, created: false };
+    const job: RunnerJob = {
+      runId: input.runId, configId: input.configId, canonicalId: input.canonicalId, interval: input.interval,
+      kind: input.kind, status: "QUEUED", requestedFromMs: input.requestedFromMs, requestedToMs: input.requestedToMs,
+      nextFromMs: input.requestedFromMs || null, nextAttemptAtMs: null, pauseReason: null,
+      cancelRequestedAtMs: null, scheduledForMs: input.scheduledForMs ?? null,
+      configSnapshotJson: input.configSnapshotJson,
+      createdAt: input.now.toISOString(), attemptCount: 0
+    };
+    this.rows.push(job);
+    return { job, created: true };
+  }
+  claimDue(input: { owner: string; now: Date }): RunnerJob | null {
+    const nowMs = input.now.getTime();
+    const job = this.rows.find((r) =>
+      r.status === "QUEUED" || (r.status === "PAUSED" && r.nextAttemptAtMs !== null && r.nextAttemptAtMs <= nowMs));
+    if (!job) return null;
+    job.status = "RUNNING";
+    job.attemptCount++;
+    job.nextAttemptAtMs = null;
+    return job;
+  }
+  checkpoint(input: { runId: string; nextFromMs: number; outcome: RunnerChunkOutcome }): boolean {
+    const job = this.rows.find((r) => r.runId === input.runId);
+    if (!job || job.status !== "RUNNING") return false;
+    job.nextFromMs = input.nextFromMs;
+    return true;
+  }
+  finish(input: { runId: string; status: RunnerJob["status"]; pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null }): boolean {
+    const job = this.rows.find((r) => r.runId === input.runId);
+    if (!job || job.status !== "RUNNING") return false;
+    job.status = input.status;
+    job.pauseReason = input.pauseReason ?? null;
+    job.nextAttemptAtMs = input.nextAttemptAtMs ?? null;
+    return true;
+  }
+  recoverStale(): number { return 0; }
+  latestForConfig(configId: string): RunnerJob | null {
+    return this.rows.filter((r) => r.configId === configId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+  }
+  latestFloorFor(): number | null { return null; }
+}
+
+function config(over: Partial<HistoricalSyncConfig> = {}): HistoricalSyncConfig {
+  return {
+    id: "cfg-1", canonicalId: CANON, interval: "5m", enabled: true,
+    dateRangeJson: null, scheduleJson: '{"everyMinutes":5}', providerPolicyJson: null,
+    createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", ...over
+  };
+}
+
+function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; serviceError?: Error } = {}) {
+  const jobs = new MemoryJobStore();
+  const stored = (opts.stored ?? [NOW - 30 * MIN]).slice().sort((a, b) => a - b);
+  const calls: CandleRangeRequest[] = [];
+  const service: RunnerHistoricalService = {
+    async fetchOnDemand(request) {
+      calls.push(request);
+      if (opts.serviceError) throw opts.serviceError;
+      return {
+        candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
+        persisted: { inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 }
+      };
+    }
+  };
+  const runner = new HistoricalScheduleRunner({
+    jobs,
+    configs: { listSyncConfigs: () => opts.configs ?? [config()] },
+    candles: { getCandles: () => stored.map((tsMs) => ({ tsMs })) },
+    service,
+    now: () => NOW,
+    ownerId: "test-owner",
+    tickIntervalMs: 1000
+  });
+  return { jobs, runner, calls };
+}
+
+describe("HistoricalScheduleRunner", () => {
+  test("a due config enqueues one job and coalesces repeat ticks within the interval", async () => {
+    const h = harness();
+    await h.runner.runOnce(NOW);
+    expect(h.jobs.rows.length).toBe(1);
+    await h.runner.runOnce(NOW + MIN); // same 5-minute bucket / cadence not elapsed
+    expect(h.jobs.rows.length).toBe(1);
+  });
+
+  test("disabled or unscheduled configs never enqueue", async () => {
+    const h = harness({ configs: [
+      config({ id: "cfg-off", enabled: false }),
+      config({ id: "cfg-null", scheduleJson: null }),
+      config({ id: "cfg-invalid", scheduleJson: "not-json" })
+    ] });
+    await h.runner.runOnce(NOW);
+    expect(h.jobs.rows.length).toBe(0);
+  });
+
+  test("scheduled run with no stored history pauses for an explicit initial backfill", async () => {
+    const h = harness({ stored: [] });
+    await h.runner.runOnce(NOW);
+    expect(h.calls.length).toBe(0); // no provider call, no invented range
+    expect(h.jobs.rows[0]!.status).toBe("PAUSED");
+    expect(h.jobs.rows[0]!.pauseReason).toBe("INITIAL_BACKFILL_REQUIRED");
+  });
+
+  test("scheduled run fetches one bounded chunk and checkpoints durably", async () => {
+    const h = harness();
+    const tick = await h.runner.runOnce(NOW);
+    expect(tick.outcome).toBe("SUCCEEDED");
+    expect(h.calls.length).toBe(1);
+    const call = h.calls[0]!;
+    expect(call.provider).toBeUndefined(); // no preference configured
+    expect(call.fromMs).toBe(NOW - 30 * MIN - 2 * 5 * MIN); // two-period overlap
+    expect(call.toMs).toBe(NOW - 5 * MIN); // last completed 5m candle start
+    const job = h.jobs.rows[0]!;
+    expect(job.status).toBe("SUCCEEDED");
+    expect(job.nextFromMs).toBe(call.toMs + 1);
+  });
+
+  test("multi-chunk backfill advances one chunk per tick and finishes", async () => {
+    const h = harness({ stored: [] });
+    const from = Date.parse("2026-01-01T00:00:00Z");
+    const to = Date.parse("2026-03-01T00:00:00Z");
+    h.jobs.enqueue({
+      runId: "run-backfill", configId: null, canonicalId: CANON, interval: "5m", kind: "BACKFILL",
+      requestedFromMs: from, requestedToMs: to, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    await h.runner.runOnce(NOW);
+    expect(h.calls.length).toBe(1);
+    expect(h.jobs.rows[0]!.status).toBe("PAUSED"); // more chunks
+    expect(h.jobs.rows[0]!.nextFromMs).toBe(h.calls[0]!.toMs + 1);
+    await h.runner.runOnce(NOW + 1000);
+    expect(h.calls.length).toBe(2);
+    expect(h.calls[1]!.fromMs).toBe(h.calls[0]!.toMs + 1); // resumes from the checkpoint
+  });
+
+  test("rate-gate deferral pauses with a retry time instead of failing the job", async () => {
+    const deferred = Object.assign(new Error("RATE_GATE_DEFERRED: WINDOW_CAP"), { code: "RATE_GATE_DEFERRED" });
+    const h = harness({ serviceError: deferred });
+    await h.runner.runOnce(NOW);
+    const job = h.jobs.rows[0]!;
+    expect(job.status).toBe("PAUSED");
+    expect(job.pauseReason).toBe("RATE_LIMITED");
+    expect(job.nextAttemptAtMs).toBe(NOW + 60_000);
+  });
+
+  test("write-coordinator busy pauses retryably", async () => {
+    const h = harness({ serviceError: new Error("CATALOG_WRITE_BUSY: refresh owns the permit") });
+    await h.runner.runOnce(NOW);
+    expect(h.jobs.rows[0]!.status).toBe("PAUSED");
+    expect(h.jobs.rows[0]!.pauseReason).toBe("WRITE_COORDINATOR_BUSY");
+  });
+
+  test("a pre-existing cancel request finishes the job as CANCELLED before any provider call", async () => {
+    const h = harness();
+    h.jobs.enqueue({
+      runId: "run-cancel", configId: null, canonicalId: CANON, interval: "5m", kind: "MANUAL_INCREMENTAL",
+      requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    h.jobs.rows[0]!.cancelRequestedAtMs = NOW;
+    await h.runner.runOnce(NOW);
+    expect(h.calls.length).toBe(0);
+    expect(h.jobs.rows[0]!.status).toBe("CANCELLED");
+  });
+
+  test("shutdown aborts the active request and settles as INTERRUPTED", async () => {
+    const h = harness();
+    let observedSignal: AbortSignal | undefined;
+    h.runner["opts"].service.fetchOnDemand = async (_req, options) => {
+      observedSignal = options?.signal;
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () =>
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+      });
+    };
+    const running = h.runner.runOnce(NOW);
+    await Bun.sleep(10);
+    expect(observedSignal).toBeDefined();
+    await h.runner.stop();
+    await running;
+    expect(h.jobs.rows[0]!.status).toBe("INTERRUPTED");
+  });
+});

@@ -13,7 +13,12 @@ export interface CandleStore {
   getCandles(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): HistoricalCandle[];
   getCoveredTimestamps(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): number[];
   getRangeNotes(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): CandleRangeNote[];
-  upsertCandles(candles: HistoricalCandle[], options?: { refresh?: boolean }): { conflicts: number };
+  /** Counters are optional so simple test doubles still satisfy the seam; the
+   * SQLite repository reports inserted/unchanged/conflicts/refreshed. */
+  upsertCandles(
+    candles: HistoricalCandle[],
+    options?: { refresh?: boolean }
+  ): { conflicts: number; inserted?: number; unchanged?: number; refreshed?: number };
   addRangeNote(note: CandleRangeNote): void;
 }
 
@@ -68,6 +73,8 @@ export interface HistoricalFetchResult {
   unavailable: DataUnavailableReport[];
   conflicts: number;
   providersTried: ProviderId[];
+  /** Replay-safe persistence totals for this call (repository counters). */
+  persisted: { inserted: number; unchanged: number; conflicts: number; refreshed: number };
   /** G0-C #22: true when the background cycle was skipped because refresh owns
    * the write permit. No DB mutation, no success status, retry on next tick. */
   skipped?: boolean;
@@ -126,6 +133,7 @@ export class HistoricalCandleService {
     const providersTried: ProviderId[] = [];
     const unavailable: DataUnavailableReport[] = [];
     let conflicts = 0;
+    const persisted = { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 };
     const mappings = this.options.catalog
       ? await this.options.catalog.listMappingsByCanonicalId(request.canonicalId)
       : null;
@@ -231,6 +239,10 @@ export class HistoricalCandleService {
         if (inRange.length > 0) {
           const result = this.options.candles.upsertCandles(inRange);
           conflicts += result.conflicts;
+          persisted.inserted += result.inserted ?? 0;
+          persisted.unchanged += result.unchanged ?? 0;
+          persisted.conflicts += result.conflicts;
+          persisted.refreshed += result.refreshed ?? 0;
         }
         conflicts += collapsedConflicts;
         if (outcome.noData) {
@@ -285,7 +297,7 @@ export class HistoricalCandleService {
       if (last >= request.toMs) break;
       cursor = last + 1;
     }
-    return { candles, gaps, unavailable, conflicts, providersTried };
+    return { candles, gaps, unavailable, conflicts, providersTried, persisted };
   }
 
   /** User-configured synchronization reads the saved config; on-demand does not. */
@@ -295,11 +307,15 @@ export class HistoricalCandleService {
     if (this.options.writeGuard?.assertWritable("B") === "SKIP") {
       return {
         candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [],
+        persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 },
         skipped: true, reason: "CATALOG_WRITE_BUSY", retryable: true
       };
     }
     if (!config.enabled) {
-      return { candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] };
+      return {
+        candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [],
+        persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 }
+      };
     }
     const defaultFrom = this.now() - 30 * 24 * 60 * 60 * 1000;
     const defaultTo = this.now();

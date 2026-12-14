@@ -1,0 +1,319 @@
+import {
+  parseHistoricalSchedule,
+  providerPolicySchema,
+  type CandleInterval,
+  type CandleRangeRequest,
+  type HistoricalSyncConfig,
+  type ProviderId
+} from "@markethub/contracts";
+import { planHistoricalChunks, planIncrementalRange } from "./schedule";
+import type { HistoricalFetchResult } from "./service";
+
+/**
+ * One-chunk historical runner (SCHEDULER_AND_BACKFILL_PLAN §5.1/§5.5/§5.9,
+ * Phase 2 WP 2d). Per tick: recover stale leases, enqueue at most one
+ * coalesced job per due config, claim one job, execute exactly one bounded
+ * chunk, checkpoint durably, then finish or pause resumably.
+ *
+ * All seams are structural: market-core never imports the database package.
+ */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface RunnerJob {
+  runId: string;
+  configId: string | null;
+  canonicalId: string;
+  interval: string;
+  kind: "SCHEDULED_INCREMENTAL" | "MANUAL_INCREMENTAL" | "BACKFILL";
+  status: string;
+  requestedFromMs: number;
+  requestedToMs: number;
+  nextFromMs: number | null;
+  nextAttemptAtMs: number | null;
+  pauseReason: string | null;
+  cancelRequestedAtMs: number | null;
+  scheduledForMs: number | null;
+  configSnapshotJson: string;
+  createdAt: string;
+  attemptCount: number;
+}
+
+export interface RunnerEnqueueInput {
+  runId: string;
+  configId: string | null;
+  canonicalId: string;
+  interval: string;
+  kind: RunnerJob["kind"];
+  requestedFromMs: number;
+  requestedToMs: number;
+  scheduledForMs?: number | null;
+  configSnapshotJson: string;
+  now: Date;
+}
+
+export interface RunnerChunkOutcome {
+  inserted: number;
+  unchanged: number;
+  conflicts: number;
+  refreshed: number;
+}
+
+export interface RunnerJobStore {
+  enqueue(input: RunnerEnqueueInput): { job: RunnerJob; created: boolean };
+  claimDue(input: { owner: string; now: Date; leaseTtlMs?: number }): RunnerJob | null;
+  checkpoint(input: {
+    runId: string; owner: string; now: Date; nextFromMs: number; outcome: RunnerChunkOutcome;
+    providerRequests?: number; providersTriedJson?: string; unavailableJson?: string; consecutiveEmpty?: number;
+  }): boolean;
+  finish(input: {
+    runId: string; owner: string; now: Date;
+    status: "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "INTERRUPTED" | "PAUSED";
+    pauseReason?: string | null; nextAttemptAtMs?: number | null;
+    errorCode?: string | null; errorDetail?: string | null;
+  }): boolean;
+  recoverStale(now: Date): number;
+  latestForConfig(configId: string): RunnerJob | null;
+  latestFloorFor(configId: string): number | null;
+}
+
+export interface RunnerConfigSource {
+  listSyncConfigs(): HistoricalSyncConfig[];
+}
+
+export interface RunnerCandleStore {
+  getCandles(canonicalId: string, interval: CandleInterval, fromMs: number, toMs: number): Array<{ tsMs: number }>;
+}
+
+export interface RunnerHistoricalService {
+  fetchOnDemand(request: CandleRangeRequest, options?: { signal?: AbortSignal }): Promise<HistoricalFetchResult>;
+}
+
+export interface HistoricalScheduleRunnerOptions {
+  jobs: RunnerJobStore;
+  configs: RunnerConfigSource;
+  candles: RunnerCandleStore;
+  service: RunnerHistoricalService;
+  now?: () => number;
+  ownerId?: string;
+  tickIntervalMs?: number;
+  leaseTtlMs?: number;
+}
+
+export interface RunnerTickResult {
+  action: "idle" | "executed";
+  runId?: string;
+  outcome?: string;
+}
+
+export class HistoricalScheduleRunner {
+  private readonly ownerId: string;
+  private readonly now: () => number;
+  private readonly tickIntervalMs: number;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private currentRun: Promise<void> | null = null;
+  private activeController: AbortController | null = null;
+  private stopping = false;
+
+  constructor(private readonly opts: HistoricalScheduleRunnerOptions) {
+    this.ownerId = opts.ownerId ?? `scheduler-${process.pid}`;
+    this.now = opts.now ?? (() => Date.now());
+    this.tickIntervalMs = opts.tickIntervalMs ?? 30_000;
+  }
+
+  /** One small app-owned timer, unref'd, never one timer per config. */
+  start(): void {
+    if (this.timer !== null || this.stopping) return;
+    this.timer = setInterval(() => { void this.tick(); }, this.tickIntervalMs);
+    (this.timer as { unref?: () => void } | null)?.unref?.();
+  }
+
+  /** Stop the timer, abort the active request, await settlement (shutdown order). */
+  async stop(): Promise<void> {
+    this.stopping = true;
+    if (this.timer !== null) { clearInterval(this.timer); this.timer = null; }
+    this.activeController?.abort();
+    if (this.currentRun) await this.currentRun;
+  }
+
+  /** Single-flight tick used by the timer and tests. */
+  tick(): Promise<void> {
+    if (this.currentRun || this.stopping) return this.currentRun ?? Promise.resolve();
+    this.currentRun = this.runOnce()
+      .then(() => undefined, () => undefined)
+      .finally(() => { this.currentRun = null; });
+    return this.currentRun;
+  }
+
+  async runOnce(nowMs: number = this.now()): Promise<RunnerTickResult> {
+    const now = new Date(nowMs);
+    this.opts.jobs.recoverStale(now);
+    this.enqueueDue(now);
+    const job = this.opts.jobs.claimDue({ owner: this.ownerId, now, ...(this.opts.leaseTtlMs !== undefined ? { leaseTtlMs: this.opts.leaseTtlMs } : {}) });
+    if (!job) return { action: "idle" };
+    return this.execute(job, now);
+  }
+
+  /** At most one coalesced job per due config (unique scheduled occurrence). */
+  private enqueueDue(now: Date): void {
+    const nowMs = now.getTime();
+    for (const config of this.opts.configs.listSyncConfigs()) {
+      if (!config.enabled) continue;
+      const parsed = parseHistoricalSchedule(config.scheduleJson);
+      if (!parsed.ok || parsed.schedule === null) continue;
+      const cadenceMs = parsed.schedule.everyMinutes * 60_000;
+      const latest = this.opts.jobs.latestForConfig(config.id);
+      const lastMs = latest ? Date.parse(latest.createdAt) : 0;
+      if (latest && nowMs - lastMs < cadenceMs) continue; // coalesced: one per interval
+      if ((latest?.nextAttemptAtMs ?? 0) > nowMs) continue; // backoff not elapsed
+      const scheduledForMs = Math.floor(nowMs / cadenceMs) * cadenceMs;
+      this.opts.jobs.enqueue({
+        runId: crypto.randomUUID(),
+        configId: config.id,
+        canonicalId: config.canonicalId,
+        interval: config.interval,
+        kind: "SCHEDULED_INCREMENTAL",
+        requestedFromMs: 0,
+        requestedToMs: nowMs,
+        scheduledForMs,
+        configSnapshotJson: JSON.stringify(config),
+        now
+      });
+    }
+  }
+
+  private async execute(job: RunnerJob, now: Date): Promise<RunnerTickResult> {
+    const controller = new AbortController();
+    this.activeController = controller;
+    const nowMs = now.getTime();
+    const interval = job.interval as CandleInterval;
+    try {
+      if (job.cancelRequestedAtMs !== null) {
+        this.finish(job, now, "CANCELLED");
+        return { action: "executed", runId: job.runId, outcome: "CANCELLED" };
+      }
+      let config: HistoricalSyncConfig;
+      try {
+        config = JSON.parse(job.configSnapshotJson) as HistoricalSyncConfig;
+      } catch {
+        this.finish(job, now, "FAILED", { errorCode: "CONFIG_SNAPSHOT_INVALID" });
+        return { action: "executed", runId: job.runId, outcome: "CONFIG_ERROR" };
+      }
+
+      let fromMs: number;
+      let toMs: number;
+      if (job.kind === "SCHEDULED_INCREMENTAL") {
+        const plan = planIncrementalRange({
+          latestStoredMs: this.latestStoredMs(job.canonicalId, interval),
+          floorMs: job.configId ? this.opts.jobs.latestFloorFor(job.configId) : null,
+          interval,
+          nowMs
+        });
+        if (!plan.ok) {
+          if (plan.reason === "INITIAL_BACKFILL_REQUIRED") {
+            this.finish(job, now, "PAUSED", { pauseReason: "INITIAL_BACKFILL_REQUIRED" });
+            return { action: "executed", runId: job.runId, outcome: "INITIAL_BACKFILL_REQUIRED" };
+          }
+          this.finish(job, now, "SUCCEEDED");
+          return { action: "executed", runId: job.runId, outcome: "EMPTY_COMPLETED_RANGE" };
+        }
+        fromMs = plan.fromMs;
+        toMs = plan.toMs;
+      } else {
+        fromMs = job.nextFromMs ?? job.requestedFromMs;
+        toMs = job.requestedToMs;
+      }
+
+      const chunks = planHistoricalChunks(fromMs, toMs, interval);
+      if (chunks.length === 0) {
+        this.finish(job, now, "SUCCEEDED");
+        return { action: "executed", runId: job.runId, outcome: "EMPTY_RANGE" };
+      }
+      const chunk = chunks[0]!;
+      const provider = this.preferredProvider(config);
+      const request: CandleRangeRequest = {
+        canonicalId: job.canonicalId, interval,
+        fromMs: chunk.fromMs, toMs: chunk.toMs,
+        ...(provider ? { provider } : {})
+      };
+      const result = await this.opts.service.fetchOnDemand(request, { signal: controller.signal });
+
+      if (controller.signal.aborted) {
+        // Cancelled or shutting down mid-flight: no checkpoint; the confirmed
+        // cursor is unchanged and the job is resumable/cancelled explicitly.
+        this.finish(job, now, job.cancelRequestedAtMs !== null ? "CANCELLED" : "INTERRUPTED");
+        return { action: "executed", runId: job.runId, outcome: "ABORTED" };
+      }
+
+      const nextFrom = chunk.toMs + 1;
+      const checkpointed = this.opts.jobs.checkpoint({
+        runId: job.runId, owner: this.ownerId, now,
+        nextFromMs: nextFrom,
+        outcome: result.persisted,
+        providerRequests: result.providersTried.length,
+        providersTriedJson: JSON.stringify(result.providersTried),
+        unavailableJson: JSON.stringify(result.unavailable)
+      });
+      if (!checkpointed) return { action: "executed", runId: job.runId, outcome: "CHECKPOINT_REJECTED" };
+
+      if (nextFrom > toMs) {
+        this.finish(job, now, "SUCCEEDED");
+        return { action: "executed", runId: job.runId, outcome: "SUCCEEDED" };
+      }
+      this.finish(job, now, "PAUSED", { nextAttemptAtMs: nowMs + this.tickIntervalMs });
+      return { action: "executed", runId: job.runId, outcome: "PAUSED_MORE_CHUNKS" };
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      const name = (error as Error | null)?.name;
+      const message = error instanceof Error ? error.message : String(error);
+      if (name === "AbortError" || controller.signal.aborted) {
+        this.finish(job, now, job.cancelRequestedAtMs !== null ? "CANCELLED" : "INTERRUPTED");
+        return { action: "executed", runId: job.runId, outcome: "ABORTED" };
+      }
+      if (code === "RATE_GATE_DEFERRED") {
+        this.finish(job, now, "PAUSED", { pauseReason: "RATE_LIMITED", nextAttemptAtMs: nowMs + 60_000 });
+        return { action: "executed", runId: job.runId, outcome: "RATE_LIMITED" };
+      }
+      if (message.includes("CATALOG_WRITE_BUSY")) {
+        this.finish(job, now, "PAUSED", { pauseReason: "WRITE_COORDINATOR_BUSY", nextAttemptAtMs: nowMs + 2_000 });
+        return { action: "executed", runId: job.runId, outcome: "WRITE_COORDINATOR_BUSY" };
+      }
+      if (message.includes("AUTH_REQUIRED") || message.includes("TOKEN_EXPIRED")) {
+        this.finish(job, now, "PAUSED", { pauseReason: "AUTH_REQUIRED", errorCode: "AUTH_REQUIRED", errorDetail: message.slice(0, 300) });
+        return { action: "executed", runId: job.runId, outcome: "AUTH_REQUIRED" };
+      }
+      // Transient/unknown: keep the cursor and retry with capped exponential backoff.
+      const backoffMs = Math.min(2 ** Math.min(job.attemptCount, 16) * 1000, DAY_MS);
+      this.finish(job, now, "PAUSED", {
+        pauseReason: "PROVIDER_UNAVAILABLE", nextAttemptAtMs: nowMs + backoffMs,
+        errorCode: "PROVIDER_ERROR", errorDetail: message.slice(0, 300)
+      });
+      return { action: "executed", runId: job.runId, outcome: "PROVIDER_UNAVAILABLE" };
+    } finally {
+      this.activeController = null;
+    }
+  }
+
+  private finish(
+    job: RunnerJob,
+    now: Date,
+    status: "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "INTERRUPTED" | "PAUSED",
+    extra: { pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null; errorDetail?: string | null } = {}
+  ): boolean {
+    return this.opts.jobs.finish({ runId: job.runId, owner: this.ownerId, now, status, ...extra });
+  }
+
+  private latestStoredMs(canonicalId: string, interval: CandleInterval): number | null {
+    const rows = this.opts.candles.getCandles(canonicalId, interval, 0, Number.MAX_SAFE_INTEGER);
+    return rows.length > 0 ? rows[rows.length - 1]!.tsMs : null;
+  }
+
+  private preferredProvider(config: HistoricalSyncConfig): ProviderId | undefined {
+    if (!config.providerPolicyJson) return undefined;
+    try {
+      const parsed = providerPolicySchema.safeParse(JSON.parse(config.providerPolicyJson));
+      return parsed.success ? parsed.data.preferredProvider : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+}

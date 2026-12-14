@@ -370,6 +370,23 @@ export class HistoricalSyncJobRepository {
     return row ? rowFromSqlite(row) : null;
   }
 
+  /** Most recent job for one config (any status) — the due-time and backoff anchor. */
+  latestForConfig(configId: string): HistoricalSyncJobRow | null {
+    const row = this.sqlite.query(
+      "SELECT * FROM historical_sync_jobs WHERE config_id = ? ORDER BY created_at DESC, run_id DESC LIMIT 1"
+    ).get(configId) as Record<string, unknown> | null;
+    return row ? rowFromSqlite(row) : null;
+  }
+
+  /** Cursor floor for one config: max next_from_ms across its terminal jobs (never cleared). */
+  latestFloorFor(configId: string): number | null {
+    const row = this.sqlite.query(
+      `SELECT MAX(next_from_ms) AS floor FROM historical_sync_jobs
+       WHERE config_id = ? AND status IN ('SUCCEEDED','PARTIAL','FAILED','CANCELLED','INTERRUPTED')`
+    ).get(configId) as { floor: number | null } | null;
+    return row?.floor ?? null;
+  }
+
   list(options: { status?: HistoricalJobStatus; limit?: number } = {}): HistoricalSyncJobRow[] {
     const limit = Math.max(1, Math.min(options.limit ?? 50, 500));
     const rows = options.status
