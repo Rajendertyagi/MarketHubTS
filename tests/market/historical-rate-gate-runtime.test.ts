@@ -70,6 +70,49 @@ describe("request context", () => {
   });
 });
 
+describe("interactive priority with bounded aging (R6g)", () => {
+  function mutableGate(agingMs?: number) {
+    const clock = { now: NOW };
+    const store = memoryStore(emptyRateGateState(IST_DATE));
+    const order: string[] = [];
+    const fetch = createRateGatedFetch({
+      baseFetch: async (url) => { order.push(String(url)); return new Response("{}", { status: 200 }); },
+      provider: "FYERS", bucket: "data", store,
+      now: () => clock.now, istDate: () => IST_DATE, sleep: async () => {},
+      ...(agingMs !== undefined ? { agingMs } : {})
+    });
+    return { fetch, order, clock };
+  }
+
+  test("an interactive waiter is served before an earlier background waiter", async () => {
+    const g = mutableGate();
+    const first = g.fetch("http://first");
+    const background = runWithRequestContext("SCHEDULED", () => g.fetch("http://bg"));
+    const interactive = runWithRequestContext("INTERACTIVE", () => g.fetch("http://ui"));
+    await Promise.all([first, background, interactive]);
+    expect(g.order).toEqual(["http://first", "http://ui", "http://bg"]);
+  });
+
+  test("a background waiter is promoted after the aging bound", async () => {
+    const g = mutableGate(100);
+    const first = g.fetch("http://first");
+    const background = runWithRequestContext("SCHEDULED", () => g.fetch("http://bg"));
+    g.clock.now = NOW + 100; // aged before the first request releases
+    const interactive = runWithRequestContext("INTERACTIVE", () => g.fetch("http://ui"));
+    await Promise.all([first, background, interactive]);
+    expect(g.order).toEqual(["http://first", "http://bg", "http://ui"]);
+  });
+
+  test("FIFO within the same class", async () => {
+    const g = mutableGate();
+    const first = g.fetch("http://first");
+    const a = runWithRequestContext("SCHEDULED", () => g.fetch("http://a"));
+    const b = runWithRequestContext("SCHEDULED", () => g.fetch("http://b"));
+    await Promise.all([first, a, b]);
+    expect(g.order).toEqual(["http://first", "http://a", "http://b"]);
+  });
+});
+
 describe("gated fetch", () => {
   test("records every physical request in the shared windows", async () => {
     const store = memoryStore(emptyRateGateState(IST_DATE));

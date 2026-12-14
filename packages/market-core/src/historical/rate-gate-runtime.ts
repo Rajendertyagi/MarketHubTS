@@ -55,6 +55,8 @@ export interface RateGatedFetchOptions {
   now?: () => number;
   istDate?: () => string;
   sleep?: (ms: number) => Promise<void>;
+  /** Bounded aging before a background waiter is promoted (default 60 s). */
+  agingMs?: number;
 }
 
 export type RateGatedFetch = FetchLike & {
@@ -74,15 +76,36 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   // Interactive counts that could not be persisted while the permit was busy.
   let pendingInteractive = 0;
-  // Per-bucket serialization: assess → wait → re-assess → record must be
-  // atomic across concurrent callers of the ONE shared gate instance.
-  const locks = new Map<string, Promise<void>>();
-  const withBucketLock = <T>(fn: () => Promise<T>): Promise<T> => {
-    const key = options.bucket;
-    const prev = locks.get(key) ?? Promise.resolve();
-    const next = prev.then(fn, fn);
-    locks.set(key, next.then(() => undefined, () => undefined));
-    return next;
+  // Per-bucket admission queue: interactive requests are served first, but a
+  // background waiter is promoted after bounded aging so it cannot starve
+  // (R6g, mandatory Phase 4 gate).
+  interface Waiter { context: RequestContext; enqueuedAtMs: number; resolve: () => void }
+  const queues = new Map<string, Waiter[]>();
+  const active = new Set<string>();
+  const agingMs = options.agingMs ?? 60_000;
+  const acquire = (key: string, context: RequestContext): Promise<void> => {
+    const queue = queues.get(key) ?? [];
+    queues.set(key, queue);
+    if (!active.has(key) && queue.length === 0) {
+      active.add(key);
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      queue.push({ context, enqueuedAtMs: now(), resolve });
+    });
+  };
+  const release = (key: string): void => {
+    active.delete(key);
+    const queue = queues.get(key);
+    if (!queue || queue.length === 0) return;
+    const at = now();
+    // Aged background waiter first; otherwise the earliest interactive one.
+    let index = queue.findIndex((w) => w.context !== "INTERACTIVE" && at - w.enqueuedAtMs >= agingMs);
+    if (index < 0) index = queue.findIndex((w) => w.context === "INTERACTIVE");
+    if (index < 0) index = 0; // FIFO among same class
+    const [next] = queue.splice(index, 1);
+    active.add(key);
+    next!.resolve();
   };
   const maxEntries = (limits.maxRequestsPerWindow ?? 500) + 1;
 
@@ -109,22 +132,28 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
     if (options.store.save(next)) pendingInteractive = 0;
   };
 
-  const gated: FetchLike = (url, init, timeoutMs) => withBucketLock(async () => {
-    flushPending();
+  const gated: FetchLike = async (url, init, timeoutMs) => {
     const context: RequestContext = currentRequestContext() ?? "SCHEDULED";
-    const decision = assessRateGate(loadState(), {
-      context, bucket: options.bucket, nowMs: now(), istDate: istDate(), limits
-    });
-    if (!decision.admit) throw new RateGateDeferredError(decision.reason);
-    if (decision.waitMs > 0) await sleep(decision.waitMs);
-    // The bucket lock guarantees no other caller of this instance recorded
-    // during the wait, so admission stands without a second assessment.
-    const next = recordRateGateRequest(loadState(), { context, bucket: options.bucket, nowMs: now() });
-    if (!options.store.save(boundState(next))) {
-      if (context === "INTERACTIVE") pendingInteractive++;
-      else throw new RateGateDeferredError("STATE_WRITE_BUSY");
+    const key = options.bucket;
+    await acquire(key, context);
+    try {
+      flushPending();
+      const decision = assessRateGate(loadState(), {
+        context, bucket: key, nowMs: now(), istDate: istDate(), limits
+      });
+      if (!decision.admit) throw new RateGateDeferredError(decision.reason);
+      if (decision.waitMs > 0) await sleep(decision.waitMs);
+      // Admission is exclusive for this bucket, so no other caller of this
+      // instance recorded during the wait; admission stands without re-assessment.
+      const next = recordRateGateRequest(loadState(), { context, bucket: key, nowMs: now() });
+      if (!options.store.save(boundState(next))) {
+        if (context === "INTERACTIVE") pendingInteractive++;
+        else throw new RateGateDeferredError("STATE_WRITE_BUSY");
+      }
+      return await options.baseFetch(url, init, timeoutMs);
+    } finally {
+      release(key);
     }
-    return options.baseFetch(url, init, timeoutMs);
-  });
+  };
   return Object.assign(gated, { flushPending });
 }
