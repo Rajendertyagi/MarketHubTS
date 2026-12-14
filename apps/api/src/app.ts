@@ -15,7 +15,7 @@ import {
   type ReadinessStatus
 } from "@markethub/contracts";
 import {
-  AppSettings, CandleRepository, SnapshotRepository, SqliteCatalogRepository, McpActivityRepository, checkDatabase, type DatabaseHandle
+  AppSettings, CandleRepository, SnapshotRepository, SqliteCatalogRepository, McpActivityRepository, HistoricalSyncJobRepository, checkDatabase, type DatabaseHandle
 } from "@markethub/database";
 import { nowIso } from "@markethub/shared";
 import type { AppConfig } from "@markethub/config";
@@ -249,9 +249,10 @@ export function createApp(deps: AppDependencies) {
   // M6-C: construct the activity repository once, before any route that needs
   // it, so default composition and injected composition share the same instance.
   const activityRepo = deps.activityRepo ?? new McpActivityRepository(deps.db.db, deps.db.sqlite, deps.writeGuard);
+  const historicalJobRepo = new HistoricalSyncJobRepository(deps.db.db, deps.db.sqlite);
   registerHistoricalRoutes(app, {
     service: historicalService, candles: candleRepo, snapshots: snapshotRepo, settings: appSettings,
-    activities: activityRepo, writeGuard: deps.writeGuard
+    activities: activityRepo, jobs: historicalJobRepo, catalog: catalogRepo, writeGuard: deps.writeGuard
   });
   registerSnapshotRoutes(app, { service: snapshotService, snapshots: snapshotRepo, writeGuard: deps.writeGuard });
 

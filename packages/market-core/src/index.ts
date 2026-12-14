@@ -80,6 +80,8 @@ export {
   planIncrementalRange
 } from "./historical/schedule";
 export type { IncrementalRangeInput, IncrementalRangePlan } from "./historical/schedule";
+export { PROVIDER_HISTORY_AVAILABILITY, previewBackfill } from "./historical/backfill";
+export type { BackfillPreview, BackfillPreviewInput, ProviderAvailability } from "./historical/backfill";
 export {
   FYERS_RATE_GATE_LIMITS,
   UPSTOX_RATE_GATE_LIMITS,

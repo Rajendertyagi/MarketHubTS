@@ -583,3 +583,104 @@ describe("WP6A — retention cleanup behavior", () => {
     } finally { h.cleanup(); }
   });
 });
+
+describe("Phase 3 backfill job routes", () => {
+  function makeApp() {
+    const dir = mkdtempSync(join(tmpdir(), "mh-backfill-routes-"));
+    const db = openDatabase({ dbPath: join(dir, "jobs.sqlite"), migrate: true });
+    resetConfigCache();
+    const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: db.path } });
+    const catalogRepo = {
+      listMappingsByCanonicalId: async (canonicalId: string) => canonicalId === CANON
+        ? [{ provider: "UPSTOX", canonicalId: CANON, nativeIdentifier: "NSE_EQ|INE002A01018", status: "ACTIVE" }]
+        : []
+    } as any;
+    const app = createApp({
+      config, db, logger: createLogger("error"), startedAt: Date.now(), catalogRepo
+    });
+    return { app, db, dir };
+  }
+  const localEnv = { requestIP: () => ({ address: "127.0.0.1" }) };
+  const remoteEnv = { requestIP: () => ({ address: "10.0.0.9" }) };
+  const jsonPost = (app: ReturnType<typeof createApp>, path: string, body: unknown, env = localEnv) => app.request(path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  }, env);
+  const range = {
+    canonicalId: CANON, interval: "5m",
+    fromMs: Date.parse("2026-10-01T00:00:00Z"), toMs: Date.parse("2026-12-01T00:00:00Z")
+  };
+
+  test("backfill preview estimates chunks and eligible providers without creating a job", async () => {
+    const h = makeApp();
+    try {
+      const res = await jsonPost(h.app, "/api/historical/jobs/backfill/preview", range);
+      expect(res.status).toBe(200);
+      const body = await json(res);
+      expect(body.ok).toBe(true);
+      expect(body.providers).toEqual(["UPSTOX"]);
+      expect(body.chunkCount).toBeGreaterThan(1);
+      const jobs = await json(await h.app.request("/api/historical/jobs", {}, localEnv));
+      expect(jobs.jobs).toEqual([]); // preview creates nothing
+    } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
+  });
+
+  test("start enqueues a BACKFILL job that can be read, cancelled and not resumed", async () => {
+    const h = makeApp();
+    try {
+      const res = await jsonPost(h.app, "/api/historical/jobs/backfill", range);
+      expect(res.status).toBe(202);
+      const { job } = await json(res);
+      expect(job.kind).toBe("BACKFILL");
+      expect(job.status).toBe("QUEUED");
+      expect(job.requestedFromMs).toBe(range.fromMs);
+      const read = await json(await h.app.request(`/api/historical/jobs/${job.runId}`, {}, localEnv));
+      expect(read.job.runId).toBe(job.runId);
+      const cancel = await json(await jsonPost(h.app, `/api/historical/jobs/${job.runId}/cancel`, {}));
+      expect(cancel.ok).toBe(true);
+      expect(cancel.job.status).toBe("CANCELLED");
+      const resumeRes = await jsonPost(h.app, `/api/historical/jobs/${job.runId}/resume`, {});
+      expect(resumeRes.status).toBe(404); // terminal
+    } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
+  });
+
+  test("start refuses with 409 when no provider can serve the instrument", async () => {
+    const h = makeApp();
+    try {
+      const res = await jsonPost(h.app, "/api/historical/jobs/backfill", { ...range, canonicalId: "v1|NSE|EQ|EQ|CODE:NOPE" });
+      expect(res.status).toBe(409);
+      const body = await json(res);
+      expect(body.ok).toBe(false);
+      expect(body.reason).toBe("NO_ELIGIBLE_PROVIDER");
+    } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
+  });
+
+  test("backfill start is local-owner only", async () => {
+    const h = makeApp();
+    try {
+      const res = await jsonPost(h.app, "/api/historical/jobs/backfill", range, remoteEnv);
+      expect(res.status).toBe(403);
+    } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
+  });
+
+  test("schedule editor validates {everyMinutes} and stores null as unscheduled", async () => {
+    const h = makeApp();
+    try {
+      const created = await jsonPost(h.app, "/api/historical/sync-configs", {
+        id: "cfg-s", canonicalId: CANON, interval: "5m", enabled: true,
+        dateRangeJson: null, scheduleJson: null, providerPolicyJson: null,
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+      });
+      expect(created.status).toBe(200);
+      const config = (await json(created)).config;
+      const put = (scheduleJson: string | null) => h.app.request(`/api/historical/sync-configs/cfg-s`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...config, scheduleJson })
+      }, localEnv);
+      expect((await put('{"everyMinutes":15}')).status).toBe(200);
+      const invalid = await put('{"everyMinutes":2}');
+      expect(invalid.status).toBe(400);
+      expect((await json(invalid)).message).toContain("everyMinutes");
+      expect((await json(await put(null))).config.scheduleJson).toBeNull();
+    } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
+  });
+});

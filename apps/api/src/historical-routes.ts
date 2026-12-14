@@ -1,22 +1,38 @@
 import type { Hono } from "hono";
 import {
   apiErrorSchema,
+  backfillRequestSchema,
   candleGapSchema,
   candleRangeNoteSchema,
   candleRangeRequestSchema,
   historicalCandleSchema,
   historicalSyncConfigSchema,
+  historicalSyncJobViewSchema,
+  istDateString,
+  parseHistoricalSchedule,
   retentionCleanupResultSchema,
   retentionSettingsSchema,
   retentionSettingsViewSchema,
+  type BackfillRequest,
   type CandleRangeRequest,
+  type HistoricalSyncConfig,
+  type ProviderId,
   type RetentionCleanupResult as RetentionCleanupResultContract
 } from "@markethub/contracts";
-import type { HistoricalCandleService } from "@markethub/market-core";
-import { runWithRequestContext } from "@markethub/market-core";
-import type { AppSettings, CandleRepository, SnapshotRepository, McpActivityRepository } from "@markethub/database";
+import type { CatalogRepository, HistoricalCandleService } from "@markethub/market-core";
+import {
+  parseRateGateState,
+  previewBackfill,
+  rateGateLimitsFor,
+  runWithRequestContext
+} from "@markethub/market-core";
+import type {
+  AppSettings, CandleRepository, HistoricalSyncJobRepository, HistoricalSyncJobRow,
+  SnapshotRepository, McpActivityRepository
+} from "@markethub/database";
 import { isLocalPeer } from "./lib/net";
 import { runInteractiveWrite, writeBusyResponse, type ApiWriteGuard } from "./catalog-write-coordinator";
+import { rateGateStateKey } from "./rate-gate-store";
 
 export interface HistoricalRouteDependencies {
   service: HistoricalCandleService;
@@ -24,8 +40,13 @@ export interface HistoricalRouteDependencies {
   snapshots: SnapshotRepository;
   settings: AppSettings;
   activities?: McpActivityRepository;
+  /** Durable job records and the backfill operations surface (Phase 3). */
+  jobs?: HistoricalSyncJobRepository;
+  /** Canonical catalog for backfill preview eligibility. */
+  catalog?: CatalogRepository;
   /** G0-C: injected write coordinator for fail-fast interactive writes. */
   writeGuard?: ApiWriteGuard | undefined;
+  now?: () => number;
 }
 
 /** Kept as a public alias so existing consumers do not break; the shape is contract-owned. */
@@ -72,6 +93,18 @@ function parseRange(c: { req: { query: (key: string) => string | undefined } }):
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs > toMs) return null;
   const parsed = candleRangeRequestSchema.safeParse({ canonicalId, interval, fromMs, toMs });
   return parsed.success ? parsed.data as CandleRangeRequest : null;
+}
+
+/** Today's persisted backfill attempts (max across provider gate states); corrupt state fails closed. */
+function readBackfillAttempts(settings: AppSettings, nowMs: number): number | { error: string } {
+  try {
+    const date = istDateString(nowMs);
+    const fyers = parseRateGateState(settings.getMeta(rateGateStateKey("FYERS")), date);
+    const upstox = parseRateGateState(settings.getMeta(rateGateStateKey("UPSTOX")), date);
+    return Math.max(fyers.day.backfillAttempts, upstox.day.backfillAttempts);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /** Cached historical reads, sync config CRUD and validated retention. No market logic here. */
@@ -148,6 +181,135 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     if (busy) return busy;
     deps.candles.deleteSyncConfig(c.req.param("id"));
     return c.json({ ok: true });
+  });
+
+  // --- Schedule editor (PUT; scheduleJson validated, null = unscheduled) ---
+  app.put("/api/historical/sync-configs/:id", async (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Configuration is local-owner only" }), 403);
+    }
+    const parsed = historicalSyncConfigSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success || parsed.data.id !== c.req.param("id")) {
+      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Invalid sync config" }), 400);
+    }
+    const schedule = parseHistoricalSchedule(parsed.data.scheduleJson);
+    if (!schedule.ok) {
+      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: schedule.error }), 400);
+    }
+    const busy = writeBusyResponse(deps.writeGuard);
+    if (busy) return busy;
+    const stored = deps.candles.putSyncConfig(parsed.data);
+    return c.json({ config: historicalSyncConfigSchema.parse(stored) });
+  });
+
+  // --- Historical jobs (Phase 3): backfill preview/start, status, cancel/resume ---
+  const now = deps.now ?? (() => Date.now());
+  const toJobView = (row: HistoricalSyncJobRow) => historicalSyncJobViewSchema.parse({
+    runId: row.runId, configId: row.configId, canonicalId: row.canonicalId,
+    interval: row.interval, kind: row.kind, status: row.status,
+    requestedFromMs: row.requestedFromMs, requestedToMs: row.requestedToMs,
+    nextFromMs: row.nextFromMs, nextAttemptAtMs: row.nextAttemptAtMs,
+    pauseReason: row.pauseReason, scheduledForMs: row.scheduledForMs,
+    attemptCount: row.attemptCount, providerRequests: row.providerRequests,
+    candlesInserted: row.candlesInserted, candlesUnchanged: row.candlesUnchanged,
+    conflicts: row.conflicts, candlesRefreshed: row.candlesRefreshed,
+    lastErrorCode: row.lastErrorCode, lastErrorDetail: row.lastErrorDetail,
+    createdAt: row.createdAt, startedAt: row.startedAt, finishedAt: row.finishedAt,
+    updatedAt: row.updatedAt
+  });
+
+  app.get("/api/historical/jobs", (c) => {
+    if (!deps.jobs) return c.json(apiErrorSchema.parse({ error: "unavailable", message: "Job records unavailable" }), 503);
+    const limit = Number(c.req.query("limit") ?? 50);
+    const jobs = deps.jobs.list({ limit: Number.isFinite(limit) ? limit : 50 }).map(toJobView);
+    return c.json({ jobs });
+  });
+
+  app.get("/api/historical/jobs/:runId", (c) => {
+    if (!deps.jobs) return c.json(apiErrorSchema.parse({ error: "unavailable", message: "Job records unavailable" }), 503);
+    const row = deps.jobs.get(c.req.param("runId"));
+    if (!row) return c.json(apiErrorSchema.parse({ error: "not_found", message: "Job not found" }), 404);
+    return c.json({ job: toJobView(row) });
+  });
+
+  /** Shared preview computation (read-only: no provider call, no write). */
+  const previewFor = async (request: BackfillRequest) => {
+    if (!deps.jobs || !deps.catalog) return { error: "unavailable" as const };
+    const attempts = readBackfillAttempts(deps.settings, now());
+    if (typeof attempts !== "number") return { error: "rate_gate_state_corrupt" as const };
+    const mappings = await deps.catalog.listMappingsByCanonicalId(request.canonicalId);
+    return {
+      preview: previewBackfill({
+        request, mappings, nowMs: now(), backfillAttemptsToday: attempts,
+        limits: { FYERS: rateGateLimitsFor("FYERS"), UPSTOX: rateGateLimitsFor("UPSTOX") }
+      })
+    };
+  };
+
+  app.post("/api/historical/jobs/backfill/preview", async (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Backfill is local-owner only" }), 403);
+    }
+    const parsed = backfillRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Invalid backfill request" }), 400);
+    const outcome = await previewFor(parsed.data);
+    if ("error" in outcome) {
+      return c.json(apiErrorSchema.parse({ error: outcome.error, message: "Backfill preview unavailable" }), 503);
+    }
+    return c.json(outcome.preview);
+  });
+
+  app.post("/api/historical/jobs/backfill", async (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Backfill is local-owner only" }), 403);
+    }
+    const parsed = backfillRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Invalid backfill request" }), 400);
+    const outcome = await previewFor(parsed.data);
+    if ("error" in outcome) {
+      return c.json(apiErrorSchema.parse({ error: outcome.error, message: "Backfill preview unavailable" }), 503);
+    }
+    if (!outcome.preview.ok) {
+      // No job is created for an invalid/unserviceable/capped request.
+      return c.json(outcome.preview, 409);
+    }
+    const at = new Date(now());
+    const snapshot: HistoricalSyncConfig = {
+      id: "backfill", canonicalId: parsed.data.canonicalId, interval: parsed.data.interval, enabled: true,
+      dateRangeJson: JSON.stringify({ from: new Date(parsed.data.fromMs).toISOString(), to: new Date(parsed.data.toMs).toISOString() }),
+      scheduleJson: null,
+      providerPolicyJson: parsed.data.provider ? JSON.stringify({ preferredProvider: parsed.data.provider }) : null,
+      createdAt: at.toISOString(), updatedAt: at.toISOString()
+    };
+    const { job } = deps.jobs!.enqueue({
+      runId: crypto.randomUUID(), configId: null, canonicalId: parsed.data.canonicalId,
+      interval: parsed.data.interval, kind: "BACKFILL",
+      requestedFromMs: parsed.data.fromMs, requestedToMs: parsed.data.toMs,
+      scheduledForMs: null, configSnapshotJson: JSON.stringify(snapshot), now: at
+    });
+    return c.json({ job: toJobView(job), preview: outcome.preview }, 202);
+  });
+
+  app.post("/api/historical/jobs/:runId/cancel", (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Job control is local-owner only" }), 403);
+    }
+    if (!deps.jobs) return c.json(apiErrorSchema.parse({ error: "unavailable", message: "Job records unavailable" }), 503);
+    if (!deps.jobs.cancel(c.req.param("runId"), new Date(now()))) {
+      return c.json(apiErrorSchema.parse({ error: "not_found", message: "Job not found or already finished" }), 404);
+    }
+    return c.json({ ok: true, job: toJobView(deps.jobs.get(c.req.param("runId"))!) });
+  });
+
+  app.post("/api/historical/jobs/:runId/resume", (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Job control is local-owner only" }), 403);
+    }
+    if (!deps.jobs) return c.json(apiErrorSchema.parse({ error: "unavailable", message: "Job records unavailable" }), 503);
+    if (!deps.jobs.resume(c.req.param("runId"), new Date(now()))) {
+      return c.json(apiErrorSchema.parse({ error: "not_found", message: "Job not found or not resumable" }), 404);
+    }
+    return c.json({ ok: true, job: toJobView(deps.jobs.get(c.req.param("runId"))!) });
   });
 
   // --- Retention (validated app_meta, covers both CANDLE and SNAPSHOT classes) ---
