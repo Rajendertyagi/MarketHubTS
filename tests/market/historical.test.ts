@@ -247,6 +247,56 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  test("a busy write permit propagates instead of becoming a provider report", async () => {
+    const p = new FakeProvider("FYERS", [candle(Date.parse("2026-01-05T00:00:00Z"), 100)]);
+    const h = harness([p]);
+    const original = h.candles.upsertCandles.bind(h.candles);
+    try {
+      h.candles.upsertCandles = (() => {
+        throw Object.assign(new Error("Catalog refresh owns the database write lock; retry shortly"), { code: "CATALOG_WRITE_BUSY" });
+      }) as typeof h.candles.upsertCandles;
+      await expect(h.service.fetchOnDemand(request())).rejects.toMatchObject({ code: "CATALOG_WRITE_BUSY" });
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0); // not negative-cached
+    } finally {
+      h.candles.upsertCandles = original;
+      closeDatabaseHandle(h.handle);
+      removeTempDir(h.dir);
+    }
+  });
+
+  test("auth failures set a typed authRequired flag (not a silent no-data result)", async () => {
+    const expiring: HistoricalProvider = {
+      id: "FYERS",
+      async fetchCandles() { throw new Error("FYERS_TOKEN_EXPIRED: FYERS access token expired (daily 06:30 IST)"); }
+    };
+    const h = harness([expiring]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.authRequired).toBe(true);
+      expect(result.candles.length).toBe(0);
+      // Not persisted as a permanent UNAVAILABLE note (REQUEST_ERROR only).
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("a provider timeout (AbortError without caller abort) falls through, not cancels the request", async () => {
+    const timingOut: HistoricalProvider = {
+      id: "FYERS",
+      async fetchCandles() { throw Object.assign(new Error("The operation was aborted"), { name: "AbortError" }); }
+    };
+    let upstoxCalls = 0;
+    const upstox: HistoricalProvider = {
+      id: "UPSTOX",
+      async fetchCandles() { upstoxCalls++; return { candles: [candle(Date.parse("2026-01-05T00:00:00Z"), 100, "UPSTOX")] }; }
+    };
+    const h = harness([timingOut, upstox]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(upstoxCalls).toBe(1); // fallback proceeded
+      expect(result.candles.length).toBe(1);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("alternate provider fills a gap; original UNAVAILABLE note retained; no overwrite", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");
@@ -448,7 +498,7 @@ describe("HistoricalCandleService", () => {
     try {
       const config: HistoricalSyncConfig = {
         id: "cfg-1", canonicalId: CANON, interval: "1D", enabled: true,
-        dateRangeJson: null,
+        dateRangeJson: JSON.stringify({ from: "2026-01-01T00:00:00.000Z", to: "2026-01-31T00:00:00.000Z" }),
         providerPolicyJson: JSON.stringify({ preferredProvider: "FYERS" }),
         scheduleJson: null,
         createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z"
@@ -459,7 +509,7 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
-  test("runSync rejects invalid parsed date bounds instead of propagating NaN", async () => {
+  test("runSync refuses without explicit bounds instead of an implicit 30-day range", async () => {
     const p = new FakeProvider("UPSTOX", [candle(Date.parse("2026-01-05T00:00:00Z"), 100)]);
     const h = harness([p]);
     try {
@@ -469,12 +519,11 @@ describe("HistoricalCandleService", () => {
         scheduleJson: null, providerPolicyJson: null,
         createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z"
       };
-      await h.service.runSync(config);
-      expect(p.calls.length).toBe(1);
-      const sent = p.calls[0]!;
-      expect(Number.isFinite(sent.fromMs)).toBe(true);
-      expect(Number.isFinite(sent.toMs)).toBe(true);
-      expect(sent.fromMs).toBeLessThanOrEqual(sent.toMs);
+      const result = await h.service.runSync(config);
+      expect(result.skipped).toBe(true);
+      expect(result.reason).toBe("INITIAL_BACKFILL_REQUIRED");
+      expect(result.retryable).toBe(false);
+      expect(p.calls.length).toBe(0); // no invented range reached the provider
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 

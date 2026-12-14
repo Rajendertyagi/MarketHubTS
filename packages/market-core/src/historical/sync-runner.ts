@@ -34,6 +34,7 @@ export interface RunnerJob {
   cancelRequestedAtMs: number | null;
   scheduledForMs: number | null;
   configSnapshotJson: string;
+  consecutiveEmpty: number;
   createdAt: string;
   attemptCount: number;
 }
@@ -70,10 +71,15 @@ export interface RunnerJobStore {
     status: "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "INTERRUPTED" | "PAUSED";
     pauseReason?: string | null; nextAttemptAtMs?: number | null;
     errorCode?: string | null; errorDetail?: string | null;
+    consecutiveEmpty?: number;
   }): boolean;
   recoverStale(now: Date): number;
   latestForConfig(configId: string): RunnerJob | null;
   latestFloorFor(configId: string): number | null;
+  /** Extend the lease for the current owner (optional seam for simple stores). */
+  heartbeat?(runId: string, owner: string, now: Date): boolean;
+  /** Re-read a job (used to observe a durable cancel request mid-flight). */
+  get?(runId: string): RunnerJob | null;
 }
 
 export interface RunnerConfigSource {
@@ -82,6 +88,9 @@ export interface RunnerConfigSource {
 
 export interface RunnerCandleStore {
   getCandles(canonicalId: string, interval: CandleInterval, fromMs: number, toMs: number): Array<{ tsMs: number }>;
+  /** Latest stored candle start (indexed ORDER BY ts DESC LIMIT 1). When absent,
+   * the runner pages getCandles to the end. */
+  getLatestCandleTs?(canonicalId: string, interval: CandleInterval): number | null;
 }
 
 export interface RunnerHistoricalService {
@@ -235,13 +244,39 @@ export class HistoricalScheduleRunner {
         fromMs: chunk.fromMs, toMs: chunk.toMs,
         ...(provider ? { provider } : {})
       };
+      this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
       const result = await this.opts.service.fetchOnDemand(request, { signal: controller.signal });
+      this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
 
-      if (controller.signal.aborted) {
+      // A durable cancel request can land mid-flight: re-read it and never
+      // checkpoint/succeed after the owner asked to cancel.
+      const fresh = this.opts.jobs.get?.(job.runId) ?? job;
+      if (controller.signal.aborted || fresh.cancelRequestedAtMs !== null) {
         // Cancelled or shutting down mid-flight: no checkpoint; the confirmed
         // cursor is unchanged and the job is resumable/cancelled explicitly.
-        this.finish(job, now, job.cancelRequestedAtMs !== null ? "CANCELLED" : "INTERRUPTED");
+        this.finish(job, now, fresh.cancelRequestedAtMs !== null ? "CANCELLED" : "INTERRUPTED");
         return { action: "executed", runId: job.runId, outcome: "ABORTED" };
+      }
+
+      if (result.authRequired === true && result.candles.length === 0) {
+        this.finish(job, now, "PAUSED", { pauseReason: "AUTH_REQUIRED", errorCode: "AUTH_REQUIRED" });
+        return { action: "executed", runId: job.runId, outcome: "AUTH_REQUIRED" };
+      }
+
+      // Empty response without an explicit no_data: never checkpoint it as
+      // progress; back off durably and pause after repeated empties (§5.15).
+      const empty = result.candles.length === 0 &&
+        result.persisted.inserted === 0 && result.persisted.unchanged === 0;
+      const noData = result.unavailable.some((u) => u.reasonCode === "NO_DATA");
+      if (empty && !noData) {
+        const consecutive = job.consecutiveEmpty + 1;
+        const capped = consecutive >= 5;
+        this.finish(job, now, "PAUSED", {
+          pauseReason: "PROVIDER_EMPTY",
+          consecutiveEmpty: consecutive,
+          ...(capped ? {} : { nextAttemptAtMs: nowMs + Math.min(60_000 * 2 ** (consecutive - 1), DAY_MS) })
+        });
+        return { action: "executed", runId: job.runId, outcome: "PROVIDER_EMPTY" };
       }
 
       const nextFrom = chunk.toMs + 1;
@@ -251,9 +286,13 @@ export class HistoricalScheduleRunner {
         outcome: result.persisted,
         providerRequests: result.providersTried.length,
         providersTriedJson: JSON.stringify(result.providersTried),
-        unavailableJson: JSON.stringify(result.unavailable)
+        unavailableJson: JSON.stringify(result.unavailable),
+        consecutiveEmpty: 0
       });
-      if (!checkpointed) return { action: "executed", runId: job.runId, outcome: "CHECKPOINT_REJECTED" };
+      if (!checkpointed) {
+        this.finish(job, now, "PAUSED", { pauseReason: "WRITE_COORDINATOR_BUSY", nextAttemptAtMs: nowMs + 2_000 });
+        return { action: "executed", runId: job.runId, outcome: "CHECKPOINT_REJECTED" };
+      }
 
       if (nextFrom > toMs) {
         this.finish(job, now, "SUCCEEDED");
@@ -273,7 +312,7 @@ export class HistoricalScheduleRunner {
         this.finish(job, now, "PAUSED", { pauseReason: "RATE_LIMITED", nextAttemptAtMs: nowMs + 60_000 });
         return { action: "executed", runId: job.runId, outcome: "RATE_LIMITED" };
       }
-      if (message.includes("CATALOG_WRITE_BUSY")) {
+      if (code === "CATALOG_WRITE_BUSY" || message.includes("CATALOG_WRITE_BUSY")) {
         this.finish(job, now, "PAUSED", { pauseReason: "WRITE_COORDINATOR_BUSY", nextAttemptAtMs: nowMs + 2_000 });
         return { action: "executed", runId: job.runId, outcome: "WRITE_COORDINATOR_BUSY" };
       }
@@ -297,14 +336,25 @@ export class HistoricalScheduleRunner {
     job: RunnerJob,
     now: Date,
     status: "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "INTERRUPTED" | "PAUSED",
-    extra: { pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null; errorDetail?: string | null } = {}
+    extra: { pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null; errorDetail?: string | null; consecutiveEmpty?: number } = {}
   ): boolean {
     return this.opts.jobs.finish({ runId: job.runId, owner: this.ownerId, now, status, ...extra });
   }
 
   private latestStoredMs(canonicalId: string, interval: CandleInterval): number | null {
-    const rows = this.opts.candles.getCandles(canonicalId, interval, 0, Number.MAX_SAFE_INTEGER);
-    return rows.length > 0 ? rows[rows.length - 1]!.tsMs : null;
+    const latest = this.opts.candles.getLatestCandleTs?.(canonicalId, interval);
+    if (latest !== undefined) return latest;
+    // Fallback: page to the end (bounded pages), never assume the first page
+    // is the latest (the store returns ascending, capped pages).
+    let cursor = 0;
+    let last: number | null = null;
+    for (;;) {
+      const page = this.opts.candles.getCandles(canonicalId, interval, cursor, Number.MAX_SAFE_INTEGER);
+      if (page.length === 0) break;
+      last = page[page.length - 1]!.tsMs;
+      cursor = last + 1;
+    }
+    return last;
   }
 
   private preferredProvider(config: HistoricalSyncConfig): ProviderId | undefined {

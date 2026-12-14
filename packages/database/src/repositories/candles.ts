@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
 import type { Database } from "bun:sqlite";
 import type {
   CandleRangeNote,
@@ -169,8 +169,7 @@ export class CandleRepository {
   }
 
   /** Covered timestamps are derived from actual stored rows — never a fictional coverage claim. */
-  getCoveredTimestamps(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): number[] {
-    const rows = this.db.select({ tsMs: historicalCandles.tsMs }).from(historicalCandles).where(
+  getCoveredTimestamps(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): number[] {    const rows = this.db.select({ tsMs: historicalCandles.tsMs }).from(historicalCandles).where(
       and(
         eq(historicalCandles.canonicalId, canonicalId),
         eq(historicalCandles.interval, interval),
@@ -179,6 +178,14 @@ export class CandleRepository {
       )
     ).orderBy(asc(historicalCandles.tsMs)).all();
     return rows.map((r) => r.tsMs);
+  }
+
+  /** Latest stored candle start for an instrument/interval (indexed ORDER BY ts DESC LIMIT 1). */
+  getLatestCandleTs(canonicalId: string, interval: HistoricalCandle["interval"]): number | null {
+    const row = this.db.select({ tsMs: historicalCandles.tsMs }).from(historicalCandles).where(
+      and(eq(historicalCandles.canonicalId, canonicalId), eq(historicalCandles.interval, interval))
+    ).orderBy(desc(historicalCandles.tsMs)).limit(1).get();
+    return row?.tsMs ?? null;
   }
 
   addRangeNote(note: CandleRangeNote): void {

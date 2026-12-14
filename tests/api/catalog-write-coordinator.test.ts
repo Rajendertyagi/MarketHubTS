@@ -356,7 +356,8 @@ describe("G0-C background skip (§7 #22/#26)", () => {
       });
       const config = {
         id: "c1", canonicalId: "NSE:TEST", interval: "1d", enabled: true,
-        dateRangeJson: null, scheduleJson: null, providerPolicyJson: null,
+        dateRangeJson: JSON.stringify({ from: "2026-01-01T00:00:00.000Z", to: "2026-01-05T00:00:00.000Z" }),
+        scheduleJson: null, providerPolicyJson: null,
         createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
       } as any;
 

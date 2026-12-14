@@ -15,6 +15,7 @@ const MIN = 60_000;
 
 class MemoryJobStore implements RunnerJobStore {
   rows: RunnerJob[] = [];
+  heartbeats: string[] = [];
   enqueue(input: RunnerEnqueueInput): { job: RunnerJob; created: boolean } {
     const existing = this.rows.find((r) => r.configId === input.configId && r.scheduledForMs === input.scheduledForMs && input.scheduledForMs !== null);
     if (existing) return { job: existing, created: false };
@@ -23,7 +24,7 @@ class MemoryJobStore implements RunnerJobStore {
       kind: input.kind, status: "QUEUED", requestedFromMs: input.requestedFromMs, requestedToMs: input.requestedToMs,
       nextFromMs: input.requestedFromMs || null, nextAttemptAtMs: null, pauseReason: null,
       cancelRequestedAtMs: null, scheduledForMs: input.scheduledForMs ?? null,
-      configSnapshotJson: input.configSnapshotJson,
+      configSnapshotJson: input.configSnapshotJson, consecutiveEmpty: 0,
       createdAt: input.now.toISOString(), attemptCount: 0
     };
     this.rows.push(job);
@@ -42,15 +43,17 @@ class MemoryJobStore implements RunnerJobStore {
   checkpoint(input: { runId: string; nextFromMs: number; outcome: RunnerChunkOutcome }): boolean {
     const job = this.rows.find((r) => r.runId === input.runId);
     if (!job || job.status !== "RUNNING") return false;
+    if (job.nextFromMs !== null && input.nextFromMs <= job.nextFromMs) return false;
     job.nextFromMs = input.nextFromMs;
     return true;
   }
-  finish(input: { runId: string; status: RunnerJob["status"]; pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null }): boolean {
+  finish(input: { runId: string; status: RunnerJob["status"]; pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null; consecutiveEmpty?: number }): boolean {
     const job = this.rows.find((r) => r.runId === input.runId);
     if (!job || job.status !== "RUNNING") return false;
     job.status = input.status;
     job.pauseReason = input.pauseReason ?? null;
     job.nextAttemptAtMs = input.nextAttemptAtMs ?? null;
+    if (input.consecutiveEmpty !== undefined) job.consecutiveEmpty = input.consecutiveEmpty;
     return true;
   }
   recoverStale(): number { return 0; }
@@ -58,6 +61,13 @@ class MemoryJobStore implements RunnerJobStore {
     return this.rows.filter((r) => r.configId === configId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
   }
   latestFloorFor(): number | null { return null; }
+  heartbeat(runId: string, owner: string): boolean {
+    this.heartbeats.push(`${runId}:${owner}`);
+    return true;
+  }
+  get(runId: string): RunnerJob | null {
+    return this.rows.find((r) => r.runId === runId) ?? null;
+  }
 }
 
 function config(over: Partial<HistoricalSyncConfig> = {}): HistoricalSyncConfig {
@@ -85,7 +95,11 @@ function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; se
   const runner = new HistoricalScheduleRunner({
     jobs,
     configs: { listSyncConfigs: () => opts.configs ?? [config()] },
-    candles: { getCandles: () => stored.map((tsMs) => ({ tsMs })) },
+    candles: {
+      getCandles: (_id, _interval, fromMs, toMs) =>
+        stored.filter((ts) => ts >= fromMs && ts <= toMs).map((tsMs) => ({ tsMs })),
+      getLatestCandleTs: () => (stored.length > 0 ? stored[stored.length - 1]! : null)
+    },
     service,
     now: () => NOW,
     ownerId: "test-owner",
@@ -163,11 +177,45 @@ describe("HistoricalScheduleRunner", () => {
     expect(job.nextAttemptAtMs).toBe(NOW + 60_000);
   });
 
-  test("write-coordinator busy pauses retryably", async () => {
-    const h = harness({ serviceError: new Error("CATALOG_WRITE_BUSY: refresh owns the permit") });
+  test("write-coordinator busy (typed code) pauses retryably without checkpointing", async () => {
+    const busy = Object.assign(new Error("Catalog refresh owns the database write lock; retry shortly"), { code: "CATALOG_WRITE_BUSY" });
+    const h = harness({ serviceError: busy });
     await h.runner.runOnce(NOW);
     expect(h.jobs.rows[0]!.status).toBe("PAUSED");
     expect(h.jobs.rows[0]!.pauseReason).toBe("WRITE_COORDINATOR_BUSY");
+    expect(h.jobs.rows[0]!.nextAttemptAtMs).toBe(NOW + 2000);
+  });
+
+  test("an empty response without no_data pauses with durable backoff and never checkpoints", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchOnDemand = async () => ({
+      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
+      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 }
+    });
+    await h.runner.runOnce(NOW);
+    const job = h.jobs.rows[0]!;
+    expect(job.status).toBe("PAUSED");
+    expect(job.pauseReason).toBe("PROVIDER_EMPTY");
+    expect(job.nextAttemptAtMs).toBe(NOW + 60_000);
+    expect(job.consecutiveEmpty).toBe(1);
+  });
+
+  test("latest stored candle comes from the indexed latest query, not the first page", async () => {
+    const h = harness();
+    let latestAsked = false;
+    h.runner["opts"].candles = {
+      getCandles: () => [{ tsMs: 1 }], // oldest page
+      getLatestCandleTs: () => { latestAsked = true; return NOW - 30 * MIN; }
+    };
+    await h.runner.runOnce(NOW);
+    expect(latestAsked).toBe(true);
+    expect(h.calls[0]!.fromMs).toBe(NOW - 30 * MIN - 2 * 5 * MIN);
+  });
+
+  test("heartbeat is sent before and after the provider call", async () => {
+    const h = harness();
+    await h.runner.runOnce(NOW);
+    expect(h.jobs.heartbeats.length).toBe(2);
   });
 
   test("a pre-existing cancel request finishes the job as CANCELLED before any provider call", async () => {

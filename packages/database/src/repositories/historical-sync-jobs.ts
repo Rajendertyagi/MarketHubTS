@@ -95,6 +95,8 @@ export interface FinishHistoricalJobInput {
   nextAttemptAtMs?: number | null;
   errorCode?: string | null;
   errorDetail?: string | null;
+  /** Persists the consecutive-empty counter (reset to 0 on progress). */
+  consecutiveEmpty?: number;
 }
 
 export const HISTORICAL_JOB_LEASE_TTL_MS = 120_000;
@@ -291,12 +293,14 @@ export class HistoricalSyncJobRepository {
       `UPDATE historical_sync_jobs SET
          status = ?, pause_reason = ?, next_attempt_at_ms = ?,
          last_error_code = ?, last_error_detail = ?,
+         consecutive_empty = COALESCE(?, consecutive_empty),
          finished_at = ?, updated_at = ?,
          lease_owner = NULL, lease_expires_at_ms = NULL, heartbeat_at_ms = NULL
        WHERE run_id = ? AND lease_owner = ? AND status = 'RUNNING'`
     ).run(
       input.status, input.pauseReason ?? null, input.nextAttemptAtMs ?? null,
       input.errorCode ?? null, input.errorDetail ?? null,
+      input.consecutiveEmpty ?? null,
       terminal ? input.now.toISOString() : null,
       input.now.toISOString(), input.runId, input.owner
     ) as { changes: number };

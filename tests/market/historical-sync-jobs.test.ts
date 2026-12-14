@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CandleRepository,
   HistoricalSyncJobRepository,
   defaultMigrationsFolder,
   openDatabase,
@@ -284,8 +285,22 @@ describe("HistoricalSyncJobRepository", () => {
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
   });
 
-  test("additive 0015 upgrade applies cleanly to an existing 0014 database", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mh-jobs-upgrade-"));
+  test("getLatestCandleTs returns the newest stored start, not the first page", () => {
+    const { dir, handle } = fresh();
+    try {
+      const candles = new CandleRepository(handle.db, handle.sqlite);
+      const insert = (tsMs: number) => handle.sqlite.query(
+        `INSERT INTO historical_candles
+         (canonical_id, interval, ts_ms, open, high, low, close, volume, oi, provider, provenance_json, received_at)
+         VALUES ('cat-L', '1D', ?, 10, 12, 9, 11, 100, 50, 'FYERS', '{}', '2026-01-01T00:00:00.000Z')`
+      ).run(tsMs);
+      insert(300); insert(100); insert(200); // out of order
+      expect(candles.getLatestCandleTs("cat-L", "1D")).toBe(300);
+      expect(candles.getLatestCandleTs("cat-L", "5m")).toBeNull();
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("additive 0015 upgrade applies cleanly to an existing 0014 database", async () => {    const dir = mkdtempSync(join(tmpdir(), "mh-jobs-upgrade-"));
     const oldMigrations = join(dir, "migrations-0014");
     const path = join(dir, "upgrade.sqlite");
     try {

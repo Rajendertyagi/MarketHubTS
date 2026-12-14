@@ -78,8 +78,10 @@ export interface HistoricalFetchResult {
   /** G0-C #22: true when the background cycle was skipped because refresh owns
    * the write permit. No DB mutation, no success status, retry on next tick. */
   skipped?: boolean;
-  reason?: "CATALOG_WRITE_BUSY";
+  reason?: "CATALOG_WRITE_BUSY" | "INITIAL_BACKFILL_REQUIRED";
   retryable?: boolean;
+  /** True when at least one provider attempt failed for a missing/expired credential. */
+  authRequired?: boolean;
 }
 
 export interface RetentionCleanupResult {
@@ -133,6 +135,7 @@ export class HistoricalCandleService {
     const providersTried: ProviderId[] = [];
     const unavailable: DataUnavailableReport[] = [];
     let conflicts = 0;
+    let authRequired = false;
     const persisted = { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 };
     const mappings = this.options.catalog
       ? await this.options.catalog.listMappingsByCanonicalId(request.canonicalId)
@@ -258,12 +261,19 @@ export class HistoricalCandleService {
           this.options.candles.addRangeNote(this.toNote(request, provider.id, "NO_DATA", report.detail));
         }
       } catch (error) {
-        // Cancellation is not a provider failure: never classify it as
-        // REQUEST_ERROR or continue to the next provider.
-        if (options.signal?.aborted || (error as Error | null)?.name === "AbortError") throw error;
-        // A rate-gate deferral likewise propagates untouched: the runner must
-        // see it to avoid advancing lastAttemptAt.
-        if ((error as { code?: string } | null)?.code === "RATE_GATE_DEFERRED") throw error;
+        // Only a caller abort is cancellation. A provider timeout also surfaces
+        // as AbortError, but the caller signal is untouched: classify that as a
+        // transient provider error and let fallback proceed (plan §5.14).
+        if (options.signal?.aborted) throw error;
+        const code = (error as { code?: string } | null)?.code;
+        // A rate-gate deferral propagates untouched: the runner must see it to
+        // avoid advancing lastAttemptAt.
+        if (code === "RATE_GATE_DEFERRED") throw error;
+        // A busy write permit is not a provider failure: never swallow it into
+        // a report the runner could mistake for a completed chunk.
+        if (code === "CATALOG_WRITE_BUSY") throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes("AUTH_REQUIRED") || message.includes("TOKEN_EXPIRED")) authRequired = true;
         const report = this.toUnavailable(request, provider.id, error);
         if (report) {
           unavailable.push(report);
@@ -297,7 +307,7 @@ export class HistoricalCandleService {
       if (last >= request.toMs) break;
       cursor = last + 1;
     }
-    return { candles, gaps, unavailable, conflicts, providersTried, persisted };
+    return { candles, gaps, unavailable, conflicts, providersTried, persisted, ...(authRequired ? { authRequired: true } : {}) };
   }
 
   /** User-configured synchronization reads the saved config; on-demand does not. */
@@ -311,16 +321,15 @@ export class HistoricalCandleService {
         skipped: true, reason: "CATALOG_WRITE_BUSY", retryable: true
       };
     }
-    if (!config.enabled) {
-      return {
-        candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [],
-        persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 }
-      };
-    }
-    const defaultFrom = this.now() - 30 * 24 * 60 * 60 * 1000;
-    const defaultTo = this.now();
-    let fromMs = defaultFrom;
-    let toMs = defaultTo;
+    const emptyResult = () => ({
+      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [],
+      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 }
+    });
+    if (!config.enabled) return emptyResult();
+    // No implicit 30-day fallback: a missing/invalid range is an explicit
+    // refusal that requires an initial backfill (plan §5.5, §9).
+    let fromMs: number | null = null;
+    let toMs: number | null = null;
     if (config.dateRangeJson) {
       try {
         const parsed = JSON.parse(config.dateRangeJson) as { from?: string; to?: string };
@@ -330,12 +339,17 @@ export class HistoricalCandleService {
         // must never propagate into provider requests or DB range queries.
         if (Number.isFinite(parsedFrom) && parsedFrom >= 0) fromMs = parsedFrom;
         if (Number.isFinite(parsedTo) && parsedTo >= 0) toMs = parsedTo;
-        if (fromMs > toMs) { fromMs = defaultFrom; toMs = defaultTo; }
+        if (fromMs !== null && toMs !== null && fromMs > toMs) { fromMs = null; toMs = null; }
       } catch {
-        // Invalid saved range: fall back to a bounded default, never an unbounded query.
-        fromMs = defaultFrom;
-        toMs = defaultTo;
+        fromMs = null;
+        toMs = null;
       }
+    }
+    if (fromMs === null || toMs === null) {
+      return {
+        ...emptyResult(),
+        skipped: true, reason: "INITIAL_BACKFILL_REQUIRED", retryable: false
+      };
     }
     // Apply the saved provider preference defensively. Invalid/missing policy
     // means no preference — fallback order is the interim deterministic
