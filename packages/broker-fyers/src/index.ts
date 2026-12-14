@@ -97,8 +97,10 @@ export class FyersAdapter implements ProviderAdapter {
   private readonly memoryStates = new Map<string, number>();
   /** Single-use tombstones for states already presented to completeAuth (hash -> expiry ms). */
   private readonly consumedStates = new Map<string, number>();
-  private pendingAuthPersist: (() => Promise<void>) | null = null;
+  private pendingAuthPersist: { unit: () => Promise<void>; generation: number } | null = null;
   private authPersistPromise: Promise<void> | null = null;
+  /** Bumped by remove()/credential reset so deferred persistence can never resurrect removed credentials. */
+  private authGeneration = 0;
 
   constructor(private readonly options: FyersAdapterOptions) {
     this.now = options.now ?? (() => new Date());
@@ -237,12 +239,32 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   private sleep(ms: number): Promise<void> {
-    return this.options.retrySleep?.(ms) ?? new Promise<void>((resolve) => setTimeout(resolve, ms));
+    if (this.options.retrySleep) return this.options.retrySleep(ms);
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      // Never keep the process alive solely for a deferred login retry.
+      (timer as unknown as { unref?: () => void }).unref?.();
+    });
   }
 
   private queueAuthPersist(unit: () => Promise<void>): void {
-    this.pendingAuthPersist = unit;
+    this.pendingAuthPersist = { unit, generation: this.authGeneration };
     void this.flushAuthPersist();
+  }
+
+  /**
+   * Cancel any deferred login persistence and wait for the in-flight flush
+   * to settle. Called by remove() and the global credential-reset route
+   * BEFORE credentials are deleted, so a retrying unit can never resurrect
+   * removed credentials after the delete.
+   */
+  async cancelPendingAuthPersist(): Promise<void> {
+    this.authGeneration++;
+    this.pendingAuthPersist = null;
+    const inFlight = this.authPersistPromise;
+    if (inFlight) {
+      try { await inFlight; } catch {}
+    }
   }
 
   /**
@@ -254,15 +276,23 @@ export class FyersAdapter implements ProviderAdapter {
     if (this.authPersistPromise) return this.authPersistPromise;
     const run = async (): Promise<void> => {
       while (this.pendingAuthPersist) {
-        const unit = this.pendingAuthPersist;
+        const pending = this.pendingAuthPersist;
+        // Cancelled by remove()/reset: abort silently without touching
+        // status (the canceller owns status and credential deletion).
+        if (pending.generation !== this.authGeneration) {
+          if (this.pendingAuthPersist === pending) this.pendingAuthPersist = null;
+          return;
+        }
+        const unit = pending.unit;
         let persisted = false;
         for (let attempt = 0; attempt < AUTH_PERSIST_MAX_ATTEMPTS && !persisted; attempt++) {
+          if (pending.generation !== this.authGeneration) return;
           try {
             await unit();
             persisted = true;
           } catch (error) {
             if (!isCatalogBusyError(error)) {
-              this.pendingAuthPersist = null;
+              if (this.pendingAuthPersist === pending) this.pendingAuthPersist = null;
               this.status = {
                 ...this.status, authState: "ERROR",
                 error: `FYERS login persistence failed: ${sanitizeError(error)}`,
@@ -274,7 +304,7 @@ export class FyersAdapter implements ProviderAdapter {
           }
         }
         if (!persisted) {
-          this.pendingAuthPersist = null;
+          if (this.pendingAuthPersist === pending) this.pendingAuthPersist = null;
           this.status = {
             ...this.status, authState: "ERROR",
             error: "FYERS login persistence timed out; please log in again",
@@ -282,7 +312,7 @@ export class FyersAdapter implements ProviderAdapter {
           };
           return;
         }
-        if (this.pendingAuthPersist === unit) this.pendingAuthPersist = null;
+        if (this.pendingAuthPersist === pending) this.pendingAuthPersist = null;
       }
     };
     this.authPersistPromise = run().finally(() => { this.authPersistPromise = null; });
@@ -313,6 +343,7 @@ export class FyersAdapter implements ProviderAdapter {
       this.status = { ...this.status, authState: "ERROR", error: "FYERS authorization code missing", lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
+    let exchangeSucceeded = false;
     try {
       // Prefer a candidate secret; fall back to the current one. The current secret is not replaced until success.
       const candidate = await this.options.credentials.get("FYERS", FYERS_CANDIDATE_SECRET_CREDENTIAL);
@@ -354,6 +385,7 @@ export class FyersAdapter implements ProviderAdapter {
       // owns the write permit) it retries in the background instead of
       // failing the already-completed login. The exchange above is never
       // retried: the authorization code is single-use.
+      exchangeSucceeded = true;
       this.tokenExpiresAt = nextIstExpiry(this.now()).toISOString();
       const persist = async (): Promise<void> => {
         await consumeState();
@@ -383,7 +415,13 @@ export class FyersAdapter implements ProviderAdapter {
       return this.getStatus();
     } catch (error) {
       this.queueAuthPersist(consumeState);
-      this.status = { ...this.status, authState: "ERROR", error: `FYERS token exchange failed: ${sanitizeError(error)}`, lastErrorAt: this.now().toISOString() };
+      this.status = {
+        ...this.status, authState: "ERROR",
+        error: exchangeSucceeded
+          ? `FYERS login persistence failed: ${sanitizeError(error)}`
+          : `FYERS token exchange failed: ${sanitizeError(error)}`,
+        lastErrorAt: this.now().toISOString()
+      };
       return this.getStatus();
     }
   }
@@ -491,6 +529,9 @@ export class FyersAdapter implements ProviderAdapter {
         // Local removal still proceeds.
       }
     }
+    // Cancel deferred login persistence BEFORE deleting, and wait for any
+    // in-flight attempt to settle, so it cannot resurrect removed credentials.
+    await this.cancelPendingAuthPersist();
     await this.options.credentials.delete("FYERS", FYERS_ACCESS_TOKEN_CREDENTIAL);
     await this.options.credentials.delete("FYERS", FYERS_APP_SECRET_CREDENTIAL);
     await this.options.credentials.delete("FYERS", FYERS_CANDIDATE_SECRET_CREDENTIAL);
@@ -498,7 +539,6 @@ export class FyersAdapter implements ProviderAdapter {
     await this.authStates?.deleteAll("FYERS");
     this.memoryStates.clear();
     this.consumedStates.clear();
-    this.pendingAuthPersist = null;
     this.tokenExpiresAt = null;
     this.status = {
       ...emptyProviderStatus("FYERS", this.options.config.enabled),

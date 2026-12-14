@@ -194,6 +194,9 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
       if (body?.confirm !== true) {
         return c.json(apiErrorSchema.parse({ error: "confirmation_required", message: "Set confirm=true" }), 400);
       }
+      // Cancel any deferred FYERS login persistence first (generation bump +
+      // await in-flight flush), so it cannot resurrect credentials after reset.
+      await deps.fyers?.cancelPendingAuthPersist();
       // G0-C #16: one scope spans DB delete + key-file replace; 503 before either.
       const reset = await runInteractiveWrite(deps.writeGuard, async () => {
         await deps.credentials!.reset();
