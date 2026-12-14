@@ -13,6 +13,7 @@ import {
 
 const NOW = Date.parse("2026-12-14T10:00:00+05:30");
 const IST_DATE = "2026-12-14";
+const MIN = 60_000;
 
 function memoryStore(initial: RateGateState) {
   let state = initial;
@@ -78,6 +79,38 @@ describe("gated fetch", () => {
     expect(calls.length).toBe(1);
     expect(store.state.day.requests).toBe(1);
     expect(store.state.buckets.data!.timestamps).toEqual([NOW]);
+  });
+
+  test("concurrent callers cannot dispatch within the spacing window", async () => {
+    const store = memoryStore(emptyRateGateState(IST_DATE));
+    const slept: number[] = [];
+    const calls: string[] = [];
+    const fetch = gated(store, calls, async (ms) => { slept.push(ms); });
+    await Promise.all([fetch("http://a"), fetch("http://b")]);
+    // The second caller sees the first request's timestamp thanks to the
+    // per-bucket lock and waits the full spacing; without serialization both
+    // would assess before either records and sleep nothing.
+    expect(slept).toEqual([FYERS_RATE_GATE_LIMITS.minSpacingMs]);
+    expect(calls.length).toBe(2);
+    expect(store.state.buckets.data!.timestamps.length).toBe(2);
+  });
+
+  test("saved state is pruned by the window and bounded by the ceiling", async () => {
+    const old = NOW - 31 * MIN;
+    let state = emptyRateGateState(IST_DATE);
+    state.buckets.historical = { timestamps: [old], lastRequestAtMs: old };
+    const many = Array.from({ length: 260 }, (_, i) => NOW - 1000 + i);
+    state.buckets.other = { timestamps: many, lastRequestAtMs: NOW };
+    const store = memoryStore(state);
+    const calls: string[] = [];
+    const fetch = createRateGatedFetch({
+      baseFetch: async (url) => { calls.push(String(url)); return new Response("{}", { status: 200 }); },
+      provider: "UPSTOX", bucket: "historical", store, now: () => NOW, istDate: () => IST_DATE, sleep: async () => {}
+    });
+    await fetch("http://x");
+    expect(store.state.buckets.historical!.timestamps).not.toContain(old); // expired pruned
+    expect(store.state.buckets.historical!.timestamps.length).toBe(1);
+    expect(store.state.buckets.other!.timestamps.length).toBeLessThanOrEqual(201); // ceiling+1
   });
 
   test("waits out the minimum spacing before dispatching", async () => {

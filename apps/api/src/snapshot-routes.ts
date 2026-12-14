@@ -6,6 +6,7 @@ import {
   optionChainSnapshotSchema
 } from "@markethub/contracts";
 import type { OptionChainSnapshotService, OptionChainRequest } from "@markethub/market-core";
+import { runWithRequestContext } from "@markethub/market-core";
 import type { SnapshotPageSelector } from "@markethub/contracts";
 import type { SnapshotRepository } from "@markethub/database";
 import { isLocalPeer } from "./lib/net";
@@ -83,7 +84,9 @@ export function registerSnapshotRoutes(app: Hono, deps: SnapshotRouteDependencie
       ...(body.nativeIdentifier ? { nativeIdentifier: body.nativeIdentifier } : {})
     };
     // G0-C #25: gate before the provider call; no snapshot is written when busy.
-    const result = await runInteractiveWrite(deps.writeGuard, () => deps.service.captureOnDemand(request));
+    const result = await runInteractiveWrite(deps.writeGuard, () =>
+      runWithRequestContext("INTERACTIVE", () => deps.service.captureOnDemand(request))
+    );
     if (result instanceof Response) return result;
     if (!result.snapshot) {
       return c.json(apiErrorSchema.parse({ error: "capture_unavailable", message: result.error ?? "Capture unavailable" }), 422);

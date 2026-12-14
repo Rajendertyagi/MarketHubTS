@@ -74,36 +74,57 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   // Interactive counts that could not be persisted while the permit was busy.
   let pendingInteractive = 0;
+  // Per-bucket serialization: assess → wait → re-assess → record must be
+  // atomic across concurrent callers of the ONE shared gate instance.
+  const locks = new Map<string, Promise<void>>();
+  const withBucketLock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const key = options.bucket;
+    const prev = locks.get(key) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    locks.set(key, next.then(() => undefined, () => undefined));
+    return next;
+  };
+  const maxEntries = (limits.maxRequestsPerWindow ?? 500) + 1;
+
+  const loadState = (): RateGateState => {
+    const loaded = rollRateGateDay(options.store.load(), istDate());
+    const pruned = limits.windowMs !== undefined ? pruneRateGateWindows(loaded, now(), limits.windowMs) : loaded;
+    return boundState(pruned);
+  };
+  // Bound stored history: at most ceiling+1 timestamps per bucket.
+  const boundState = (state: RateGateState): RateGateState => {
+    const buckets: RateGateState["buckets"] = {};
+    for (const [bucket, b] of Object.entries(state.buckets)) {
+      buckets[bucket] = { ...b, timestamps: b.timestamps.slice(-maxEntries) };
+    }
+    return { ...state, buckets };
+  };
 
   const flushPending = (): void => {
     if (pendingInteractive === 0) return;
-    let next = rollRateGateDay(options.store.load(), istDate());
+    let next = loadState();
     for (let i = 0; i < pendingInteractive; i++) {
       next = recordRateGateRequest(next, { context: "INTERACTIVE", bucket: options.bucket, nowMs: now() });
     }
     if (options.store.save(next)) pendingInteractive = 0;
   };
 
-  const gated: FetchLike = async (url, init, timeoutMs) => {
+  const gated: FetchLike = (url, init, timeoutMs) => withBucketLock(async () => {
     flushPending();
     const context: RequestContext = currentRequestContext() ?? "SCHEDULED";
-    const currentIstDate = istDate();
-    const loaded = rollRateGateDay(options.store.load(), currentIstDate);
-    // Timestamp-only pruning keeps persisted windows bounded.
-    const state = limits.windowMs !== undefined ? pruneRateGateWindows(loaded, now(), limits.windowMs) : loaded;
-    const decision = assessRateGate(state, {
-      context, bucket: options.bucket, nowMs: now(), istDate: currentIstDate, limits
+    const decision = assessRateGate(loadState(), {
+      context, bucket: options.bucket, nowMs: now(), istDate: istDate(), limits
     });
     if (!decision.admit) throw new RateGateDeferredError(decision.reason);
     if (decision.waitMs > 0) await sleep(decision.waitMs);
-    const next = recordRateGateRequest(rollRateGateDay(options.store.load(), currentIstDate), {
-      context, bucket: options.bucket, nowMs: now()
-    });
-    if (!options.store.save(next)) {
+    // The bucket lock guarantees no other caller of this instance recorded
+    // during the wait, so admission stands without a second assessment.
+    const next = recordRateGateRequest(loadState(), { context, bucket: options.bucket, nowMs: now() });
+    if (!options.store.save(boundState(next))) {
       if (context === "INTERACTIVE") pendingInteractive++;
       else throw new RateGateDeferredError("STATE_WRITE_BUSY");
     }
     return options.baseFetch(url, init, timeoutMs);
-  };
+  });
   return Object.assign(gated, { flushPending });
 }

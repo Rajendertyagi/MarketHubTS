@@ -139,11 +139,13 @@ export function createHttpMcpServices(
     },
     captureSnapshot: async (req) => {
       // G0 integration fix #5: same full-operation write scope as fetchHistorical.
-      if (!writeGuard) return { ok: true, value: await snapshotService.captureOnDemand(req) };
+      if (!writeGuard) return { ok: true, value: await runWithRequestContext("INTERACTIVE", () => snapshotService.captureOnDemand(req)) };
       try {
         return {
           ok: true,
-          value: await writeGuard.withScope("I", () => snapshotService.captureOnDemand(req))
+          value: await writeGuard.withScope("I", () =>
+            runWithRequestContext("INTERACTIVE", () => snapshotService.captureOnDemand(req))
+          )
         };
       } catch (error) {
         if (error instanceof CatalogWriteBusyError) return busy();
@@ -174,7 +176,7 @@ export function createHttpMcpServices(
         return { ok: false, error: { category: "unavailable", message: "On-demand provider reads are locked in this composition" } };
       }
       try {
-        return { ok: true, value: await onDemand.read(req) };
+        return { ok: true, value: await runWithRequestContext("INTERACTIVE", () => onDemand.read(req)) };
       } catch (error) {
         return {
           ok: false,
@@ -190,7 +192,7 @@ export function createHttpMcpServices(
         return { ok: false, error: { category: "unavailable", message: "Futures-chain provider reads are locked in this composition" } };
       }
       try {
-        return { ok: true, value: await futuresChain.read(req) };
+        return { ok: true, value: await runWithRequestContext("INTERACTIVE", () => futuresChain.read(req)) };
       } catch (error) {
         return {
           ok: false,

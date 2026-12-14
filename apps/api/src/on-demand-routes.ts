@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import { apiErrorSchema } from "@markethub/contracts";
 import type { CatalogRepository } from "@markethub/market-core";
+import { runWithRequestContext } from "@markethub/market-core";
 import type { OnDemandQuoteService } from "./on-demand-quote-service";
 import type { FuturesChainService } from "./futures-chain-service";
 import { verifySensexCoverage } from "./sensex-coverage";
@@ -60,7 +61,7 @@ export function registerOnDemandRoutes(app: Hono, deps: OnDemandRouteDependencie
       return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Invalid on-demand request" }), 400);
     }
     try {
-      return c.json(await deps.onDemand.read(parsed.data));
+      return c.json(await runWithRequestContext("INTERACTIVE", () => deps.onDemand!.read(parsed.data)));
     } catch (error) {
       return providerError(c, error);
     }
@@ -79,12 +80,12 @@ export function registerOnDemandRoutes(app: Hono, deps: OnDemandRouteDependencie
     const expiryDate = c.req.query("expiryDate");
     const underlyingIsCanonicalId = c.req.query("underlyingIsCanonicalId");
     try {
-      const result = await deps.futuresChain.read({
+      const result = await runWithRequestContext("INTERACTIVE", () => deps.futuresChain!.read({
         provider,
         underlying,
         ...(underlyingIsCanonicalId === "true" ? { underlyingIsCanonicalId: true } : {}),
         ...(expiryDate ? { expiryDate } : {})
-      });
+      }));
       return c.json(result);
     } catch (error) {
       return providerError(c, error);
