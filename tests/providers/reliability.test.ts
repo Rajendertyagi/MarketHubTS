@@ -328,4 +328,15 @@ describe("cancellation (AbortSignal)", () => {
     expect(Date.now() - started).toBeLessThan(1000);
     expect(calls).toBe(1);
   });
+
+  test("fetchWithRetry never retries a rate-gate deferral", async () => {
+    let calls = 0;
+    const deferred = Object.assign(new Error("RATE_GATE_DEFERRED: WINDOW_CAP"), { code: "RATE_GATE_DEFERRED" });
+    await expect(fetchWithRetry(
+      async () => { calls++; throw deferred; },
+      "http://x", {}, 1000,
+      { attempts: 3, sleep: async () => {} }
+    )).rejects.toMatchObject({ code: "RATE_GATE_DEFERRED" });
+    expect(calls).toBe(1);
+  });
 });

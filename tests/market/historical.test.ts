@@ -228,6 +228,25 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  test("rate-gate deferral propagates instead of becoming REQUEST_ERROR", async () => {
+    let secondCalls = 0;
+    const deferred = Object.assign(new Error("RATE_GATE_DEFERRED: WINDOW_CAP"), { code: "RATE_GATE_DEFERRED" });
+    const deferring: HistoricalProvider = {
+      id: "FYERS",
+      async fetchCandles() { throw deferred; }
+    };
+    const second: HistoricalProvider = {
+      id: "UPSTOX",
+      async fetchCandles() { secondCalls++; return { candles: [] }; }
+    };
+    const h = harness([deferring, second]);
+    try {
+      await expect(h.service.fetchOnDemand(request())).rejects.toMatchObject({ code: "RATE_GATE_DEFERRED" });
+      expect(secondCalls).toBe(0);
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0); // no negative cache
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("alternate provider fills a gap; original UNAVAILABLE note retained; no overwrite", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");

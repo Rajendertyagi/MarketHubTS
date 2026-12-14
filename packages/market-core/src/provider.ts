@@ -177,6 +177,8 @@ export async function fetchWithRetry(
       }
     } catch (error) {
       lastError = error;
+      // A rate-gate deferral is not a transient provider failure: never retry it.
+      if ((error as { code?: string } | null)?.code === "RATE_GATE_DEFERRED") throw error;
       throwIfAborted(); // an abort is never retried
       if (i === attempts - 1) throw error;
     }

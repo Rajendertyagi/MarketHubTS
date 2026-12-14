@@ -249,6 +249,9 @@ export class HistoricalCandleService {
         // Cancellation is not a provider failure: never classify it as
         // REQUEST_ERROR or continue to the next provider.
         if (options.signal?.aborted || (error as Error | null)?.name === "AbortError") throw error;
+        // A rate-gate deferral likewise propagates untouched: the runner must
+        // see it to avoid advancing lastAttemptAt.
+        if ((error as { code?: string } | null)?.code === "RATE_GATE_DEFERRED") throw error;
         const report = this.toUnavailable(request, provider.id, error);
         if (report) {
           unavailable.push(report);

@@ -98,6 +98,13 @@ export type {
   RateGateState,
   RequestContext
 } from "./historical/rate-gate";
+export {
+  RateGateDeferredError,
+  createRateGatedFetch,
+  isRateGateDeferred
+} from "./historical/rate-gate-runtime";
+export type { RateGatedFetch, RateGateStore, RateGatedFetchOptions } from "./historical/rate-gate-runtime";
+export { currentRequestContext, runWithRequestContext } from "./historical/request-context";
 export type { HistoricalProvider, HistoricalFetchOutcome, HistoricalServiceOptions, HistoricalFetchResult, RetentionCleanupResult, CandleStore, RetentionReader } from "./historical/service";
 export { assessGaps } from "./historical/gaps";
 export { OptionChainSnapshotService, hasMappingExchangeMismatch } from "./snapshots/service";
