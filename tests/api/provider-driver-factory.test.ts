@@ -229,6 +229,12 @@ describe("production composition invariants (source-level, exact index.ts)", () 
     expect(indexSource).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings, fetchImpl: gatedFetch })');
     expect(indexSource).not.toContain('createRestProviderRegistration({ mode: "locked" })');
     expect(indexSource).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog, fetchImpl: gatedFetch })');
+    // Phase 3 worker composed at the root: started after the listener, drained on shutdown,
+    // and scheduled enqueue gated OFF by default.
+    expect(indexSource).toContain("new HistoricalScheduleRunner({");
+    expect(indexSource).toContain("historicalRunner.start();");
+    expect(indexSource).toContain("await historicalRunner.stop();");
+    expect(indexSource).toContain('scheduledEnqueueEnabled: () => appSettings.getMeta("historical_scheduler_enabled") === "true"');
     expect(indexSource).not.toContain('createM5ReadServices({ mode: "locked", catalog })');
   });
 

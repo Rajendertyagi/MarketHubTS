@@ -1,17 +1,25 @@
 import {
+  backfillRequestSchema,
   candleGapSchema,
   candleRangeNoteSchema,
   historicalCandleSchema,
+  historicalScheduleSchema,
   historicalSyncConfigSchema,
+  historicalSyncJobViewSchema,
+  parseHistoricalSchedule,
+  parseIstDateRange,
   retentionCleanupResultSchema,
   retentionSettingsSchema,
   retentionSettingsViewSchema,
+  type BackfillRequest,
   type CandleGap,
+  type CandleInterval,
   type CandleRangeNote,
   type CandleRangeRequest,
   type DataUnavailableReport,
   type HistoricalCandle,
   type HistoricalSyncConfig,
+  type HistoricalSyncJobView,
   type RetentionCleanupResult,
   type RetentionSettings,
   type RetentionSettingsView
@@ -100,9 +108,21 @@ export async function fetchSyncConfigs(): Promise<HistoricalSyncConfig[]> {
   return configs.map((c) => historicalSyncConfigSchema.parse(c) as HistoricalSyncConfig);
 }
 
-export async function saveSyncConfig(config: HistoricalSyncConfig): Promise<HistoricalSyncConfig> {
+export async function createSyncConfig(config: HistoricalSyncConfig): Promise<HistoricalSyncConfig> {
   const response = await fetch("/api/historical/sync-configs", {
     method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(historicalSyncConfigSchema.parse(config))
+  });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  return historicalSyncConfigSchema.parse((payload as { config?: unknown }).config) as HistoricalSyncConfig;
+}
+
+/** Update an existing sync config (schedule editor). scheduleJson null = unscheduled. */
+export async function saveSyncConfig(config: HistoricalSyncConfig): Promise<HistoricalSyncConfig> {
+  const response = await fetch(`/api/historical/sync-configs/${encodeURIComponent(config.id)}`, {
+    method: "PUT",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(historicalSyncConfigSchema.parse(config))
   });
@@ -204,4 +224,217 @@ export async function fetchOnDemandCandles(request: CandleRangeRequest): Promise
     conflicts: p.conflicts,
     providersTried: p.providersTried.filter((v): v is string => typeof v === "string")
   };
+}
+
+// --- Historical jobs: backfill preview/start, job control, schedule editor ---
+
+export interface BackfillPreviewOk {
+  ok: true;
+  providers: string[];
+  chunkCount: number;
+  estimatedRequests: number;
+  backfillCapRemaining: number;
+  firstChunk: { fromMs: number; toMs: number };
+  warnings: string[];
+}
+
+export interface BackfillPreviewRefused {
+  ok: false;
+  reason: string;
+  message: string;
+}
+
+/** Mirrors the API's BackfillPreview union (market-core owns the server type). */
+export type BackfillPreview = BackfillPreviewOk | BackfillPreviewRefused;
+
+export type BackfillStartResult =
+  | { ok: true; job: HistoricalSyncJobView; preview: BackfillPreviewOk }
+  | { ok: false; preview: BackfillPreviewRefused };
+
+export interface BackfillFormValues {
+  canonicalId: string;
+  interval: CandleInterval;
+  from: string;
+  to: string;
+  provider?: string;
+}
+
+export type BackfillRequestBuild =
+  | { ok: true; request: BackfillRequest }
+  | { ok: false; error: string };
+
+/**
+ * Map date-only form values to an inclusive India-local epoch range and
+ * validate the result against the shared backfill contract.
+ */
+export function buildBackfillRequest(form: BackfillFormValues): BackfillRequestBuild {
+  const canonicalId = form.canonicalId.trim();
+  if (!canonicalId) return { ok: false, error: "Select an instrument first." };
+  const range = parseIstDateRange(form.from, form.to);
+  if (!range) return { ok: false, error: "Enter a valid from/to date range." };
+  const parsed = backfillRequestSchema.safeParse({
+    canonicalId,
+    interval: form.interval,
+    fromMs: range.fromMs,
+    toMs: range.toMs,
+    ...(form.provider ? { provider: form.provider } : {})
+  });
+  if (!parsed.success) return { ok: false, error: "The backfill request is invalid." };
+  return { ok: true, request: parsed.data };
+}
+
+function parseBackfillPreview(payload: unknown): BackfillPreview {
+  if (!payload || typeof payload !== "object") throw new HistoricalHttpError("internal", "Invalid backfill preview payload");
+  const p = payload as Record<string, unknown>;
+  if (p.ok === false) {
+    if (typeof p.reason === "string" && typeof p.message === "string") {
+      return { ok: false, reason: p.reason, message: p.message };
+    }
+    throw new HistoricalHttpError("internal", "Invalid backfill preview payload");
+  }
+  const firstChunk = p.firstChunk;
+  if (
+    p.ok !== true
+    || !Array.isArray(p.providers)
+    || typeof p.chunkCount !== "number"
+    || typeof p.estimatedRequests !== "number"
+    || typeof p.backfillCapRemaining !== "number"
+    || !firstChunk || typeof firstChunk !== "object"
+    || typeof (firstChunk as { fromMs?: unknown }).fromMs !== "number"
+    || typeof (firstChunk as { toMs?: unknown }).toMs !== "number"
+    || !Array.isArray(p.warnings)
+  ) {
+    throw new HistoricalHttpError("internal", "Invalid backfill preview payload");
+  }
+  const chunk = firstChunk as { fromMs: number; toMs: number };
+  return {
+    ok: true,
+    providers: p.providers.filter((v): v is string => typeof v === "string"),
+    chunkCount: p.chunkCount,
+    estimatedRequests: p.estimatedRequests,
+    backfillCapRemaining: p.backfillCapRemaining,
+    firstChunk: { fromMs: chunk.fromMs, toMs: chunk.toMs },
+    warnings: p.warnings.filter((v): v is string => typeof v === "string")
+  };
+}
+
+async function postBackfill(path: string, request: BackfillRequest): Promise<Response> {
+  return fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(backfillRequestSchema.parse(request))
+  });
+}
+
+/** Read-only estimate. A refusal is returned as data; transport/auth errors throw. */
+export async function previewBackfill(request: BackfillRequest): Promise<BackfillPreview> {
+  const response = await postBackfill("/api/historical/jobs/backfill/preview", request);
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  return parseBackfillPreview(payload);
+}
+
+/**
+ * Start a backfill job. A 409 is the server's preview refusal (no job is
+ * created), returned as data; other failures throw.
+ */
+export async function startBackfill(request: BackfillRequest): Promise<BackfillStartResult> {
+  const response = await postBackfill("/api/historical/jobs/backfill", request);
+  const payload = await readPayload(response);
+  if (response.status === 409) {
+    const preview = parseBackfillPreview(payload);
+    if (preview.ok) throw new HistoricalHttpError("internal", "Invalid backfill refusal payload");
+    return { ok: false, preview };
+  }
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const p = payload as { job?: unknown; preview?: unknown };
+  const job = parseJobView(p.job);
+  const preview = parseBackfillPreview(p.preview);
+  if (!preview.ok) throw new HistoricalHttpError("internal", "Invalid backfill start payload");
+  return { ok: true, job, preview };
+}
+
+export async function fetchHistoricalJobs(limit = 50): Promise<HistoricalSyncJobView[]> {
+  const response = await fetch(`/api/historical/jobs?limit=${encodeURIComponent(String(limit))}`, { headers: { Accept: "application/json" } });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const jobs = (payload as { jobs?: unknown }).jobs;
+  if (!Array.isArray(jobs)) throw new HistoricalHttpError("internal", "Invalid jobs payload");
+  return jobs.map(parseJobView);
+}
+
+export async function fetchHistoricalJob(runId: string): Promise<HistoricalSyncJobView> {
+  const response = await fetch(`/api/historical/jobs/${encodeURIComponent(runId)}`, { headers: { Accept: "application/json" } });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  return parseJobView((payload as { job?: unknown }).job);
+}
+
+function parseJobView(value: unknown): HistoricalSyncJobView {
+  const parsed = historicalSyncJobViewSchema.safeParse(value);
+  if (!parsed.success) throw new HistoricalHttpError("internal", "Invalid job view payload");
+  return parsed.data as HistoricalSyncJobView;
+}
+
+async function controlHistoricalJob(runId: string, action: "cancel" | "resume"): Promise<HistoricalSyncJobView> {
+  const response = await fetch(`/api/historical/jobs/${encodeURIComponent(runId)}/${action}`, {
+    method: "POST",
+    headers: { Accept: "application/json" }
+  });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const p = payload as { ok?: unknown; job?: unknown };
+  if (p.ok !== true) throw new HistoricalHttpError("internal", "Invalid job control payload");
+  return parseJobView(p.job);
+}
+
+export async function cancelHistoricalJob(runId: string): Promise<HistoricalSyncJobView> {
+  return controlHistoricalJob(runId, "cancel");
+}
+
+export async function resumeHistoricalJob(runId: string): Promise<HistoricalSyncJobView> {
+  return controlHistoricalJob(runId, "resume");
+}
+
+export type ScheduleMinutesParse =
+  | { ok: true; minutes: number | null }
+  | { ok: false; error: string };
+
+const SCHEDULE_MINUTES_ERROR = "Enter whole minutes between 5 and 1440, or leave blank for unscheduled.";
+
+/**
+ * Parse the schedule editor text against the shared schedule contract.
+ * Blank means unscheduled (null); nothing else is defaulted.
+ */
+export function parseScheduleMinutes(raw: string): ScheduleMinutesParse {
+  const trimmed = raw.trim();
+  if (trimmed === "") return { ok: true, minutes: null };
+  if (!/^[0-9]+$/.test(trimmed)) return { ok: false, error: SCHEDULE_MINUTES_ERROR };
+  const parsed = historicalScheduleSchema.safeParse({ everyMinutes: Number(trimmed) });
+  if (!parsed.success) return { ok: false, error: SCHEDULE_MINUTES_ERROR };
+  return { ok: true, minutes: parsed.data.everyMinutes };
+}
+
+/** Read a saved config's cadence; invalid stored JSON is surfaced, never defaulted. */
+export function scheduleMinutesOf(scheduleJson: string | null): ScheduleMinutesParse {
+  const parsed = parseHistoricalSchedule(scheduleJson);
+  if (!parsed.ok) return { ok: false, error: parsed.error };
+  return { ok: true, minutes: parsed.schedule?.everyMinutes ?? null };
+}
+
+/** scheduleJson to persist for a cadence; null keeps the config unscheduled. */
+export function scheduleJsonFromMinutes(minutes: number | null): string | null {
+  return minutes === null ? null : JSON.stringify({ everyMinutes: minutes });
+}
+
+/**
+ * Render a job's last error as one bounded, control-free line. The detail is
+ * provider text, so collapse whitespace, strip control characters and cap it.
+ */
+export function sanitizeJobError(code: string | null, detail: string | null): string | null {
+  if (code === null && detail === null) return null;
+  const cleaned = (detail ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  const bounded = cleaned.length > 200 ? `${cleaned.slice(0, 199)}…` : cleaned;
+  if (code === null) return bounded || null;
+  return bounded ? `${code}: ${bounded}` : code;
 }

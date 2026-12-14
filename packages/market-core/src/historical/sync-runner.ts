@@ -121,6 +121,12 @@ export interface HistoricalScheduleRunnerOptions {
   ownerId?: string;
   tickIntervalMs?: number;
   leaseTtlMs?: number;
+  /**
+   * Scheduled-config enqueue gate (WebUI-owned operational setting). When
+   * absent or false, scheduled incremental work is NOT enqueued; manual and
+   * backfill jobs still execute. Phase 4 enables it after live approval.
+   */
+  scheduledEnqueueEnabled?: () => boolean;
 }
 
 export interface RunnerTickResult {
@@ -179,6 +185,7 @@ export class HistoricalScheduleRunner {
 
   /** At most one coalesced job per due config (unique scheduled occurrence). */
   private enqueueDue(now: Date): void {
+    if (this.opts.scheduledEnqueueEnabled && !this.opts.scheduledEnqueueEnabled()) return;
     const nowMs = now.getTime();
     for (const config of this.opts.configs.listSyncConfigs()) {
       if (!config.enabled) continue;

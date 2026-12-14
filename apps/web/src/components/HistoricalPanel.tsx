@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
-import { candleIntervalSchema, istDateString, parseIstDateRange } from "@markethub/contracts";
+import {
+  candleIntervalSchema, HISTORICAL_SCHEDULE_MAX_MINUTES, HISTORICAL_SCHEDULE_MIN_MINUTES,
+  istDateString, parseIstDateRange
+} from "@markethub/contracts";
 import type {
-  CandleGap, CandleInterval, CandleRangeNote, HistoricalCandle, HistoricalSyncConfig,
-  RetentionDataClass, RetentionSettingsView
+  CandleGap, CandleInterval, CandleRangeNote, HistoricalCandle, HistoricalJobStatus, HistoricalSyncConfig,
+  HistoricalSyncJobView, RetentionDataClass, RetentionSettingsView
 } from "@markethub/contracts";
 import {
-  deleteSyncConfig, fetchCachedCandles, fetchCoverage, fetchOnDemandCandles, fetchRetention, fetchSyncConfigs,
-  HistoricalHttpError, runRetentionCleanup, saveRetention, saveSyncConfig,
-  type FetchOnDemandResult
+  buildBackfillRequest, cancelHistoricalJob, createSyncConfig, deleteSyncConfig, fetchCachedCandles, fetchCoverage,
+  fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSyncConfigs, HistoricalHttpError,
+  parseScheduleMinutes, previewBackfill, resumeHistoricalJob, runRetentionCleanup, sanitizeJobError,
+  saveRetention, saveSyncConfig, scheduleJsonFromMinutes, scheduleMinutesOf, startBackfill,
+  type BackfillPreview, type FetchOnDemandResult
 } from "../lib/historical";
 import {
   draftFromView, retentionSaveDecision, retentionStatusInfo,
@@ -27,6 +32,23 @@ function errorLabel(kind: string, message: string): string {
 function toError(error: unknown): string {
   if (error instanceof HistoricalHttpError) return errorLabel(error.kind, error.message);
   return error instanceof Error ? error.message : "Unexpected error";
+}
+
+function jobTone(status: HistoricalJobStatus): "ok" | "warn" | "error" | "neutral" {
+  if (status === "SUCCEEDED") return "ok";
+  if (status === "FAILED") return "error";
+  if (status === "PARTIAL" || status === "PAUSED" || status === "INTERRUPTED") return "warn";
+  return "neutral";
+}
+
+/** Matches the repository's cancel rule: any non-terminal job. */
+function canCancelJob(status: HistoricalJobStatus): boolean {
+  return status === "QUEUED" || status === "RUNNING" || status === "PAUSED";
+}
+
+/** Matches the repository's resume rule: parked or interrupted jobs only. */
+function canResumeJob(status: HistoricalJobStatus): boolean {
+  return status === "PAUSED" || status === "INTERRUPTED";
 }
 
 export interface HistoricalFocus {
@@ -112,6 +134,47 @@ export function RetentionFieldsView({ draft, errors, status, saveDisabled, onCha
   );
 }
 
+export interface ScheduleFieldsViewProps {
+  configId: string;
+  value: string;
+  error: string | null;
+  savedMinutes: number | null;
+  onChange: (configId: string, raw: string) => void;
+  onSave: (configId: string) => void;
+  onClear: (configId: string) => void;
+}
+
+/**
+ * Pure presentational schedule editor for one sync config. The raw draft text
+ * is rendered verbatim so invalid input stays visible; Save is never disabled
+ * because invalid input is rejected before the API call, not hidden.
+ */
+export function ScheduleFieldsView({ configId, value, error, savedMinutes, onChange, onSave, onClear }: ScheduleFieldsViewProps) {
+  return (
+    <div className="mt-2 flex flex-wrap items-end gap-2">
+      <label className="text-xs text-slate-300">
+        Every (minutes)
+        <input
+          aria-label={`Schedule minutes for ${configId}`}
+          type="text"
+          inputMode="numeric"
+          placeholder={`${HISTORICAL_SCHEDULE_MIN_MINUTES}–${HISTORICAL_SCHEDULE_MAX_MINUTES}`}
+          className={`${input} mt-1 w-24`}
+          value={value}
+          aria-invalid={error !== null}
+          onChange={(e) => onChange(configId, e.target.value)}
+        />
+      </label>
+      <button type="button" className={button} onClick={() => onSave(configId)}>Save schedule</button>
+      <button type="button" className={button} onClick={() => onClear(configId)}>Clear</button>
+      <span className="text-xs text-slate-400">
+        {savedMinutes === null ? "Unscheduled" : `Saved: every ${savedMinutes} min`}
+      </span>
+      {error && <span className="text-xs text-amber-300" role="alert">{error}</span>}
+    </div>
+  );
+}
+
 export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
   const [canonicalId, setCanonicalId] = useState("");
   const [interval, setInterval] = useState<CandleInterval>("1D");
@@ -129,6 +192,13 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [jobs, setJobs] = useState<HistoricalSyncJobView[] | null>(null);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [jobsError, setJobsError] = useState<string | null>(null);
+  const [scheduleDrafts, setScheduleDrafts] = useState<Record<string, string>>({});
+  const [scheduleErrors, setScheduleErrors] = useState<Record<string, string>>({});
+  const [backfillPreview, setBackfillPreview] = useState<BackfillPreview | null>(null);
+  const [backfillBusy, setBackfillBusy] = useState(false);
 
   const loadConfigs = () => {
     void fetchSyncConfigs().then(setConfigs).catch((cause) => setError(toError(cause)));
@@ -147,8 +217,13 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
       setError(toError(cause));
     });
   };
+  const loadJobs = () => {
+    setJobsLoading(true);
+    setJobsError(null);
+    void fetchHistoricalJobs().then(setJobs).catch((cause) => setJobsError(toError(cause))).finally(() => setJobsLoading(false));
+  };
 
-  useEffect(() => { loadConfigs(); loadRetention(); }, []);
+  useEffect(() => { loadConfigs(); loadRetention(); loadJobs(); }, []);
 
   // M6-C: prefill the historical query from an activity result reference.
   // Date inputs are India-local calendar dates, so convert with istDateString
@@ -161,7 +236,15 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     setInterval(form.interval);
     setFrom(form.from);
     setTo(form.to);
+    setBackfillPreview(null);
   }, [focus]);
+
+  // Any edit to the request fields invalidates a previously previewed request,
+  // so Start stays disabled until the owner previews the new values.
+  const updateCanonicalId = (value: string) => { setCanonicalId(value); setBackfillPreview(null); };
+  const updateInterval = (value: CandleInterval) => { setInterval(value); setBackfillPreview(null); };
+  const updateFrom = (value: string) => { setFrom(value); setBackfillPreview(null); };
+  const updateTo = (value: string) => { setTo(value); setBackfillPreview(null); };
 
   const readCached = async () => {
     // Date-only inputs are India-local calendar dates: inclusive local midnight
@@ -227,7 +310,7 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
       updatedAt: now
     };
     try {
-      await saveSyncConfig(config);
+      await createSyncConfig(config);
       setMessage("Sync configuration saved.");
       loadConfigs();
     } catch (cause) { setError(toError(cause)); }
@@ -235,13 +318,105 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
 
   const toggleConfig = async (config: HistoricalSyncConfig) => {
     try {
-      await saveSyncConfig({ ...config, enabled: !config.enabled, updatedAt: new Date().toISOString() });
+      await createSyncConfig({ ...config, enabled: !config.enabled, updatedAt: new Date().toISOString() });
       loadConfigs();
     } catch (cause) { setError(toError(cause)); }
   };
 
   const removeConfig = async (id: string) => {
     try { await deleteSyncConfig(id); loadConfigs(); } catch (cause) { setError(toError(cause)); }
+  };
+
+  const scheduleDraftFor = (config: HistoricalSyncConfig): string => {
+    const saved = scheduleMinutesOf(config.scheduleJson);
+    return scheduleDrafts[config.id] ?? (saved.ok && saved.minutes !== null ? String(saved.minutes) : "");
+  };
+
+  const scheduleErrorFor = (config: HistoricalSyncConfig): string | null => {
+    const draftError = scheduleErrors[config.id];
+    if (draftError !== undefined) return draftError;
+    const saved = scheduleMinutesOf(config.scheduleJson);
+    return saved.ok ? null : saved.error;
+  };
+
+  const persistSchedule = async (config: HistoricalSyncConfig, minutes: number | null) => {
+    try {
+      await saveSyncConfig({
+        ...config,
+        scheduleJson: scheduleJsonFromMinutes(minutes),
+        updatedAt: new Date().toISOString()
+      });
+      setMessage(minutes === null ? "Schedule cleared; config is unscheduled." : `Schedule saved (every ${minutes} minutes).`);
+      setScheduleDrafts((prev) => { const next = { ...prev }; delete next[config.id]; return next; });
+      setScheduleErrors((prev) => { const next = { ...prev }; delete next[config.id]; return next; });
+      loadConfigs();
+    } catch (cause) { setError(toError(cause)); }
+  };
+
+  const saveSchedule = (config: HistoricalSyncConfig) => {
+    const parsed = parseScheduleMinutes(scheduleDraftFor(config));
+    if (!parsed.ok) {
+      // Invalid input is shown in place and never reaches the API.
+      setScheduleErrors((prev) => ({ ...prev, [config.id]: parsed.error }));
+      return;
+    }
+    void persistSchedule(config, parsed.minutes);
+  };
+
+  const clearSchedule = (config: HistoricalSyncConfig) => { void persistSchedule(config, null); };
+
+  const runBackfillPreview = async () => {
+    const built = buildBackfillRequest({ canonicalId, interval, from, to });
+    if (!built.ok) { setError(built.error); return; }
+    setBackfillBusy(true);
+    setError(null);
+    setBackfillPreview(null);
+    try {
+      setBackfillPreview(await previewBackfill(built.request));
+    } catch (cause) {
+      setError(toError(cause));
+    } finally {
+      setBackfillBusy(false);
+    }
+  };
+
+  const runBackfillStart = async () => {
+    const built = buildBackfillRequest({ canonicalId, interval, from, to });
+    if (!built.ok) { setError(built.error); return; }
+    setBackfillBusy(true);
+    setError(null);
+    try {
+      const result = await startBackfill(built.request);
+      if (result.ok) {
+        setMessage(`Backfill job queued: ${result.job.runId}`);
+        // A queued job consumed the preview; a fresh preview is required before another start.
+        setBackfillPreview(null);
+        loadJobs();
+      } else {
+        // The 409 refusal is shown as preview data; no job was created.
+        setBackfillPreview(result.preview);
+      }
+    } catch (cause) {
+      setError(toError(cause));
+    } finally {
+      setBackfillBusy(false);
+    }
+  };
+
+  const cancelJob = async (runId: string) => {
+    try {
+      await cancelHistoricalJob(runId);
+      setMessage(`Cancellation requested for job ${runId}.`);
+      loadJobs();
+    } catch (cause) { setError(toError(cause)); }
+  };
+
+  const resumeJob = async (runId: string) => {
+    try {
+      await resumeHistoricalJob(runId);
+      setMessage(`Job ${runId} resumed.`);
+      loadJobs();
+    } catch (cause) { setError(toError(cause)); }
   };
 
   const saveRetentionSettings = async () => {
@@ -284,22 +459,53 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
       <div className="mt-3 grid gap-2 sm:grid-cols-4">
         <InstrumentPicker
           value={canonicalId}
-          onChange={setCanonicalId}
+          onChange={updateCanonicalId}
           label="Instrument"
           placeholder="Search by symbol or name…"
           disabled={loading}
         />
-        <select aria-label="Interval" className={input} value={interval} onChange={(e) => setInterval(e.target.value as CandleInterval)}>
+        <select aria-label="Interval" className={input} value={interval} onChange={(e) => updateInterval(e.target.value as CandleInterval)}>
           {candleIntervalSchema.options.map((i) => <option key={i} value={i}>{i}</option>)}
         </select>
-        <input aria-label="From" type="date" className={input} value={from} onChange={(e) => setFrom(e.target.value)} />
-        <input aria-label="To" type="date" className={input} value={to} onChange={(e) => setTo(e.target.value)} />
+        <input aria-label="From" type="date" className={input} value={from} onChange={(e) => updateFrom(e.target.value)} />
+        <input aria-label="To" type="date" className={input} value={to} onChange={(e) => updateTo(e.target.value)} />
       </div>
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" disabled={loading} className={button} onClick={() => void readCached()}>Read cached</button>
         <button type="button" disabled={loading} className={button} onClick={() => void fetchFromProvider()}>Fetch from provider</button>
         <button type="button" disabled={loading} className={button} onClick={() => void addConfig()}>Add sync config</button>
+        <button type="button" disabled={loading || backfillBusy} className={button} onClick={() => void runBackfillPreview()}>Preview backfill</button>
+        <button type="button" disabled={backfillBusy || backfillPreview?.ok !== true} className={button} onClick={() => void runBackfillStart()}>Start backfill</button>
+        {backfillBusy && <span className="text-xs text-slate-400" role="status">Working…</span>}
       </div>
+
+      {backfillPreview && (
+        <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-xs">
+          <h4 className="text-sm font-semibold text-slate-200">Backfill preview</h4>
+          {backfillPreview.ok ? (
+            <>
+              <p className="mt-1 text-slate-400">
+                Providers: {backfillPreview.providers.length > 0 ? backfillPreview.providers.join(", ") : "none"}
+                {" · "}Chunks: {backfillPreview.chunkCount}
+                {" · "}Estimated requests: {backfillPreview.estimatedRequests}
+                {" · "}Daily backfill cap remaining: {backfillPreview.backfillCapRemaining}
+              </p>
+              <p className="mt-1 text-slate-400">
+                First chunk: {new Date(backfillPreview.firstChunk.fromMs).toISOString()} → {new Date(backfillPreview.firstChunk.toMs).toISOString()}
+              </p>
+              {backfillPreview.warnings.length > 0 && (
+                <ul className="mt-1 space-y-1">
+                  {backfillPreview.warnings.map((warning, i) => <li key={i} className="text-amber-300">{warning}</li>)}
+                </ul>
+              )}
+            </>
+          ) : (
+            <p className="mt-1 text-amber-300" role="alert">
+              Preview refused ({backfillPreview.reason}): {backfillPreview.message}
+            </p>
+          )}
+        </div>
+      )}
 
       {error && <p className="mt-3 rounded-lg border border-amber-800/50 bg-amber-950/20 p-3 text-xs text-amber-100" role="alert">{error}</p>}
       {message && <p className="mt-3 text-xs text-slate-300" role="status">{message}</p>}
@@ -395,17 +601,78 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
         <h4 className="text-sm font-semibold text-slate-200">Sync configurations</h4>
         {configs.length === 0 && <p className="mt-1 text-xs text-slate-400">No sync configurations saved.</p>}
         <ul className="mt-2 space-y-2">
-          {configs.map((config) => (
-            <li key={config.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/40 p-2">
-              <span className="text-xs text-slate-200 break-all">{config.canonicalId} · {config.interval}</span>
-              <div className="flex items-center gap-2">
-                <StatusBadge label={config.enabled ? "Enabled" : "Disabled"} tone={config.enabled ? "ok" : "neutral"} />
-                <button type="button" className={button} onClick={() => void toggleConfig(config)}>{config.enabled ? "Disable" : "Enable"}</button>
-                <button type="button" className={button} onClick={() => void removeConfig(config.id)}>Remove</button>
-              </div>
-            </li>
-          ))}
+          {configs.map((config) => {
+            const savedSchedule = scheduleMinutesOf(config.scheduleJson);
+            return (
+              <li key={config.id} className="rounded-lg border border-slate-800 bg-slate-950/40 p-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-200 break-all">{config.canonicalId} · {config.interval}</span>
+                  <div className="flex items-center gap-2">
+                    <StatusBadge label={config.enabled ? "Enabled" : "Disabled"} tone={config.enabled ? "ok" : "neutral"} />
+                    <button type="button" className={button} onClick={() => void toggleConfig(config)}>{config.enabled ? "Disable" : "Enable"}</button>
+                    <button type="button" className={button} onClick={() => void removeConfig(config.id)}>Remove</button>
+                  </div>
+                </div>
+                <ScheduleFieldsView
+                  configId={config.id}
+                  value={scheduleDraftFor(config)}
+                  error={scheduleErrorFor(config)}
+                  savedMinutes={savedSchedule.ok ? savedSchedule.minutes : null}
+                  onChange={(configId, raw) => {
+                    setScheduleDrafts((prev) => ({ ...prev, [configId]: raw }));
+                    if (scheduleErrors[configId] !== undefined) {
+                      setScheduleErrors((prev) => { const next = { ...prev }; delete next[configId]; return next; });
+                    }
+                  }}
+                  onSave={() => saveSchedule(config)}
+                  onClear={() => clearSchedule(config)}
+                />
+              </li>
+            );
+          })}
         </ul>
+      </div>
+
+      <div className="mt-5 border-t border-slate-800 pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-sm font-semibold text-slate-200">Historical jobs</h4>
+          <button type="button" className={button} onClick={loadJobs} disabled={jobsLoading}>Refresh jobs</button>
+        </div>
+        {jobsLoading && <p className="mt-1 text-xs text-slate-400" role="status">Loading jobs…</p>}
+        {jobsError && <p className="mt-1 text-xs text-amber-300" role="alert">{jobsError}</p>}
+        {!jobsLoading && !jobsError && jobs !== null && jobs.length === 0 && (
+          <p className="mt-1 text-xs text-slate-400">No historical jobs recorded.</p>
+        )}
+        {jobs !== null && jobs.length > 0 && (
+          <ul className="mt-2 space-y-2">
+            {jobs.map((job) => {
+              const lastError = sanitizeJobError(job.lastErrorCode, job.lastErrorDetail);
+              return (
+                <li key={job.runId} className="rounded-lg border border-slate-800 bg-slate-950/40 p-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge label={job.status} tone={jobTone(job.status)} />
+                    <span className="text-xs text-slate-300">{job.kind}</span>
+                    <span className="text-xs text-slate-400">{job.canonicalId} · {job.interval}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Requested {new Date(job.requestedFromMs).toISOString()} → {new Date(job.requestedToMs).toISOString()}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Next retry: {job.nextAttemptAtMs === null ? "—" : new Date(job.nextAttemptAtMs).toISOString()}
+                    {job.pauseReason ? ` · Paused: ${job.pauseReason}` : ""}
+                  </p>
+                  {lastError && <p className="mt-1 text-xs text-amber-300 break-all">Last error: {lastError}</p>}
+                  {(canCancelJob(job.status) || canResumeJob(job.status)) && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {canCancelJob(job.status) && <button type="button" className={button} onClick={() => void cancelJob(job.runId)}>Cancel</button>}
+                      {canResumeJob(job.status) && <button type="button" className={button} onClick={() => void resumeJob(job.runId)}>Resume</button>}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
 
       <RetentionFieldsView

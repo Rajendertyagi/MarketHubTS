@@ -3,11 +3,11 @@ import { loadConfig, providerConfigFromAppConfig, redactConfigForLog } from "@ma
 import {
   openDatabase, runMigrations, defaultMigrationsFolder, SqliteCredentialStore, SqliteProviderSettings,
   SqliteProviderAuthStateStore, SqliteSubscriptionRepository, SqliteCatalogRepository, AppSettings, CandleRepository, SnapshotRepository,
-  McpActivityRepository, type DatabaseHandle
+  McpActivityRepository, HistoricalSyncJobRepository, type DatabaseHandle
 } from "@markethub/database";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMcpServer } from "@markethub/mcp-core";
-import { MarketDataService, ProviderRegistry, CatalogSyncService, CatalogMasterRefresh, fetchWithTimeout } from "@markethub/market-core";
+import { MarketDataService, ProviderRegistry, CatalogSyncService, CatalogMasterRefresh, fetchWithTimeout, HistoricalScheduleRunner } from "@markethub/market-core";
 import { LiveEventHub } from "@markethub/realtime";
 import { UpstoxAdapter } from "@markethub/broker-upstox";
 import { FyersAdapter } from "@markethub/broker-fyers";
@@ -76,6 +76,9 @@ let ownership: CatalogWriteOwnership | null = null;
 // G0-C: API-owned write coordinator. Reads the authoritative permit state from
 // G0-D ownership and owns active write scopes + the stop-admit drain.
 let writeCoordinator: CatalogWriteCoordinator | null = null;
+// M5 Phase 3: app-owned historical worker. Executes manual/backfill jobs always;
+// scheduled incremental enqueue is OFF unless the owner enables it (Phase 4 gate).
+let historicalRunner: HistoricalScheduleRunner | null = null;
 
 /**
  * WP3 listener-first seam. The HTTP listener is already bound when this runs;
@@ -499,6 +502,16 @@ async function main() {
     catalog,
     writeGuard: writeCoordinator ?? undefined
   });
+  // Phase 3 worker: one app-owned loop over the durable job records. Scheduled
+  // enqueue stays disabled until the owner enables the setting (Phase 4).
+  historicalRunner = new HistoricalScheduleRunner({
+    jobs: new HistoricalSyncJobRepository(db.db, db.sqlite),
+    configs: candleRepo,
+    candles: candleRepo,
+    service: historicalService,
+    ownerId: `scheduler-${process.pid}`,
+    scheduledEnqueueEnabled: () => appSettings.getMeta("historical_scheduler_enabled") === "true"
+  });
 
   // M6-A: one handler for the process lifetime; its factory builds a fresh
   // McpServer per request over the existing services. No second app/DB/provider.
@@ -634,6 +647,9 @@ async function main() {
   } else {
     startRefresh();
   }
+  // The worker runs after the listener is bound; it only claims existing jobs
+  // until scheduled enqueue is explicitly enabled.
+  historicalRunner.start();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error("startup_failed", { stage: "composition", message });
@@ -647,6 +663,11 @@ async function main() {
     shuttingDown = true;
     shutdownPromise = (async () => {
       logger.info("shutdown_start", { signal });
+      // Stop the historical worker first: abort its active request and await
+      // settlement before any database closure.
+      try { if (historicalRunner) await historicalRunner.stop(); } catch (error) {
+        logger.warn("historical_runner_stop_error", { message: error instanceof Error ? error.message : String(error) });
+      }
       // WP3-A: enter STOPPING, abort active I/O and AWAIT every refresh task and
       // its atomic transaction before any database closure (items 1–9).
       try { if (catalogRefresh) await catalogRefresh.stopAndWait(); } catch (error) {

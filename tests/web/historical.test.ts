@@ -4,21 +4,25 @@ import { createElement } from "../../apps/web/node_modules/react";
 import { renderToStaticMarkup } from "../../apps/web/node_modules/react-dom/server";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  backfillRequestSchema,
   candleIntervalSchema,
   istCalendarParts, istDateString, istDayStartMs, istMonthStartMs, nextIstMonthStartMs,
   parseIstDateOnly, parseIstDateRange, retentionCleanupResultSchema, retentionSettingsSchema,
   retentionSettingsViewSchema, type HistoricalCandle, type HistoricalSyncConfig,
-  type RetentionDataClass, type RetentionSettingsView
+  type HistoricalSyncJobView, type RetentionDataClass, type RetentionSettingsView
 } from "../../packages/contracts/src/index";
 import {
-  deleteSyncConfig, fetchCachedCandles, fetchCoverage, fetchOnDemandCandles, fetchRetention, fetchSyncConfigs,
-  HistoricalHttpError, runRetentionCleanup, saveRetention, saveSyncConfig
+  buildBackfillRequest, cancelHistoricalJob, deleteSyncConfig, fetchCachedCandles, fetchCoverage,
+  fetchHistoricalJob, fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSyncConfigs,
+  HistoricalHttpError, parseScheduleMinutes, previewBackfill, resumeHistoricalJob, runRetentionCleanup,
+  sanitizeJobError, saveRetention, saveSyncConfig, scheduleJsonFromMinutes, scheduleMinutesOf,
+  startBackfill
 } from "../../apps/web/src/lib/historical";
 import {
   draftFromView, parseRetentionDraft, retentionSaveDecision, retentionStatusInfo,
   type RetentionDraft, type RetentionLoadState
 } from "../../apps/web/src/lib/retention-form";
-import { HistoricalPanel, historicalFocusToForm, RetentionFieldsView } from "../../apps/web/src/components/HistoricalPanel";
+import { HistoricalPanel, historicalFocusToForm, RetentionFieldsView, ScheduleFieldsView } from "../../apps/web/src/components/HistoricalPanel";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -627,5 +631,235 @@ describe("historical on-demand fetch (P1 integration)", () => {
     const html = renderToStaticMarkup(createElement(HistoricalPanel, {}));
     expect(html).toContain("Fetch from provider");
     expect(html).toContain("Read cached");
+  });
+});
+
+// --- Phase 3 WP 3c: schedule editor, backfill preview/start, jobs list ---
+
+const job: HistoricalSyncJobView = {
+  runId: "run-1", configId: null, canonicalId: "A", interval: "1D", kind: "BACKFILL", status: "QUEUED",
+  requestedFromMs: 1, requestedToMs: 2, nextFromMs: null, nextAttemptAtMs: null, pauseReason: null,
+  scheduledForMs: null, attemptCount: 0, providerRequests: 0, candlesInserted: 0, candlesUnchanged: 0,
+  conflicts: 0, candlesRefreshed: 0, lastErrorCode: null, lastErrorDetail: null,
+  createdAt: "2026-01-01T00:00:00.000Z", startedAt: null, finishedAt: null, updatedAt: "2026-01-01T00:00:00.000Z"
+};
+
+const previewOk = {
+  ok: true, providers: ["FYERS"], chunkCount: 2, estimatedRequests: 2, backfillCapRemaining: 8,
+  firstChunk: { fromMs: 1, toMs: 2 }, warnings: ["range starts before documented availability"]
+};
+
+describe("Phase 3 WP 3c — backfill request mapping", () => {
+  test("date-only values map to the inclusive IST range and validate against the contract", () => {
+    const built = buildBackfillRequest({ canonicalId: " NIFTY ", interval: "1D", from: "2026-01-05", to: "2026-01-06" });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.request).toEqual({
+      canonicalId: "NIFTY", interval: "1D",
+      fromMs: Date.parse("2026-01-04T18:30:00.000Z"),
+      toMs: Date.parse("2026-01-06T18:29:59.999Z")
+    });
+    expect(backfillRequestSchema.safeParse(built.request).success).toBe(true);
+  });
+
+  test("blank instrument, invalid or inverted dates are rejected before any call", () => {
+    expect(buildBackfillRequest({ canonicalId: "  ", interval: "1D", from: "2026-01-05", to: "2026-01-05" }).ok).toBe(false);
+    expect(buildBackfillRequest({ canonicalId: "A", interval: "1D", from: "not-a-date", to: "2026-01-05" }).ok).toBe(false);
+    expect(buildBackfillRequest({ canonicalId: "A", interval: "1D", from: "2026-01-06", to: "2026-01-05" }).ok).toBe(false);
+  });
+
+  test("provider is passed through only when valid", () => {
+    const withProvider = buildBackfillRequest({ canonicalId: "A", interval: "1D", from: "2026-01-05", to: "2026-01-05", provider: "UPSTOX" });
+    expect(withProvider.ok).toBe(true);
+    if (withProvider.ok) expect(withProvider.request.provider).toBe("UPSTOX");
+    expect(buildBackfillRequest({ canonicalId: "A", interval: "1D", from: "2026-01-05", to: "2026-01-05", provider: "BOGUS" }).ok).toBe(false);
+  });
+});
+
+describe("Phase 3 WP 3c — backfill preview/start error handling", () => {
+  test("preview posts the validated request and parses an estimate", async () => {
+    let seenUrl = "";
+    let seenInit: RequestInit | undefined;
+    fakeFetch((url, init) => {
+      seenUrl = url;
+      seenInit = init;
+      return { status: 200, body: previewOk };
+    });
+
+    const result = await previewBackfill(request);
+    expect(seenUrl).toBe("/api/historical/jobs/backfill/preview");
+    expect(seenInit?.method).toBe("POST");
+    expect(JSON.parse(String(seenInit?.body))).toEqual(request);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.providers).toEqual(["FYERS"]);
+      expect(result.chunkCount).toBe(2);
+      expect(result.estimatedRequests).toBe(2);
+      expect(result.warnings).toHaveLength(1);
+    }
+  });
+
+  test("a preview refusal is returned as data, not thrown", async () => {
+    fakeFetch(() => ({ status: 200, body: { ok: false, reason: "NO_ELIGIBLE_PROVIDER", message: "no ACTIVE catalog mapping" } }));
+    const refused = await previewBackfill(request);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.reason).toBe("NO_ELIGIBLE_PROVIDER");
+      expect(refused.message).toContain("ACTIVE");
+    }
+  });
+
+  test("malformed preview payloads and auth failures are surfaced as HistoricalHttpError", async () => {
+    fakeFetch(() => ({ status: 200, body: { ok: true, providers: ["FYERS"] } }));
+    await expect(previewBackfill(request)).rejects.toBeInstanceOf(HistoricalHttpError);
+
+    fakeFetch(() => ({ status: 403, body: { error: "forbidden", message: "Backfill is local-owner only" } }));
+    try {
+      await previewBackfill(request);
+      throw new Error("expected rejection");
+    } catch (error) {
+      expect(error).toBeInstanceOf(HistoricalHttpError);
+      expect((error as HistoricalHttpError).kind).toBe("forbidden");
+    }
+  });
+
+  test("start returns the queued job on 202", async () => {
+    fakeFetch(() => ({ status: 202, body: { job, preview: previewOk } }));
+    const started = await startBackfill(request);
+    expect(started.ok).toBe(true);
+    if (started.ok) {
+      expect(started.job.runId).toBe("run-1");
+      expect(started.preview.chunkCount).toBe(2);
+    }
+  });
+
+  test("a 409 start refusal is returned as preview data and creates no job", async () => {
+    fakeFetch(() => ({ status: 409, body: { ok: false, reason: "BACKFILL_DAILY_CAP", message: "backfill daily cap reached" } }));
+    const refused = await startBackfill(request);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.preview.reason).toBe("BACKFILL_DAILY_CAP");
+  });
+
+  test("start rejects a malformed success payload", async () => {
+    fakeFetch(() => ({ status: 202, body: { job, preview: { ok: true } } }));
+    await expect(startBackfill(request)).rejects.toBeInstanceOf(HistoricalHttpError);
+  });
+});
+
+describe("Phase 3 WP 3c — historical jobs client", () => {
+  test("list, detail, cancel and resume parse job views", async () => {
+    fakeFetch(() => ({ status: 200, body: { jobs: [job] } }));
+    const jobs = await fetchHistoricalJobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]!.runId).toBe("run-1");
+
+    fakeFetch(() => ({ status: 200, body: { job } }));
+    expect((await fetchHistoricalJob("run-1")).status).toBe("QUEUED");
+
+    let cancelUrl = "";
+    fakeFetch((url) => {
+      cancelUrl = url;
+      return { status: 200, body: { ok: true, job: { ...job, status: "CANCELLED" } } };
+    });
+    expect((await cancelHistoricalJob("run-1")).status).toBe("CANCELLED");
+    expect(cancelUrl).toBe("/api/historical/jobs/run-1/cancel");
+
+    fakeFetch(() => ({ status: 200, body: { ok: true, job: { ...job, status: "PAUSED" } } }));
+    expect((await resumeHistoricalJob("run-1")).status).toBe("PAUSED");
+  });
+
+  test("malformed job payloads are rejected", async () => {
+    fakeFetch(() => ({ status: 200, body: { jobs: [{ runId: "run-1" }] } }));
+    await expect(fetchHistoricalJobs()).rejects.toBeDefined();
+
+    fakeFetch(() => ({ status: 200, body: { ok: true } }));
+    await expect(cancelHistoricalJob("run-1")).rejects.toBeInstanceOf(HistoricalHttpError);
+  });
+
+  test("a 404 job control surfaces the server message", async () => {
+    fakeFetch(() => ({ status: 404, body: { error: "not_found", message: "Job not found or already finished" } }));
+    await expect(cancelHistoricalJob("run-1")).rejects.toMatchObject({ message: "Job not found or already finished" });
+  });
+
+  test("saveSyncConfig updates by id with PUT", async () => {
+    let seenUrl = "";
+    let seenMethod = "";
+    fakeFetch((url, init) => {
+      seenUrl = url;
+      seenMethod = String(init?.method);
+      return { status: 200, body: { config: { ...config, scheduleJson: '{"everyMinutes":15}' } } };
+    });
+    const saved = await saveSyncConfig({ ...config, scheduleJson: scheduleJsonFromMinutes(15) });
+    expect(seenUrl).toBe("/api/historical/sync-configs/sync-1");
+    expect(seenMethod).toBe("PUT");
+    expect(saved.scheduleJson).toBe('{"everyMinutes":15}');
+  });
+});
+
+describe("Phase 3 WP 3c — schedule validation passthrough", () => {
+  test("parseScheduleMinutes accepts only blank or whole minutes 5-1440", () => {
+    expect(parseScheduleMinutes("")).toEqual({ ok: true, minutes: null });
+    expect(parseScheduleMinutes("   ")).toEqual({ ok: true, minutes: null });
+    expect(parseScheduleMinutes("5")).toEqual({ ok: true, minutes: 5 });
+    expect(parseScheduleMinutes("1440")).toEqual({ ok: true, minutes: 1440 });
+    for (const raw of ["0", "4", "1441", "-5", "1.5", "1e2", "abc", "+60"]) {
+      expect(parseScheduleMinutes(raw).ok).toBe(false);
+    }
+  });
+
+  test("scheduleMinutesOf never defaults invalid stored JSON", () => {
+    expect(scheduleMinutesOf(null)).toEqual({ ok: true, minutes: null });
+    expect(scheduleMinutesOf('{"everyMinutes":15}')).toEqual({ ok: true, minutes: 15 });
+    expect(scheduleMinutesOf("not json").ok).toBe(false);
+    expect(scheduleMinutesOf('{"everyMinutes":1}').ok).toBe(false);
+  });
+
+  test("scheduleJsonFromMinutes round-trips and null stays unscheduled", () => {
+    expect(scheduleJsonFromMinutes(null)).toBeNull();
+    const json = scheduleJsonFromMinutes(15);
+    expect(json).toBe('{"everyMinutes":15}');
+    expect(scheduleMinutesOf(json)).toEqual({ ok: true, minutes: 15 });
+  });
+
+  test("sanitizeJobError bounds and flattens provider text", () => {
+    expect(sanitizeJobError(null, null)).toBeNull();
+    expect(sanitizeJobError("RATE_LIMITED", null)).toBe("RATE_LIMITED");
+    expect(sanitizeJobError(null, "a\n\tb   c")).toBe("a b c");
+    expect(sanitizeJobError("CODE", "   ")).toBe("CODE");
+    const long = sanitizeJobError("CODE", "x".repeat(500));
+    expect(long).not.toBeNull();
+    expect(long!.startsWith("CODE: ")).toBe(true);
+    expect(long!.endsWith("…")).toBe(true);
+    expect(long!.length).toBeLessThan(250);
+  });
+});
+
+describe("Phase 3 WP 3c — schedule view and panel actions", () => {
+  test("ScheduleFieldsView renders the raw draft, saved cadence and field error", () => {
+    const html = renderToStaticMarkup(createElement(ScheduleFieldsView, {
+      configId: "sync-1",
+      value: "4",
+      error: "Enter whole minutes between 5 and 1440, or leave blank for unscheduled.",
+      savedMinutes: 15,
+      onChange: () => {},
+      onSave: () => {},
+      onClear: () => {}
+    }));
+    expect(html).toContain('aria-label="Schedule minutes for sync-1"');
+    expect(html).toMatch(/aria-label="Schedule minutes for sync-1"[^>]*value="4"/);
+    expect(html).toContain('aria-invalid="true"');
+    expect(html).toContain("Saved: every 15 min");
+    expect(html).toContain("Save schedule");
+    expect(html).toContain("Clear");
+    expect(html).toContain("Enter whole minutes between 5 and 1440");
+  });
+
+  test("panel renders backfill actions with Start disabled until a preview succeeds", () => {
+    const html = renderToStaticMarkup(createElement(HistoricalPanel, {}));
+    expect(html).toContain("Preview backfill");
+    const startButton = html.match(/<button[^>]*>Start backfill<\/button>/)?.[0] ?? "";
+    expect(startButton).toContain('disabled=""');
+    expect(html).toContain("Historical jobs");
+    expect(html).toContain("Refresh jobs");
   });
 });

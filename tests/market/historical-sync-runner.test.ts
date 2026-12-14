@@ -92,7 +92,7 @@ function chunk(over: Partial<ChunkFetchOutcome> = {}): ChunkFetchOutcome {
   };
 }
 
-function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; serviceError?: Error } = {}) {
+function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; serviceError?: Error; scheduledEnqueue?: boolean } = {}) {
   const jobs = new MemoryJobStore();
   const clock = { now: NOW };
   const stored = (opts.stored ?? [NOW - 30 * MIN]).slice().sort((a, b) => a - b);
@@ -134,12 +134,26 @@ function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; se
     service,
     now: () => clock.now,
     ownerId: "test-owner",
-    tickIntervalMs: 1000
+    tickIntervalMs: 1000,
+    ...(opts.scheduledEnqueue !== undefined ? { scheduledEnqueueEnabled: () => opts.scheduledEnqueue! } : {})
   });
   return { jobs, runner, calls, stored, clock };
 }
 
 describe("HistoricalScheduleRunner", () => {
+  test("scheduled enqueue is gated off while manual/backfill jobs still execute", async () => {
+    const h = harness({ scheduledEnqueue: false });
+    h.jobs.enqueue({
+      runId: "run-manual", configId: null, canonicalId: CANON, interval: "5m", kind: "MANUAL_INCREMENTAL",
+      requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    await h.runner.runOnce(NOW);
+    expect(h.jobs.rows.filter((r) => r.configId === "cfg-1").length).toBe(0); // no scheduled job
+    expect(h.calls.length).toBe(1); // the manual job still ran
+    expect(h.jobs.rows[0]!.status).toBe("SUCCEEDED");
+  });
+
   test("a due config enqueues one job and coalesces repeat ticks within the interval", async () => {
     const h = harness();
     await h.runner.runOnce(NOW);
