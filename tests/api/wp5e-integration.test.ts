@@ -278,9 +278,9 @@ describe("WP5E — locked-by-default composition seam", () => {
     // REST registration: WP 4B-3 historical allowlist + WP 4B-4 option-chain
     // allowlist (all four capabilities enabled); M5 read services
     // (on-demand + futures chain) are live under the same standing activation.
-    expect(source).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings })');
+    expect(source).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings, fetchImpl: gatedFetch })');
     expect(source).not.toContain('createRestProviderRegistration({ mode: "locked" })');
-    expect(source).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog })');
+    expect(source).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog, fetchImpl: gatedFetch })');
     expect(source).not.toContain('createM5ReadServices({ mode: "locked", catalog })');
   });
 });

@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { retentionSettingsSchema, type CatalogWriteGuard, type RetentionSettings, type RetentionSettingsView } from "@markethub/contracts";
+import { retentionSettingsSchema, type CatalogWriteGuard, type RetentionSettings, type RetentionSettingsView, type WritePriority } from "@markethub/contracts";
 import { appMeta } from "./schema";
 import type { MarketHubDb } from "./index";
 
@@ -35,5 +35,27 @@ export class AppSettings {
       .values({ key: RETENTION_SETTINGS_KEY, value, updatedAt: now })
       .onConflictDoUpdate({ target: appMeta.key, set: { value, updatedAt: now } })
       .run();
+  }
+
+  /** Generic non-secret operational state (e.g. the scheduler rate-gate state). */
+  getMeta(key: string): string | null {
+    const row = this.db.select().from(appMeta).where(eq(appMeta.key, key)).get();
+    return row?.value ?? null;
+  }
+
+  /**
+   * Write generic operational state. Returns false when `priority: "B"` and the
+   * catalog refresh owns the write permit (background work skips, never queues);
+   * `"I"` keeps the existing throw-when-busy semantics.
+   */
+  setMeta(key: string, value: string, priority: WritePriority = "I"): boolean {
+    const gate = this.guard?.assertWritable(priority);
+    if (gate === "SKIP") return false;
+    const now = new Date();
+    this.db.insert(appMeta)
+      .values({ key, value, updatedAt: now })
+      .onConflictDoUpdate({ target: appMeta.key, set: { value, updatedAt: now } })
+      .run();
+    return true;
   }
 }

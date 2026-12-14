@@ -58,6 +58,45 @@ export function emptyRateGateState(istDate: string): RateGateState {
   return { version: 1, day: { istDate, requests: 0, backfillAttempts: 0 }, buckets: {} };
 }
 
+/**
+ * Strictly validate persisted gate state. Corrupt/unknown state fails closed
+ * (throws) rather than resetting the budget to zero; the owner reset route is
+ * the recovery path.
+ */
+export function parseRateGateState(raw: string | null, istDate: string): RateGateState {
+  if (raw === null) return emptyRateGateState(istDate);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("RATE_GATE_STATE_CORRUPT");
+  }
+  const s = parsed as Partial<RateGateState> | null;
+  if (
+    !s || s.version !== 1 ||
+    typeof s.day?.istDate !== "string" ||
+    typeof s.day?.requests !== "number" || !Number.isSafeInteger(s.day.requests) || s.day.requests < 0 ||
+    typeof s.day?.backfillAttempts !== "number" || !Number.isSafeInteger(s.day.backfillAttempts) || s.day.backfillAttempts < 0 ||
+    typeof s.buckets !== "object" || s.buckets === null
+  ) {
+    throw new Error("RATE_GATE_STATE_CORRUPT");
+  }
+  for (const bucket of Object.values(s.buckets)) {
+    if (
+      !bucket || !Array.isArray(bucket.timestamps) ||
+      bucket.timestamps.some((t) => !Number.isFinite(t)) ||
+      !(bucket.lastRequestAtMs === null || Number.isFinite(bucket.lastRequestAtMs))
+    ) {
+      throw new Error("RATE_GATE_STATE_CORRUPT");
+    }
+  }
+  return {
+    version: 1,
+    day: { istDate: s.day.istDate, requests: s.day.requests, backfillAttempts: s.day.backfillAttempts },
+    buckets: s.buckets
+  };
+}
+
 /** Reset day counters on IST date change; rolling windows are timestamp-pruned only, never cleared. */
 export function rollRateGateDay(state: RateGateState, istDate: string): RateGateState {
   if (state.day.istDate === istDate) return state;

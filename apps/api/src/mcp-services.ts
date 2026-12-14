@@ -6,6 +6,7 @@ import type { McpResult, McpServices } from "@markethub/mcp-core";
 import type {
   CatalogRepository, MarketDataService, HistoricalCandleService, OptionChainSnapshotService
 } from "@markethub/market-core";
+import { runWithRequestContext } from "@markethub/market-core";
 import type { LiveEventHub } from "@markethub/realtime";
 import { composeProviderStatuses } from "./provider-routes";
 import {
@@ -102,11 +103,13 @@ export function createHttpMcpServices(
       // provider call was awaited, splitting the operation and turning its
       // writes into a provider-unavailable result. `withScope` admits the scope
       // only while the permit is IDLE/RESERVED and the grant drain waits for it.
-      if (!writeGuard) return { ok: true, value: await historicalService.fetchOnDemand(req) };
+      if (!writeGuard) return { ok: true, value: await runWithRequestContext("INTERACTIVE", () => historicalService.fetchOnDemand(req)) };
       try {
         return {
           ok: true,
-          value: await writeGuard.withScope("I", () => historicalService.fetchOnDemand(req))
+          value: await writeGuard.withScope("I", () =>
+            runWithRequestContext("INTERACTIVE", () => historicalService.fetchOnDemand(req))
+          )
         };
       } catch (error) {
         if (error instanceof CatalogWriteBusyError) return busy();

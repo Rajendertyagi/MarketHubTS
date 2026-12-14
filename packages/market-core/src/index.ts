@@ -85,6 +85,7 @@ export {
   UPSTOX_RATE_GATE_LIMITS,
   assessRateGate,
   emptyRateGateState,
+  parseRateGateState,
   pruneRateGateWindows,
   rateGateLimitsFor,
   recordRateGateRequest,

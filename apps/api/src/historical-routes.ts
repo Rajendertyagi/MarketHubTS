@@ -13,6 +13,7 @@ import {
   type RetentionCleanupResult as RetentionCleanupResultContract
 } from "@markethub/contracts";
 import type { HistoricalCandleService } from "@markethub/market-core";
+import { runWithRequestContext } from "@markethub/market-core";
 import type { AppSettings, CandleRepository, SnapshotRepository, McpActivityRepository } from "@markethub/database";
 import { isLocalPeer } from "./lib/net";
 import { runInteractiveWrite, writeBusyResponse, type ApiWriteGuard } from "./catalog-write-coordinator";
@@ -105,7 +106,9 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     if (!parsed.success) return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Invalid range request" }), 400);
     // G0-C #21: one scope spans upsertCandles + addRangeNote; 503 before fetch.
     const result = await runInteractiveWrite(deps.writeGuard, () =>
-      deps.service.fetchOnDemand(parsed.data as CandleRangeRequest)
+      runWithRequestContext("INTERACTIVE", () =>
+        deps.service.fetchOnDemand(parsed.data as CandleRangeRequest)
+      )
     );
     if (result instanceof Response) return result;
     return c.json({

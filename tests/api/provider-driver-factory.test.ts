@@ -226,9 +226,9 @@ describe("production composition invariants (source-level, exact index.ts)", () 
     // REST registration: WP 4B-3 historical allowlist + WP 4B-4 option-chain
     // allowlist (all four capabilities enabled); M5 read services are live
     // under the standing activation.
-    expect(indexSource).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings })');
+    expect(indexSource).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings, fetchImpl: gatedFetch })');
     expect(indexSource).not.toContain('createRestProviderRegistration({ mode: "locked" })');
-    expect(indexSource).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog })');
+    expect(indexSource).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog, fetchImpl: gatedFetch })');
     expect(indexSource).not.toContain('createM5ReadServices({ mode: "locked", catalog })');
   });
 

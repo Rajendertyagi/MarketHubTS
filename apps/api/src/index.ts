@@ -7,7 +7,7 @@ import {
 } from "@markethub/database";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMcpServer } from "@markethub/mcp-core";
-import { MarketDataService, ProviderRegistry, CatalogSyncService, CatalogMasterRefresh } from "@markethub/market-core";
+import { MarketDataService, ProviderRegistry, CatalogSyncService, CatalogMasterRefresh, fetchWithTimeout } from "@markethub/market-core";
 import { LiveEventHub } from "@markethub/realtime";
 import { UpstoxAdapter } from "@markethub/broker-upstox";
 import { FyersAdapter } from "@markethub/broker-fyers";
@@ -27,6 +27,7 @@ import { CatalogWriteCoordinator } from "./catalog-write-coordinator";
 import {
   createM5Services, createM5ReadServices, createRestProviderRegistration
 } from "./m5-composition";
+import { createQuotaAwareGatedFetch } from "./rate-gate-store";
 
 type RunningServer = ReturnType<typeof Bun.serve>;
 
@@ -481,11 +482,14 @@ async function main() {
   // services (on-demand quote/depth + futures chain) run LIVE under the
   // Stage G standing activation with the shared credential store.
   const appSettings = new AppSettings(db.db, writeCoordinator ?? undefined);
+  // Shared rate gate: one wrapped FetchLike for every REST adapter, routed per
+  // documented provider quota family; state in app_meta written at B priority.
+  const gatedFetch = createQuotaAwareGatedFetch({ baseFetch: fetchWithTimeout, settings: appSettings });
   const candleRepo = new CandleRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const activityRepo = new McpActivityRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
-  const restProviders = createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings });
-  const m5ReadServices = createM5ReadServices({ mode: "live", credentials, settings, catalog });
+  const restProviders = createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings, fetchImpl: gatedFetch });
+  const m5ReadServices = createM5ReadServices({ mode: "live", credentials, settings, catalog, fetchImpl: gatedFetch });
   const { historicalService, snapshotService } = createM5Services({
     candles: candleRepo,
     snapshots: snapshotRepo,
