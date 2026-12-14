@@ -208,7 +208,10 @@ export class HistoricalCandleService {
       // historical range can never become available later). Interactive
       // on-demand fetches do not set the flag and stay warn-only.
       let availabilityClampFromMs: number | null = null;
-      if (options.enforceAvailability) {
+      // Expired-contract requests keep warn-only behavior: their availability
+      // windows differ from active history and need a separate decision
+      // before expired backfills are scheduled through the runner.
+      if (options.enforceAvailability && request.expired !== true) {
         const start = availabilityStartMs(provider.id, request.interval, this.now());
         if (start !== null && request.toMs < start) {
           const detail = `Requested range ends before the documented ${provider.id} availability for ${request.interval} (from ${new Date(start).toISOString()}); not attempted`;

@@ -1031,6 +1031,49 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  test("enforced availability boundary equality: toMs=start-1 blocked, toMs=start attempted, fromMs=start unclamped", async () => {
+    const p = new FakeProvider("FYERS", []);
+    const h = harness([p]);
+    try {
+      // toMs == start - 1: entirely before availability -> blocked.
+      const blocked = await h.service.fetchChunk(
+        request({ interval: "5m", fromMs: FYERS_5M_START - 1000, toMs: FYERS_5M_START - 1 }),
+        { enforceAvailability: true }
+      );
+      expect(p.calls.length).toBe(0);
+      expect(blocked.providerOutcomes).toEqual([{ provider: "FYERS", outcome: "PERMANENT" }]);
+      // toMs == start: attempted (clamped fromMs == start).
+      await h.service.fetchChunk(
+        request({ interval: "5m", fromMs: FYERS_5M_START - 1000, toMs: FYERS_5M_START }),
+        { enforceAvailability: true }
+      );
+      expect(p.calls.length).toBe(1);
+      expect(p.calls[0]!.fromMs).toBe(FYERS_5M_START);
+      // fromMs == start: attempted unclamped, no head note.
+      const unclamped = await h.service.fetchChunk(
+        request({ interval: "5m", fromMs: FYERS_5M_START, toMs: FYERS_5M_START + 1000 }),
+        { enforceAvailability: true }
+      );
+      expect(p.calls.length).toBe(2);
+      expect(p.calls[1]!.fromMs).toBe(FYERS_5M_START);
+      expect(unclamped.notes.length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("enforced availability skips expired-contract requests (warn-only until separately decided)", async () => {
+    const p = new FakeProvider("FYERS", []);
+    const h = harness([p]);
+    try {
+      const req = request({
+        interval: "5m", expired: true,
+        fromMs: Date.parse("2025-01-01T00:00:00Z"), toMs: Date.parse("2025-01-31T00:00:00Z")
+      });
+      await h.service.fetchChunk(req, { enforceAvailability: true });
+      expect(p.calls.length).toBe(1); // attempted unchanged, no clamp/block
+      expect(p.calls[0]!.fromMs).toBe(req.fromMs);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("enforced availability: Upstox absolute intraday start (2022-01-01 IST) blocks earlier ranges", async () => {
     const p = new FakeProvider("UPSTOX", []);
     const h = harness([p]);
