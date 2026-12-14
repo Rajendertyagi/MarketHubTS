@@ -1,6 +1,6 @@
 # Historical Scheduler — Phase 5 Preparation Plan (offline only)
 
-> **Status:** PREPARATION ONLY. Phase 5 live activation (canary / provider-backed scheduled execution) is **NOT APPROVED** by this plan. `historical_scheduler_enabled` remains **OFF** throughout. No live provider calls, DB writes against the live database, or scheduler activation are authorized here. Governing plan: [`SCHEDULER_AND_BACKFILL_PLAN.md`](SCHEDULER_AND_BACKFILL_PLAN.md); closure record: [`SCHEDULER_PHASE_4_OUTCOME_2026-12-14.md`](SCHEDULER_PHASE_4_OUTCOME_2026-12-14.md) (closure addendum at `a24a69c`).
+> **Status:** PREPARATION ONLY. Phase 5 live activation (canary / provider-backed scheduled execution) is **NOT APPROVED** by this plan. `historical_scheduler_enabled` remains **OFF** throughout. No live provider calls, DB writes against the live database, or scheduler activation are authorized here. Governing plan: [`SCHEDULER_AND_BACKFILL_PLAN.md`](SCHEDULER_AND_BACKFILL_PLAN.md); closure record: [`SCHEDULER_PHASE_4_OUTCOME_2026-12-14.md`](SCHEDULER_PHASE_4_OUTCOME_2026-12-14.md) (closure addendum committed at `f36f9f6`, covering fixes through `a24a69c`).
 
 ## Purpose
 
@@ -18,7 +18,7 @@ Close the tracked gaps from the Phase 3/4 audits so that a later, separately aut
 
 ### WP5P-1 — P3 test gaps (no behavior change intended)
 
-- Dedicated regression test for the sentinel-resume session path (`sync-runner.ts`): a resumed job whose `nextFromMs` is the sentinel must plan `toMs` via the session-aware `lastCompletedCandleStart` (F&O 15:45 grid), discriminating against the pre-fix cash-grid result.
+- Dedicated regression test for the sentinel-resume session path (`sync-runner.ts`): a resumed job whose requested bounds are the sentinel (0/0) with `nextFromMs > 0` must plan `toMs` via the session-aware `lastCompletedCandleStart` (F&O 15:45 grid), discriminating against the pre-fix cash-grid result.
 - Future `range_to` edge (pre-existing P3 from the `a24a69c` re-audit): a future `range_to` aligned exactly to a candle start after close still clamps to `nowStart − step` in the FYERS adapter, which can omit the final candle. **Disposition:** fix in the adapter (judge future ranges against `lastCompletedCandleStart` consistently) with a discriminating test, or explicitly document as accepted with a test pinning current behavior. Recommendation: fix — same omission class as `a24a69c`.
 
 ### WP5P-2 — Runtime availability-window policy (**owner decision required**)
@@ -28,7 +28,7 @@ Today `PROVIDER_HISTORY_AVAILABILITY` (`backfill.ts`) produces preview warnings 
 | Option | Behavior | Trade-off |
 |---|---|---|
 | A. Warn-only (status quo) | Preview warns; runtime attempts and reports provider rejection honestly | Simplest; scheduled jobs may burn attempts on ranges the provider will reject |
-| B. Runtime clamp/defer (recommended) | Service/runner checks availability per provider before fetch; out-of-window providers record `DEFERRED`/`UNAVAILABLE` without consuming attempts; in-window providers proceed | No wasted attempts; needs careful per-provider outcome semantics and tests |
+| B. Runtime clamp/defer (recommended) | Service/runner checks availability per provider before fetch; the requested window is clamped to availability, or the provider records authoritative `UNAVAILABLE` (permanent for that fixed range) without consuming attempts; in-window providers proceed | No wasted attempts; needs careful per-provider outcome semantics and tests. **Not `DEFERRED` for fixed historical ranges:** the runner's DEFERRED branch pauses and retries indefinitely, and a now-relative availability window never moves backward to cover an old range — `DEFERRED` fits only ranges that can become available later |
 | C. Enforce only for scheduled jobs | Backfill/manual keep warn-only; scheduled incremental enqueues are clamped to availability | Middle ground; two behaviors to document and test |
 
 **Blocking:** WP5P-2 implementation waits for the owner's choice. The plan recommends **B** for scheduled and backfill jobs, warn-only retained for interactive on-demand fetches (user explicitly asked; provider remains authority).
@@ -40,6 +40,7 @@ The API surface exists (`GET`/`PUT /api/historical/scheduler`, `POST .../reset-b
 - Current enabled state (default OFF), jobs by status, per-provider backfill cap remaining, gate `stateValid`.
 - Local-owner enable/disable toggle calling the existing `PUT` (strict schema already enforced server-side); reset-budget action only when `stateValid` is false, with confirmation copy.
 - No new backend endpoints unless the audit finds a gap; all state read through the existing surface.
+- The WP audit must verify the toggle defaults OFF and the copy states it is an **enqueue gate, not a kill switch** (disabling does not cancel already-queued scheduled jobs).
 
 ### WP5P-4 — Operator UI completeness
 
