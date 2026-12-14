@@ -196,7 +196,9 @@ function fakeDeps() {
   const historicalService = {
     getCached: (req: { canonicalId: string }) => { calls.push(`getCached:${req.canonicalId}`); return []; },
     getCoverageStatus: (req: { canonicalId: string }) => { calls.push(`getCoverage:${req.canonicalId}`); return { gaps: [], unavailableNotes: [] }; },
-    fetchOnDemand: async (req: { canonicalId: string }) => { calls.push(`fetchOnDemand:${req.canonicalId}`); return { candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }; }
+    fetchOnDemand: async (req: { canonicalId: string }) => { calls.push(`fetchOnDemand:${req.canonicalId}`); return { candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }; },
+    fetchChunk: async (req: { canonicalId: string }) => { calls.push(`fetchOnDemand:${req.canonicalId}`); return { candles: [], notes: [], unavailable: [], providersTried: [], providerOutcomes: [], authRequired: false, collapsedConflicts: 0 }; },
+    persistChunk: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] })
   } as never;
   const snapshotService = {
     listSnapshots: (configId?: string) => { calls.push(`listSnapshots:${configId ?? ""}`); return []; },
@@ -206,7 +208,9 @@ function fakeDeps() {
       return { ok: true, snapshots: [], nextCursor: null };
     },
     getSnapshot: (id: string) => { calls.push(`getSnapshot:${id}`); return id === "missing" ? null : { id, configId: null, capturedAt: "2026-01-01T00:00:00.000Z", provider: "UPSTOX", envelope: { strikes: [] }, provenance: {} }; },
-    captureOnDemand: async (req: { underlyingCanonicalId: string }) => { calls.push(`captureOnDemand:${req.underlyingCanonicalId}`); return { snapshot: null, error: "no provider available" }; }
+    captureOnDemand: async (req: { underlyingCanonicalId: string }) => { calls.push(`captureOnDemand:${req.underlyingCanonicalId}`); return { snapshot: null, error: "no provider available" }; },
+    prepareCapture: async (req: { underlyingCanonicalId: string }) => { calls.push(`captureOnDemand:${req.underlyingCanonicalId}`); return { snapshot: null, error: "no provider available" }; },
+    storeCapture: (snapshot: unknown) => ({ snapshot, error: null })
   } as never;
   return { services: createHttpMcpServices(config, db, catalog, hub, registry, service, historicalService, snapshotService, {} as never), calls, auth };
 }
@@ -307,8 +311,8 @@ describe("M6-B2 HTTP adapter (direct factory)", () => {
     const services = createHttpMcpServices(
       config, {} as never, {} as never, {} as never, { getStatuses: () => ({}) } as never,
       { getSnapshot: () => ({ revision: 0, capturedAtMs: 0, items: [], connections: [] }), getConnectionStatus: () => ({ state: "NOT_STARTED" }) } as never,
-      { getCached: () => [], getCoverageStatus: () => ({ gaps: [], unavailableNotes: [] }), fetchOnDemand: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }) } as never,
-      { listSnapshots: () => [], listSnapshotsPage: () => ({ ok: true, snapshots: [], nextCursor: null }), getSnapshot: () => null, captureOnDemand: async () => ({ snapshot: null, error: "x" }) } as never,
+      { getCached: () => [], getCoverageStatus: () => ({ gaps: [], unavailableNotes: [] }), fetchOnDemand: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }), fetchChunk: async () => ({ candles: [], notes: [], unavailable: [], providersTried: [], providerOutcomes: [], authRequired: false, collapsedConflicts: 0 }), persistChunk: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }) } as never,
+      { listSnapshots: () => [], listSnapshotsPage: () => ({ ok: true, snapshots: [], nextCursor: null }), getSnapshot: () => null, captureOnDemand: async () => ({ snapshot: null, error: "x" }), prepareCapture: async () => ({ snapshot: null, error: "x" }), storeCapture: () => ({ snapshot: null, error: "x" }) } as never,
       {} as never, undefined, undefined, onDemand, futuresChain
     );
     const quote = await services.readOnDemandQuotes({ provider: "UPSTOX", component: "quote", instruments: [{ canonicalId: A, nativeIdentifier: "NSE_EQ|A" }] });

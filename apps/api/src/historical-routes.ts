@@ -104,12 +104,15 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     }
     const parsed = candleRangeRequestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Invalid range request" }), 400);
-    // G0-C #21: one scope spans upsertCandles + addRangeNote; 503 before fetch.
-    const result = await runInteractiveWrite(deps.writeGuard, () =>
-      runWithRequestContext("INTERACTIVE", () =>
-        deps.service.fetchOnDemand(parsed.data as CandleRangeRequest)
-      )
-    );
+    // G0-C #21: the write scope spans upsertCandles + addRangeNote only. The
+    // provider fetch (broker HTTP) runs BEFORE any scope is held (§5.9).
+    // Non-blocking preflight: if the permit is already owned, 503 before any
+    // provider call. No write scope is held over HTTP either way.
+    const busyPreflight = writeBusyResponse(deps.writeGuard);
+    if (busyPreflight) return busyPreflight;
+    const rangeRequest = parsed.data as CandleRangeRequest;
+    const chunk = await runWithRequestContext("INTERACTIVE", () => deps.service.fetchChunk(rangeRequest));
+    const result = await runInteractiveWrite(deps.writeGuard, () => deps.service.persistChunk(rangeRequest, chunk));
     if (result instanceof Response) return result;
     return c.json({
       candles: result.candles.map((candle) => historicalCandleSchema.parse(candle)),

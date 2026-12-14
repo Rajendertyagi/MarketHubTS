@@ -289,6 +289,7 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
       throw new Error(`TRANSIENT_THROTTLE_${response.status}`);
     }
     if (!response.ok) {
+      if (response.status === 401) throw new Error("FYERS_AUTH_REQUIRED: HTTP 401 (token invalid or expired)");
       if (response.status === 403) throw new Error("ENTITLEMENT_REQUIRED");
       if (response.status === 422) throw new Error("RANGE_EXCEEDS_PROVIDER_LIMIT:FYERS_HTTP_422");
       throw new Error(`FYERS_HTTP_${response.status}`);
@@ -314,7 +315,14 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
       return { candles: [], noData: true };
     }
     if (obj.s !== "ok" || !Array.isArray(obj.candles)) {
-      throw new Error(`FYERS_ERROR_${String(obj.code ?? "unknown")}`);
+      // Documented FYERS auth/token error codes (Troubleshooting): -8 (token
+      // expired), -15/-16/-17 (invalid token variants). 403-style permission
+      // errors stay entitlement/permanent; unknown codes stay transient.
+      const code = String(obj.code ?? "unknown");
+      if (["-8", "-15", "-16", "-17"].includes(code)) {
+        throw new Error(`FYERS_AUTH_REQUIRED: code ${code}`);
+      }
+      throw new Error(`FYERS_ERROR_${code}`);
     }
     const columns = expired && Array.isArray(obj.columns) ? obj.columns.map(String) : [];
     const candles: HistoricalCandle[] = [];

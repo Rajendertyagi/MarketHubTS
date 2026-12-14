@@ -1,6 +1,7 @@
 import {
   DAY_MS,
   IST_OFFSET_MS,
+  istCalendarParts,
   istDayStartMs,
   istMonthStartMs,
   istWeekStartMs,
@@ -16,6 +17,28 @@ import {
 
 const MINUTE_MS = 60_000;
 
+/** IST cash-session facts used for candle-grid anchoring (no holiday calendar). */
+export const IST_SESSION_OPEN_MINUTES = 9 * 60 + 15; // 09:15
+export const IST_SESSION_LENGTH_MINUTES = 6 * 60 + 15; // 375 (09:15-15:30)
+
+/** IST day start of the most recent weekday session day at/before `nowMs`. */
+function sessionDayStartMs(nowMs: number): number {
+  let dayStart = istDayStartMs(nowMs);
+  if (nowMs < dayStart + IST_SESSION_OPEN_MINUTES * MINUTE_MS) dayStart -= DAY_MS;
+  let weekday = istCalendarParts(dayStart).weekday;
+  while (weekday === 0 || weekday === 6) { // weekend -> previous Friday
+    dayStart -= DAY_MS;
+    weekday = istCalendarParts(dayStart).weekday;
+  }
+  return dayStart;
+}
+
+/** Last candle start fully inside a 375-minute session for `step`. */
+function lastFullStart(sessionStartMs: number, step: number): number {
+  const sessionLen = IST_SESSION_LENGTH_MINUTES * MINUTE_MS;
+  return sessionStartMs + Math.floor((sessionLen - step) / step) * step;
+}
+
 /** Step in ms for intraday intervals; null for period-class intervals. */
 export function intervalStepMs(interval: CandleInterval): number | null {
   const m = /^(\d+)m$/.exec(interval);
@@ -25,10 +48,27 @@ export function intervalStepMs(interval: CandleInterval): number | null {
   return null;
 }
 
-/** Start of the last fully completed candle (never the in-progress one). */
+/** Start of the last fully completed candle (never the in-progress one).
+ * Intraday candles are anchored to the IST session grid (09:15 open), not the
+ * UTC epoch: for steps that do not divide the 375-minute session a candle can
+ * cross the 15:30 close, and such candles are never returned. */
 export function lastCompletedCandleStart(nowMs: number, interval: CandleInterval): number {
   const step = intervalStepMs(interval);
-  if (step !== null) return Math.floor(nowMs / step) * step - step;
+  if (step !== null) {
+    const sessionStart = sessionDayStartMs(nowMs) + IST_SESSION_OPEN_MINUTES * MINUTE_MS;
+    const sessionLen = IST_SESSION_LENGTH_MINUTES * MINUTE_MS;
+    const lastFull = lastFullStart(sessionStart, step);
+    if (nowMs >= sessionStart + sessionLen) return lastFull;
+    const elapsed = nowMs - sessionStart;
+    if (elapsed < step) {
+      // No completed candle in this session yet: previous session's last one.
+      const prevDay = sessionDayStartMs(sessionStart - 1);
+      return lastFullStart(prevDay + IST_SESSION_OPEN_MINUTES * MINUTE_MS, step);
+    }
+    let start = sessionStart + Math.floor(elapsed / step) * step;
+    if (start + step > nowMs) start -= step; // exclude the in-progress candle
+    return Math.min(start, lastFull);
+  }
   if (interval === "1D") return istDayStartMs(nowMs) - DAY_MS;
   if (interval === "1W") return istWeekStartMs(nowMs) - 7 * DAY_MS;
   return istMonthStartMs(istMonthStartMs(nowMs) - 1); // previous IST month start

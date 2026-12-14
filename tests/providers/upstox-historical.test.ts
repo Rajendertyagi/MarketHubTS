@@ -102,6 +102,11 @@ describe("UpstoxHistoricalAdapter", () => {
     await expect(adapter.fetchCandles(request())).rejects.toThrow("MALFORMED_200");
   });
 
+  test("401 is classified as an auth failure, not a generic HTTP error", async () => {
+    const adapter = new UpstoxHistoricalAdapter({ token: "t", fetchImpl: async () => json({}, 401) });
+    await expect(adapter.fetchCandles(request())).rejects.toThrow("UPSTOX_AUTH_REQUIRED");
+  });
+
   test("403 is classified as entitlement; 429 sets a scoped cooldown", async () => {
     const forbidden = new UpstoxHistoricalAdapter({ token: "t", fetchImpl: async () => json({}, 403) });
     await expect(forbidden.fetchCandles(request())).rejects.toThrow("ENTITLEMENT_REQUIRED");

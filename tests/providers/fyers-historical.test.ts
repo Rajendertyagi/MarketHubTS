@@ -43,6 +43,30 @@ describe("FyersHistoricalAdapter", () => {
     expect(candles[0]!.provider).toBe("FYERS");
   });
 
+  test("HTTP 401 and documented token codes -8/-15/-16/-17 are auth failures", async () => {
+    for (const [status, body] of [
+      [401, {}],
+      [200, { s: "error", code: -8, message: "token expired" }],
+      [200, { s: "error", code: -15, message: "invalid token" }],
+      [200, { s: "error", code: -16, message: "cannot authenticate" }],
+      [200, { s: "error", code: -17, message: "token invalid or expired" }]
+    ] as Array<[number, unknown]>) {
+      const adapter = new FyersHistoricalAdapter({
+        token: "t", now: () => NOW,
+        fetchImpl: async () => json(body, status)
+      });
+      await expect(adapter.fetchCandles(request({ fromMs: Date.parse("2025-12-01T00:00:00Z"), toMs: Date.parse("2025-12-05T00:00:00Z") })))
+        .rejects.toThrow("FYERS_AUTH_REQUIRED");
+    }
+    // Unknown codes stay transient (no invented auth classification).
+    const unknown = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "error", code: -999, message: "?" })
+    });
+    await expect(unknown.fetchCandles(request({ fromMs: Date.parse("2025-12-01T00:00:00Z"), toMs: Date.parse("2025-12-05T00:00:00Z") })))
+      .rejects.toThrow("FYERS_ERROR_-999");
+  });
+
   test("single-day daily request whose toMs is the IST candle start passes the UTC-midnight candle through", async () => {
     // FYERS has no adapter-side window filter (epoch params only), so the
     // UTC-midnight daily candle reaches the service, which normalizes it to

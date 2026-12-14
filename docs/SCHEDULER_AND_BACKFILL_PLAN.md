@@ -1,6 +1,6 @@
 # Historical Scheduler & Backfill Plan (merged, adopted 2026-12-13)
 
-> **Status:** ADOPTED DESIGN (2026-12-13) with binding remediation decisions (2026-12-14, §16) — design only. Authorizes nothing. Each implementation phase requires its own bounded assignment and approval under `docs/PROJECT_MANAGER_PROTOCOL.md`.
+> **Status:** ADOPTED DESIGN (2026-12-13) with binding remediation decisions (2026-12-14, §16) and a proposed R6 remediation (2026-12-14, §17) — design only. Authorizes nothing. Each implementation phase requires its own bounded assignment and approval under `docs/PROJECT_MANAGER_PROTOCOL.md`.
 > **Lineage:** merges the owner-audited plan in this repository with the independent design plan `HISTORICAL_SCHEDULER_AND_BACKFILL_DESIGN_PLAN_2026-12-13.md` (operator Downloads, prepared against `develop@2146246`), adopted by owner instruction 2026-12-13. Where they differ, **§2 owner decisions bind**.
 > **Sources:** repository code on `develop`, official provider documentation (§6), and both design plans. No live provider call was made during design.
 
@@ -433,6 +433,53 @@ Large relative to earlier increments: one additive migration + job repository, c
 - R0 audited before R1; each WP has targeted RED→GREEN tests, a green full suite and green CI.
 - Final independent Phase 2 audit READY with no blocking/major findings before Phase 3.
 - Retained gates: scheduler not composed in production, expired paths gated, free tier only, no live calls.
+
+## 17. R6 remediation for the independent audit of 2026-12-14 (binding once approved)
+
+> **Status:** PROPOSED 2026-12-14. Owner has not yet chosen the implementation set; R6f needs an owner decision and R6g is a Phase 4 gate. Authorizes nothing. R6b refines §16.3's scope-lifetime wording (the scope wraps persistence only, never provider HTTP).
+> **Audit:** independent read-only audit at `8ca7f0a` — Phase 1 READY; Phase 2 NOT READY (2 P1, 4 P2, 1 Phase 4 gate). The cross-bucket lost-update concern was withdrawn by the auditor (single event loop).
+
+### 17.1 Findings (verified against code)
+
+| # | Sev | Finding | Evidence |
+|---|---|---|---|
+| G1 | P1 | A `TRANSIENT` provider outcome is handled as `PROVIDER_EMPTY`: it increments `consecutive_empty` and parks after 5 with no retry time | `sync-runner.ts` unresolved branch: `pauseReason` is only AUTH or EMPTY, `consecutiveEmpty: consecutive` always |
+| G2 | P1 | Interactive `I` write scope is held over provider HTTP (contradicts §5.9): historical REST route, MCP historical, MCP snapshot capture, REST snapshot capture | `historical-routes.ts` `runInteractiveWrite(..., fetchOnDemand)`; `snapshot-routes.ts:87-89`; `mcp-services.ts` `withScope("I", ...)` around fetch/capture; default drain timeout 2 s (`catalog-write-coordinator.ts:33`) vs 8 s provider timeout + retries |
+| G3 | P2 | Auth responses not normalized: HTTP 401 and FYERS body codes `-8/-15/-16/-17` are classified transient | service classifies only message tokens `AUTH_REQUIRED`/`TOKEN_EXPIRED`; FYERS adapter throws `FYERS_HTTP_401`; official FYERS troubleshooting documents those codes as auth errors |
+| G4 | P2 | Diagnostics of a non-checkpointing chunk are discarded (providers tried, unavailable, attempts) | only `checkpoint` writes them; a pause does not checkpoint |
+| G5 | P2 | Post-fetch heartbeat reuses the tick-start timestamp | both `heartbeat` calls pass the same `now` |
+| G6 | P2 | Intraday completed-candle boundaries are UTC-epoch aligned, not IST-session aligned (20m, 45m and hour classes) | `lastCompletedCandleStart` floors `now / step` |
+| G7 | Phase 4 | Interactive-first queue with bounded aging is not implemented (the bucket lock is FIFO) | `rate-gate-runtime.ts` promise chain |
+
+### 17.2 Scope decisions
+
+- **R6a–R6e proposed for implementation** (correctness/safety/diagnostics), pending owner selection.
+- **R6f (IST session anchoring)** requires an owner decision: anchor intraday candle starts to the 09:15 IST session grid. The session is **375 minutes** (09:15–15:30), whose divisors are 1, 3, 5, 15, 25, 75, 125, 375; steps that do not divide it can place the final candle across the session edge, so the planner must exclude any candle whose end exceeds the session close (never request or store a partial session candle). Recommendation: do it. Alternative: document the limitation and restrict intraday intervals to divisors of 375.
+- **R6g stays a Phase 4 gate** before production scheduler activation (as the auditor stated).
+
+### 17.3 Work packages
+
+| WP | Scope | Files | Tests | Gate |
+|---|---|---|---|---|
+| R6a | Classify unresolved outcomes: any `TRANSIENT` → `PROVIDER_UNAVAILABLE` with retryable backoff and **no** empty-counter increment; only `EMPTY` increments and parks after 5 (reset on authoritative completion, already present). Any `EMPTY` in a mixed outcome still increments the empty counter once per attempt (so repeated `NO_DATA + EMPTY` can park after 5), while `TRANSIENT` never increments. `DEFERRED` never reaches this branch (the service rethrows the sentinel) and is handled by the existing rate-limit pause | `packages/market-core/src/historical/sync-runner.ts` | outage of 5+ attempts never parks; 5 empties park; mixed NO_DATA+TRANSIENT pauses retryably without incrementing; NO_DATA+EMPTY pauses retryably and increments | Full suite |
+| R6b | No write scope over HTTP. Historical REST/MCP: a non-blocking preflight still returns 503 when the permit is already busy (no provider call), then fetch via `fetchChunk` (INTERACTIVE context, no scope), then `runInteractiveWrite(..., () => persistChunk(...))` so the scope covers upsert + notes only (G0-C #21 preserved); a permit taken during the fetch is handled by the persist scope returning 503 with the fetched data discarded. Snapshot: same preflight, split capture into fetch and store, scope only around `putSnapshot` | `apps/api/src/historical-routes.ts`, `apps/api/src/mcp-services.ts`, `apps/api/src/snapshot-routes.ts`, `packages/market-core/src/snapshots/service.ts` | a permit taken during a slow provider fetch still lets the request complete its fetch and only the persist returns 503; refresh drain is never blocked by HTTP; snapshot store guarded; already-busy returns 503 before any provider call | Full suite |
+| R6c | Normalize auth: Upstox HTTP 401 → auth outcome; FYERS HTTP 401 and body codes `-8/-15/-16/-17` → auth outcome (403 stays entitlement/permanent). Classified in adapters (provider-specific codes) and mapped to `AUTH` by the service | `packages/broker-upstox/src/historical.ts`, `packages/broker-fyers/src/historical.ts`, `packages/market-core/src/historical/service.ts` | each code → AUTH latch, no retry storm, no false no-data note; 403 remains PERMANENT | Full suite |
+| R6d | Persist diagnostics on a non-advancing chunk: `finish` accepts providers tried / unavailable / attempt count so a paused row keeps its failure details | `packages/database/src/repositories/historical-sync-jobs.ts`, `packages/market-core/src/historical/sync-runner.ts` | failed chunk retains diagnostics; terminal/paused views show them | Full suite |
+| R6e | Heartbeat after the fetch uses the actual completion time | `sync-runner.ts` | lease expiry extended from completion time | Full suite |
+| R6f | (pending owner decision) IST-session-anchored completed-candle grid: anchor = IST day start + 09:15, step grid from the anchor, never the in-progress candle, and exclude any candle whose end exceeds the 15:30 session close | `packages/market-core/src/historical/schedule.ts` | 20m/45m/60m/240m boundaries at 09:15 IST; session edge exclusion | Owner decision |
+| R6g | (Phase 4 gate, not this round) interactive-first queue with aging | `rate-gate-runtime.ts` | priority + starvation bound | Phase 4 |
+
+### 17.4 STOP conditions
+
+1. R6b cannot remove the scope from HTTP without losing the upsert+notes atomic scope (G0-C #21).
+2. R6c would require interpreting provider body codes without an official source (only the documented set is normalized; unknown codes stay transient).
+3. R6f anchor assumption contradicts provider session facts.
+
+### 17.5 Acceptance
+
+- R6a–R6e: targeted RED→GREEN tests, full suite green, CI green, focused independent re-audit READY.
+- No behavior change for interactive callers beyond not holding the scope over HTTP (busy at persist still returns 503 as today).
+- Scheduler remains uncomposed; no live calls.
 
 ## Appendix A — Official sources consulted (2026-12-13)
 

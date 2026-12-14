@@ -38,6 +38,9 @@ export interface RunnerJob {
   scheduledForMs: number | null;
   configSnapshotJson: string;
   consecutiveEmpty: number;
+  providersTriedJson?: string;
+  unavailableJson?: string;
+  providerRequests?: number;
   createdAt: string;
   attemptCount: number;
 }
@@ -77,6 +80,7 @@ export interface RunnerJobStore {
     pauseReason?: string | null; nextAttemptAtMs?: number | null;
     errorCode?: string | null; errorDetail?: string | null;
     consecutiveEmpty?: number;
+    providersTriedJson?: string; unavailableJson?: string; providerRequests?: number;
   }): boolean;
   recoverStale(now: Date): number;
   latestForConfig(configId: string): RunnerJob | null;
@@ -303,7 +307,8 @@ export class HistoricalScheduleRunner {
         job.kind === "BACKFILL" ? "BACKFILL" : "SCHEDULED",
         () => this.opts.service.fetchChunk(request, { signal: controller.signal })
       );
-      this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
+      // Extend the lease from the actual completion time, not the tick start.
+      this.opts.jobs.heartbeat?.(job.runId, this.ownerId, new Date(this.now()));
 
       // A durable cancel request can land mid-flight: re-read it and never
       // checkpoint/succeed after the owner asked to cancel.
@@ -363,17 +368,38 @@ export class HistoricalScheduleRunner {
       }
 
       if (!canAdvance) {
-        const consecutive = job.consecutiveEmpty + 1;
-        const capped = consecutive >= 5;
+        const hasTransient = outcomes.some((o) => o.outcome === "TRANSIENT");
+        const hasEmpty = outcomes.some((o) => o.outcome === "EMPTY");
         const schedule = parseHistoricalSchedule(config.scheduleJson);
         const baseMs = schedule.ok && schedule.schedule ? schedule.schedule.everyMinutes * 60_000 : 60_000;
+        // A non-checkpointing chunk still persists its diagnostics (G4).
+        const diagnostics = {
+          providersTriedJson: JSON.stringify(chunkOutcome.providersTried),
+          unavailableJson: JSON.stringify(chunkOutcome.unavailable),
+          providerRequests: chunkOutcome.providersTried.length
+        };
+        if (hasAuth) {
+          this.finish(job, now, "PAUSED", { ...diagnostics, pauseReason: "AUTH_REQUIRED", errorCode: "AUTH_REQUIRED" });
+          return { action: "executed", runId: job.runId, outcome: "AUTH_REQUIRED" };
+        }
+        if (hasTransient) {
+          // A transient outage is NOT an empty window: retry with backoff and
+          // never consume the empty-park budget.
+          const backoff = Math.min(60_000 * 2 ** Math.min(job.attemptCount, 10), DAY_MS);
+          this.finish(job, now, "PAUSED", { ...diagnostics, pauseReason: "PROVIDER_UNAVAILABLE", nextAttemptAtMs: nowMs + backoff });
+          return { action: "executed", runId: job.runId, outcome: "PROVIDER_UNAVAILABLE" };
+        }
+        // Only genuine EMPTY outcomes increment (mixed NO_DATA+EMPTY still counts once).
+        void hasEmpty;
+        const consecutive = job.consecutiveEmpty + 1;
+        const capped = consecutive >= 5;
         this.finish(job, now, "PAUSED", {
-          pauseReason: hasAuth ? "AUTH_REQUIRED" : "PROVIDER_EMPTY",
-          ...(hasAuth ? { errorCode: "AUTH_REQUIRED" } : {}),
+          ...diagnostics,
+          pauseReason: "PROVIDER_EMPTY",
           consecutiveEmpty: consecutive,
-          ...(hasAuth || capped ? {} : { nextAttemptAtMs: nowMs + Math.min(baseMs * 2 ** (consecutive - 1), DAY_MS) })
+          ...(capped ? {} : { nextAttemptAtMs: nowMs + Math.min(baseMs * 2 ** (consecutive - 1), DAY_MS) })
         });
-        return { action: "executed", runId: job.runId, outcome: hasAuth ? "AUTH_REQUIRED" : "PROVIDER_EMPTY" };
+        return { action: "executed", runId: job.runId, outcome: "PROVIDER_EMPTY" };
       }
 
       if (nextFrom > toMs) {
@@ -423,7 +449,7 @@ export class HistoricalScheduleRunner {
     job: RunnerJob,
     now: Date,
     status: "SUCCEEDED" | "PARTIAL" | "FAILED" | "CANCELLED" | "INTERRUPTED" | "PAUSED",
-    extra: { pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null; errorDetail?: string | null; consecutiveEmpty?: number } = {}
+    extra: { pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null; errorDetail?: string | null; consecutiveEmpty?: number; providersTriedJson?: string; unavailableJson?: string; providerRequests?: number } = {}
   ): boolean {
     return this.opts.jobs.finish({ runId: job.runId, owner: this.ownerId, now, status, ...extra });
   }

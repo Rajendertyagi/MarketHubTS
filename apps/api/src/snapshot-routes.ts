@@ -83,10 +83,16 @@ export function registerSnapshotRoutes(app: Hono, deps: SnapshotRouteDependencie
       ...(body.strikeRangeJson !== undefined ? { strikeRangeJson: body.strikeRangeJson } : {}),
       ...(body.nativeIdentifier ? { nativeIdentifier: body.nativeIdentifier } : {})
     };
-    // G0-C #25: gate before the provider call; no snapshot is written when busy.
-    const result = await runInteractiveWrite(deps.writeGuard, () =>
-      runWithRequestContext("INTERACTIVE", () => deps.service.captureOnDemand(request))
-    );
+    // G0-C #25: provider fetch first (no write scope over HTTP); the scope
+    // covers only the snapshot store write.
+    const busyPreflight = writeBusyResponse(deps.writeGuard);
+    if (busyPreflight) return busyPreflight;
+    const prepared = await runWithRequestContext("INTERACTIVE", () => deps.service.prepareCapture(request, null));
+    if (!prepared.snapshot) {
+      return c.json(apiErrorSchema.parse({ error: "capture_unavailable", message: prepared.error ?? "Capture unavailable" }), 422);
+    }
+    const snapshot = prepared.snapshot;
+    const result = await runInteractiveWrite(deps.writeGuard, () => deps.service.storeCapture(snapshot));
     if (result instanceof Response) return result;
     if (!result.snapshot) {
       return c.json(apiErrorSchema.parse({ error: "capture_unavailable", message: result.error ?? "Capture unavailable" }), 422);

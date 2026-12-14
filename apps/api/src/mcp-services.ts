@@ -103,13 +103,19 @@ export function createHttpMcpServices(
       // provider call was awaited, splitting the operation and turning its
       // writes into a provider-unavailable result. `withScope` admits the scope
       // only while the permit is IDLE/RESERVED and the grant drain waits for it.
-      if (!writeGuard) return { ok: true, value: await runWithRequestContext("INTERACTIVE", () => historicalService.fetchOnDemand(req)) };
+      // The provider fetch runs outside any write scope; the scope covers only
+      // canonical persistence (upsert + notes). A busy permit at persist time
+      // returns the same 503 as before, but the fetch is no longer inside it.
+      if (writeBusyResponse(writeGuard) !== null) return busy(); // preflight: no provider call when already busy
+      if (!writeGuard) {
+        const chunk = await runWithRequestContext("INTERACTIVE", () => historicalService.fetchChunk(req));
+        return { ok: true, value: await historicalService.persistChunk(req, chunk) };
+      }
       try {
+        const chunk = await runWithRequestContext("INTERACTIVE", () => historicalService.fetchChunk(req));
         return {
           ok: true,
-          value: await writeGuard.withScope("I", () =>
-            runWithRequestContext("INTERACTIVE", () => historicalService.fetchOnDemand(req))
-          )
+          value: await writeGuard.withScope("I", () => historicalService.persistChunk(req, chunk))
         };
       } catch (error) {
         if (error instanceof CatalogWriteBusyError) return busy();
@@ -138,15 +144,19 @@ export function createHttpMcpServices(
         : { ok: false, error: { category: "unavailable", message: "Snapshot not found" } };
     },
     captureSnapshot: async (req) => {
-      // G0 integration fix #5: same full-operation write scope as fetchHistorical.
-      if (!writeGuard) return { ok: true, value: await runWithRequestContext("INTERACTIVE", () => snapshotService.captureOnDemand(req)) };
+      if (writeBusyResponse(writeGuard) !== null) return busy(); // preflight
+      // Provider fetch outside the write scope; the scope covers only the
+      // snapshot store write.
+      if (!writeGuard) {
+        const prepared = await snapshotService.prepareCapture(req, null);
+        if (!prepared.snapshot) return { ok: true, value: prepared };
+        return { ok: true, value: snapshotService.storeCapture(prepared.snapshot) };
+      }
       try {
-        return {
-          ok: true,
-          value: await writeGuard.withScope("I", () =>
-            runWithRequestContext("INTERACTIVE", () => snapshotService.captureOnDemand(req))
-          )
-        };
+        const prepared = await snapshotService.prepareCapture(req, null);
+        if (!prepared.snapshot) return { ok: true, value: prepared };
+        const snapshot = prepared.snapshot;
+        return { ok: true, value: await writeGuard.withScope("I", () => snapshotService.storeCapture(snapshot)) };
       } catch (error) {
         if (error instanceof CatalogWriteBusyError) return busy();
         throw error;

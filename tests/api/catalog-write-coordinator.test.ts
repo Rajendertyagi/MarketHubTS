@@ -484,6 +484,41 @@ describe("G0-C HTTP 503 mapping", () => {
       await removeTempDirAsync(dir);
     }
   });
+
+  test("provider HTTP runs outside the interactive write scope; persistence runs inside it", async () => {
+    const { dir, handle } = tempDb();
+    try {
+      const h = harness();
+      h.setState("IDLE");
+      let scopeDuringFetch: number | null = null;
+      let scopeDuringPersist: number | null = null;
+      const fakeService = {
+        fetchChunk: async () => {
+          scopeDuringFetch = h.coordinator.activeScopeCount;
+          return { candles: [], notes: [], unavailable: [], providersTried: [], providerOutcomes: [], authRequired: false, collapsedConflicts: 0 };
+        },
+        persistChunk: async () => {
+          scopeDuringPersist = h.coordinator.activeScopeCount;
+          return { candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [], persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } };
+        }
+      } as any;
+      const app = createApp({
+        config: { version: "test", env: "test", dbPath: handle.path, host: "127.0.0.1", port: 3001, lan: false, logLevel: "error" } as any,
+        db: handle, logger: { info() {}, warn() {}, error() {} } as any, startedAt: Date.now(),
+        writeGuard: h.coordinator, historicalService: fakeService
+      });
+      const res = await app.fetch(new Request("http://localhost/api/historical/fetch", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ canonicalId: "v1|NSE|EQ|EQ|CODE:SBIN", interval: "1D", fromMs: 0, toMs: 1 })
+      }), { requestIP: () => ({ address: "127.0.0.1" }) } as any);
+      expect(res.status).toBe(200);
+      expect(scopeDuringFetch).toBe(0); // no write scope over provider HTTP (§5.9)
+      expect(scopeDuringPersist).toBeGreaterThan(0); // scope covers persistence only
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

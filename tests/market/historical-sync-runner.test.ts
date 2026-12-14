@@ -49,13 +49,16 @@ class MemoryJobStore implements RunnerJobStore {
     job.nextFromMs = input.nextFromMs;
     return true;
   }
-  finish(input: { runId: string; status: RunnerJob["status"]; pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null; consecutiveEmpty?: number }): boolean {
+  finish(input: { runId: string; status: RunnerJob["status"]; pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null; consecutiveEmpty?: number; providersTriedJson?: string; unavailableJson?: string; providerRequests?: number }): boolean {
     const job = this.rows.find((r) => r.runId === input.runId);
     if (!job || job.status !== "RUNNING") return false;
     job.status = input.status;
     job.pauseReason = input.pauseReason ?? null;
     job.nextAttemptAtMs = input.nextAttemptAtMs ?? null;
     if (input.consecutiveEmpty !== undefined) job.consecutiveEmpty = input.consecutiveEmpty;
+    if (input.providersTriedJson !== undefined) job.providersTriedJson = input.providersTriedJson;
+    if (input.unavailableJson !== undefined) job.unavailableJson = input.unavailableJson;
+    if (input.providerRequests !== undefined) job.providerRequests = input.providerRequests;
     return true;
   }
   recoverStale(): number { return 0; }
@@ -63,8 +66,8 @@ class MemoryJobStore implements RunnerJobStore {
     return this.rows.filter((r) => r.configId === configId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
   }
   latestFloorFor(): number | null { return null; }
-  heartbeat(runId: string, owner: string): boolean {
-    this.heartbeats.push(`${runId}:${owner}`);
+  heartbeat(runId: string, owner: string, now: Date): boolean {
+    this.heartbeats.push(now.getTime());
     return true;
   }
   get(runId: string): RunnerJob | null {
@@ -91,6 +94,7 @@ function chunk(over: Partial<ChunkFetchOutcome> = {}): ChunkFetchOutcome {
 
 function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; serviceError?: Error } = {}) {
   const jobs = new MemoryJobStore();
+  const clock = { now: NOW };
   const stored = (opts.stored ?? [NOW - 30 * MIN]).slice().sort((a, b) => a - b);
   const calls: CandleRangeRequest[] = [];
   const service: RunnerHistoricalService = {
@@ -128,11 +132,11 @@ function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; se
       }
     },
     service,
-    now: () => NOW,
+    now: () => clock.now,
     ownerId: "test-owner",
     tickIntervalMs: 1000
   });
-  return { jobs, runner, calls, stored };
+  return { jobs, runner, calls, stored, clock };
 }
 
 describe("HistoricalScheduleRunner", () => {
@@ -313,6 +317,56 @@ describe("HistoricalScheduleRunner", () => {
     };
     await h.runner.runOnce(NOW);
     expect(seen).toBe("BACKFILL");
+  });
+
+  test("a transient outage never parks the job as empty", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchChunk = async () => chunk({
+      providerOutcomes: [{ provider: "FYERS", outcome: "TRANSIENT" }],
+      unavailable: [{ canonicalId: CANON, interval: "5m", fromMs: NOW - 30 * MIN, toMs: NOW, provider: "FYERS", reasonCode: "REQUEST_ERROR", detail: "upstream 500" }]
+    });
+    for (let i = 0; i < 6; i++) await h.runner.runOnce(NOW + i * 30 * MIN);
+    const job = h.jobs.rows[0]!;
+    expect(job.pauseReason).toBe("PROVIDER_UNAVAILABLE");
+    expect(job.consecutiveEmpty).toBe(0); // never consumed by transient failures
+    expect(job.nextAttemptAtMs).not.toBeNull(); // always retryable
+    // Diagnostics of the non-checkpointing chunk are kept (G4).
+    expect(job.providersTriedJson).toContain("FYERS");
+    expect(job.unavailableJson).toContain("upstream 500");
+  });
+
+  test("five genuine empty windows park the job", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchChunk = async () => chunk({
+      providerOutcomes: [{ provider: "FYERS", outcome: "EMPTY" }]
+    });
+    for (let i = 0; i < 5; i++) await h.runner.runOnce(NOW + i * 60 * MIN);
+    const job = h.jobs.rows[0]!;
+    expect(job.pauseReason).toBe("PROVIDER_EMPTY");
+    expect(job.consecutiveEmpty).toBe(5);
+    expect(job.nextAttemptAtMs).toBeNull(); // parked for owner resume
+  });
+
+  test("NO_DATA mixed with TRANSIENT is a retryable outage, not an empty park", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchChunk = async () => chunk({
+      providerOutcomes: [{ provider: "FYERS", outcome: "NO_DATA" }, { provider: "UPSTOX", outcome: "TRANSIENT" }]
+    });
+    await h.runner.runOnce(NOW);
+    const job = h.jobs.rows[0]!;
+    expect(job.pauseReason).toBe("PROVIDER_UNAVAILABLE");
+    expect(job.consecutiveEmpty).toBe(0);
+  });
+
+  test("post-fetch heartbeat uses the actual completion time", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchChunk = async () => {
+      h.clock.now += 60_000; // a long fetch
+      return chunk();
+    };
+    await h.runner.runOnce(NOW);
+    expect(h.jobs.heartbeats.length).toBe(2);
+    expect(h.jobs.heartbeats[1]! - h.jobs.heartbeats[0]!).toBe(60_000);
   });
 
   test("write-coordinator busy (typed code) pauses retryably without checkpointing", async () => {

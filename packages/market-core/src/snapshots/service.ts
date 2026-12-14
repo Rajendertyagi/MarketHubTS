@@ -272,6 +272,17 @@ export class OptionChainSnapshotService {
   }
 
   private async capture(request: OptionChainRequest, configId: string | null): Promise<CaptureResult> {
+    const prepared = await this.prepareCapture(request, configId);
+    if (!prepared.snapshot) return prepared;
+    return this.storeCapture(prepared.snapshot);
+  }
+
+  /**
+   * Provider fetch phase for a capture (no writes): resolves the request per
+   * provider, calls the adapter and builds the canonical snapshot. Callers that
+   * own a write scope must acquire it only around `storeCapture`.
+   */
+  async prepareCapture(request: OptionChainRequest, configId: string | null): Promise<CaptureResult> {
     // WP 4B-1a / plan §8.4: a non-null strike range is never silently ignored
     // (neither adapter implements provider-specific range semantics in v1).
     // Reject BEFORE any catalog resolution, credential read or provider call.
@@ -311,13 +322,6 @@ export class OptionChainSnapshotService {
           envelope: { ...envelope, capturedAt }, // local capture time is authoritative
           provenance: { source: "provider-rest", provider: provider.id, receivedAt: capturedAt, notes: "REST retrieval; not a streaming observation" }
         };
-        if (!this.options.snapshots.putSnapshot(snapshot)) {
-          // Collision on the unique id — regenerate once rather than surface a 500.
-          snapshot.id = crypto.randomUUID();
-          if (!this.options.snapshots.putSnapshot(snapshot)) {
-            return { snapshot: null, error: "snapshot_id_collision" };
-          }
-        }
         return { snapshot, error: null };
       } catch (error) {
         // Try next configured provider; report sanitized error if none succeed.
@@ -325,5 +329,17 @@ export class OptionChainSnapshotService {
       }
     }
     return { snapshot: null, error: (lastError ?? "no provider available").slice(0, 300) };
+  }
+
+  /** Persist a prepared snapshot (the only write phase; callers guard it). */
+  storeCapture(snapshot: OptionChainSnapshot): CaptureResult {
+    if (!this.options.snapshots.putSnapshot(snapshot)) {
+      // Collision on the unique id — regenerate once rather than surface a 500.
+      snapshot.id = crypto.randomUUID();
+      if (!this.options.snapshots.putSnapshot(snapshot)) {
+        return { snapshot: null, error: "snapshot_id_collision" };
+      }
+    }
+    return { snapshot, error: null };
   }
 }

@@ -9,10 +9,26 @@ const IST = (iso: string) => Date.parse(`${iso}+05:30`);
 const DAY = 24 * 60 * 60 * 1000;
 
 describe("lastCompletedCandleStart", () => {
-  test("intraday excludes the current candle", () => {
-    const now = IST("2026-01-05T09:17:00");
-    expect(lastCompletedCandleStart(now, "5m")).toBe(IST("2026-01-05T09:10:00"));
-    expect(lastCompletedCandleStart(now, "1m")).toBe(IST("2026-01-05T09:16:00"));
+  test("intraday excludes the current candle and anchors to the IST session grid", () => {
+    // First candle of a session starts at 09:15 IST; before one completes the
+    // previous session's last full candle is returned.
+    const at0917 = IST("2026-01-05T09:17:00"); // Monday
+    expect(lastCompletedCandleStart(at0917, "5m")).toBe(IST("2026-01-02T15:25:00")); // Friday's last 5m
+    expect(lastCompletedCandleStart(at0917, "1m")).toBe(IST("2026-01-05T09:16:00")); // 1m candles completed since 09:15
+    expect(lastCompletedCandleStart(IST("2026-01-05T09:22:00"), "5m")).toBe(IST("2026-01-05T09:15:00"));
+    // Steps that do not divide the 375-minute session stay on the 09:15 grid.
+    expect(lastCompletedCandleStart(IST("2026-01-05T10:05:00"), "20m")).toBe(IST("2026-01-05T09:35:00"));
+    expect(lastCompletedCandleStart(IST("2026-01-05T10:05:00"), "45m")).toBe(IST("2026-01-05T09:15:00"));
+    expect(lastCompletedCandleStart(IST("2026-01-05T10:05:00"), "60m")).toBe(IST("2026-01-02T14:15:00"));
+    expect(lastCompletedCandleStart(IST("2026-01-05T14:30:00"), "60m")).toBe(IST("2026-01-05T13:15:00"));
+    expect(lastCompletedCandleStart(IST("2026-01-05T11:00:00"), "240m")).toBe(IST("2026-01-02T09:15:00"));
+    // After the close the last candle fully inside the session is returned and
+    // no candle crossing 15:30 is ever returned.
+    expect(lastCompletedCandleStart(IST("2026-01-05T16:00:00"), "20m")).toBe(IST("2026-01-05T14:55:00"));
+    expect(lastCompletedCandleStart(IST("2026-01-05T15:10:00"), "45m")).toBe(IST("2026-01-05T13:45:00"));
+    // Weekend and pre-open fall back to the previous weekday session.
+    expect(lastCompletedCandleStart(IST("2026-01-03T11:00:00"), "5m")).toBe(IST("2026-01-02T15:25:00")); // Saturday
+    expect(lastCompletedCandleStart(IST("2026-01-05T09:00:00"), "5m")).toBe(IST("2026-01-02T15:25:00"));
   });
 
   test("daily/weekly/monthly anchor to the previous IST period", () => {

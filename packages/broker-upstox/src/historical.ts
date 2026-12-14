@@ -253,6 +253,7 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
       throw new Error(`TRANSIENT_THROTTLE_${response.status}`);
     }
     if (!response.ok) {
+      if (response.status === 401) throw new Error("UPSTOX_AUTH_REQUIRED: HTTP 401 (token invalid or expired)");
       if (response.status === 403) throw new Error("ENTITLEMENT_REQUIRED");
       throw new Error(`UPSTOX_HTTP_${response.status}`);
     }

@@ -9,10 +9,11 @@ const localEnv = { requestIP: () => ({ address: "127.0.0.1" }) };
 function makeApp() {
   const requests: OptionChainRequest[] = [];
   const service = {
-    async captureOnDemand(request: OptionChainRequest) {
+    async prepareCapture(request: OptionChainRequest) {
       requests.push(request);
       return { snapshot: null, error: "no provider available" };
-    }
+    },
+    storeCapture(snapshot: unknown) { return { snapshot, error: null }; }
   } as unknown as OptionChainSnapshotService;
   const app = new Hono();
   registerSnapshotRoutes(app, { service, snapshots: {} as SnapshotRepository });

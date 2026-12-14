@@ -520,7 +520,7 @@ describe("G0 integration fixes (commit 2c22402)", () => {
   /* F5 — real MCP service paths hold an active write scope                   */
   /* ======================================================================== */
 
-  test("F5: refresh cannot acquire OWNED mid-MCP-operation (fetchHistorical + captureSnapshot)", async () => {
+  test("F5 (R6b): no write scope over provider HTTP; a mid-fetch grant refuses persistence retryably", async () => {
     const dir = mkdtempSync(join(tmpdir(), "g0fix-f5-"));
     const { dbPath, handle } = makeDb(dir);
     try {
@@ -589,37 +589,43 @@ describe("G0 integration fixes (commit 2c22402)", () => {
       const histOp = mcp.fetchHistorical!({
         canonicalId: "NSE_EQ|TEST", interval: "1d", fromMs: 1, toMs: 2
       } as never);
-      await waitFor(() => coordEvents.some((e) => e.type === "scope-acquired"));
-      const histGrant = ownership.grant(); // RELEASING -> drain waits for the scope
-      await Bun.sleep(30);
-      expect(ownership.currentState).toBe("RELEASING"); // NOT OWNED mid-operation
-      historicalGate.resolve({ candles: [] });
-      const histResult = await histOp;
-      expect(histResult.ok).toBe(true);
+      await Bun.sleep(10);
+      // R6b: the provider fetch holds NO write scope (the preflight check is
+      // transient), so a grant proceeds immediately instead of draining.
+      expect(coordinator.activeScopeCount).toBe(0);
+      const histGrant = ownership.grant();
       expect(await histGrant).toEqual({ granted: true, generation: 1 });
       expect(ownership.currentState).toBe("OWNED");
+      historicalGate.resolve({ candles: [] });
+      const histResult = await histOp;
+      // The fetch completed, but persistence was refused retryably: no split write.
+      expect(histResult.ok).toBe(false);
+      if (!histResult.ok) expect(histResult.error.category).toBe("unavailable");
+      expect(candles.getCandles("NSE_EQ|TEST", "1D", 0, 9999999999999)).toEqual([]);
       ownership.release();
+      // Retry after the permit is free succeeds.
+      const retried = await mcp.fetchHistorical!({ canonicalId: "NSE_EQ|TEST", interval: "1d", fromMs: 1, toMs: 2 } as never);
+      expect(retried.ok).toBe(true);
 
       // --- captureSnapshot ---
-      coordEvents.length = 0;
       expect(ownership.reserve({ runId: "f5-snap", provider: "UPSTOX", pid: process.pid, startedAt: NOW }))
         .toEqual({ ok: true, generation: 2 });
       const snapOp = mcp.captureSnapshot!({
         underlyingCanonicalId: "NSE_EQ|TEST", expiryDate: "2026-12-29"
       } as never);
-      await waitFor(() => coordEvents.some((e) => e.type === "scope-acquired"));
+      await Bun.sleep(10);
       const snapGrant = ownership.grant();
-      await Bun.sleep(30);
-      expect(ownership.currentState).toBe("RELEASING"); // NOT OWNED mid-operation
+      expect(await snapGrant).toEqual({ granted: true, generation: 2 });
+      expect(ownership.currentState).toBe("OWNED");
       snapshotGate.resolve({
         underlyingCanonicalId: "NSE_EQ|TEST", expiryDate: "2026-12-29",
         strikes: [], capturedAt: NOW
       } as never);
       const snapResult = await snapOp;
-      expect(snapResult.ok).toBe(true);
-      expect(await snapGrant).toEqual({ granted: true, generation: 2 });
-      expect(ownership.currentState).toBe("OWNED");
+      expect(snapResult.ok).toBe(false); // fetch done, store refused retryably
       ownership.release();
+      const snapRetried = await mcp.captureSnapshot!({ underlyingCanonicalId: "NSE_EQ|TEST", expiryDate: "2026-12-29" } as never);
+      expect(snapRetried.ok).toBe(true);
     } finally {
       closeDatabaseHandle(handle);
       await removeTempDirAsync(dir);
