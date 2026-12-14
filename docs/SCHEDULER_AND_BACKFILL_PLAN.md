@@ -1,6 +1,6 @@
 # Historical Scheduler & Backfill Plan (merged, adopted 2026-12-13)
 
-> **Status:** ADOPTED DESIGN (2026-12-13) — design only. Authorizes nothing. Each implementation phase requires its own bounded assignment and approval under `docs/PROJECT_MANAGER_PROTOCOL.md`.
+> **Status:** ADOPTED DESIGN (2026-12-13) with binding remediation decisions (2026-12-14, §16) — design only. Authorizes nothing. Each implementation phase requires its own bounded assignment and approval under `docs/PROJECT_MANAGER_PROTOCOL.md`.
 > **Lineage:** merges the owner-audited plan in this repository with the independent design plan `HISTORICAL_SCHEDULER_AND_BACKFILL_DESIGN_PLAN_2026-12-13.md` (operator Downloads, prepared against `develop@2146246`), adopted by owner instruction 2026-12-13. Where they differ, **§2 owner decisions bind**.
 > **Sources:** repository code on `develop`, official provider documentation (§6), and both design plans. No live provider call was made during design.
 
@@ -111,7 +111,7 @@ The scheduler is an orchestrator, not a second business-logic service. MCP histo
 
 ### 5.4 Job types and durable state
 
-One durable run/job record for scheduled incremental work and manual backfill, in a new table via one additive migration (next sequence number verified against the live journal in Phase 0; journal currently at 15 entries / `0014`).
+One durable run/job record for scheduled incremental work and manual backfill, in a new table via one additive migration (next sequence number verified against the live journal in Phase 0; journal currently has 16 entries through `0015`, hence `0016` for the §16 ledger).
 
 Fields (final names per Drizzle conventions):
 
@@ -130,8 +130,9 @@ Fields (final names per Drizzle conventions):
 | `scheduled_for_ms` | Due occurrence; unique with config id for idempotent ticks |
 | `config_snapshot_json` | Schedule/provider preference/range captured at enqueue |
 | `lease_owner`, `lease_expires_at_ms`, `heartbeat_at_ms` | Atomic claim, stale-run recovery |
-| `attempt_count`, `provider_requests`, `providers_tried_json`, `consecutive_empty` | Bounded diagnostics; `consecutive_empty` drives the §5.15 backoff and resets on candles or explicit `no_data` |
+| `attempt_count`, `provider_requests`, `providers_tried_json`, `consecutive_empty` | Bounded diagnostics; `consecutive_empty` drives the §5.15 backoff and resets on candles, explicit `no_data` or a verified permanent restriction |
 | `candles_inserted`, `candles_unchanged`, `conflicts`, `candles_refreshed`, `unavailable_json` | Replay-safe result counters, committed atomically with the chunk checkpoint |
+| `last_chunk_from_ms`, `last_chunk_to_ms` | Durable chunk ledger (migration `0016`): counters are applied only when the checkpointed chunk differs from the last committed one (see §16) |
 | `last_error_code`, `last_error_detail` | Sanitized, credential-free |
 | `created_at`, `started_at`, `finished_at`, `updated_at` | Lifecycle audit |
 
@@ -202,7 +203,7 @@ Never hold a catalog-write scope over broker HTTP. Per chunk:
 1. Claim/heartbeat the run in a short DB transaction.
 2. Fetch one bounded chunk through the request gate with an `AbortSignal`; no write scope held during HTTP.
 3. Acquire a `B` write scope. If refresh owns/releasing/unknown → release/skip, cursor unchanged, retry later.
-4. In a bounded transaction persist candles + conflict/unavailability notes + counter deltas + `next_from_ms` checkpoint together. Crash after candles before checkpoint → replay is safe and must not double-count.
+4. In a bounded transaction persist candles + conflict/unavailability notes + counter deltas + `next_from_ms` checkpoint together. Crash after candles before checkpoint → replay is safe and must not double-count. **Owner decision 2026-12-14: this must be ONE atomic transaction (candle writes, notes, ledger outcome, counters, cursor). A ledger written separately after candle persistence does not close the crash window. The exact design (transaction-scoped repository operations, no nested `BEGIN IMMEDIATE`) is in §16 WP-R4.**
 5. Release before the next provider request.
 
 The current `runSync` `B` preflight vs the repository's `I` assertion must be resolved so background work skips rather than throws; tests prove a refresh acquiring ownership between chunks leaves the chunk resumable.
@@ -271,6 +272,8 @@ All mutations local-owner-only via `isLocalPeer()`; no new login model.
 
 ### 5.15 `no_data` / empty-response policy for recurrent jobs
 
+> **Superseded in part by owner decision 2026-12-14 (§16 WP-R2):** a chunk is checkpointed with zero counters only when at least one provider was tried or skipped via an authoritative note covering the exact range, every such provider returned an authoritative outcome (explicit `NO_DATA` or verified permanent restriction), and none was transient/auth/deferred/empty; the `no_data` bullet below is also subject to that all-provider rule. The remaining text applies to the non-authoritative empty case.
+
 - **Explicit provider `no_data`:** `fetchOnDemand` records an authoritative `UNAVAILABLE` note for that provider covering the request, and `assessGaps` treats those buckets as unavailable. For scheduled jobs the note is scoped to the exact chunk, the job records a `NO_DATA` outcome in `unavailable_json` (job status `SUCCEEDED` if every chunk completed, else `PARTIAL`), and the runner persists a cursor floor (`next_from_ms` = chunk end + 1) so the noted range is not re-requested. §5.5 rule 1 therefore reads: latest stored candle **or** the persisted cursor floor. The note remains authoritative for that provider/range; a later-available range is a new window and notes are never fabricated from emptiness.
 - **Empty response without `no_data`:** the cursor does not advance; the job pauses with a durable `next_attempt_at_ms` backoff (doubling from the cadence up to 24 h, `pause_reason: PROVIDER_EMPTY`), and after 5 consecutive empties it pauses until owner resume or config change. No `UNAVAILABLE` note is written.
 - Both cases are tested in Phase 2/4 with fake clocks (holiday-style empty result, explicit no_data, repeated empties → bounded backoff).
@@ -302,7 +305,7 @@ Versioned schedule/backfill/job contracts; `scheduleJson: null` manual-only pres
 
 ### Phase 2 — Safe one-shot incremental runner
 Remove the implicit 30-day fallback (`INITIAL_BACKFILL_REQUIRED` instead); pure IST schedule/cursor/completed-candle helpers; bounded window planning from provider-owned constraints; single-worker one-chunk execution with durable checkpoint; background write-scope behavior (§5.9); end-to-end cancellation (§5.11); quota-domain gates connected to every in-scope caller/wrapper (physical requests incl. retries/fallbacks).
-**Gate:** fake-provider tests prove chunk bounds, inclusive windows, no cursor advance on failure/skip, replay idempotency and non-duplicated counters, on-demand priority, per-API quota accounting, durable retry timing, end-to-end cancellation, refresh exclusion. No timer-driven execution yet.
+**Gate:** fake-provider tests prove chunk bounds, inclusive windows, no cursor advance on failure/skip, replay idempotency and non-duplicated counters, on-demand priority, per-API quota accounting, durable retry timing, end-to-end cancellation, refresh exclusion. No timer-driven execution yet. **Remediation WPs R0–R5 (§16) are part of Phase 2 and must be audited READY before Phase 3.**
 
 ### Phase 3 — Explicit resumable backfill
 Local-owner preview/start/detail/cancel endpoints + WebUI; one canonical id/interval/explicit range; per-provider eligibility and chunk estimate before Start; one global worker; pause at the per-run budget and resume from `next_from_ms`; Q6 caps enforced and persisted.
@@ -330,6 +333,8 @@ T0 preflight (§5.13); T1 session window + freshness + honest outcomes + config 
 7. Any test would need a live provider call (live verification is separately authorized).
 8. Cancellation cannot be made durable and effective before scheduler activation.
 9. Progress counters cannot be made replay-safe before exposing them.
+10. The atomic chunk/ledger transaction (§16 WP-R4) cannot be implemented without violating the no-lock-over-HTTP rule.
+11. A live interactive path is still classified as scheduled traffic after WP-R3.
 
 ## 9. Acceptance criteria (offline)
 
@@ -345,6 +350,7 @@ T0 preflight (§5.13); T1 session window + freshness + honest outcomes + config 
 - Snapshot captures only in session, stale skipped.
 - One additive migration; existing rows preserved.
 - Full suite green; no live provider call in tests.
+- Authoritative-empty rule and atomic chunk/ledger commit are implemented as decided (§16); every live interactive path runs in the INTERACTIVE context.
 
 ## 10. Required test matrix
 
@@ -393,6 +399,40 @@ On implementation: `AGENTS.md`, `PROJECT_STATUS.md`, `DATA_LIFECYCLE_AND_STORAGE
 ## 15. Estimated size
 
 Large relative to earlier increments: one additive migration + job repository, contracts, scheduler module, planner, cancellation plumbing, REST routes and WebUI work, across ~6 phases + a separate snapshot workstream. Sequential delivery with per-phase audits.
+
+## 16. Remediation plan for the Phase 2 audit of `b23c765` (binding, 2026-12-14)
+
+> **Status:** owner decisions recorded; implementation NOT yet approved. This section supersedes conflicting text above where noted.
+> **Audit basis:** Phase 2 NOT READY (2 P1s + rate-gate/counter P2s); Phase 1 core READY; anchor-repair identical-values note still a prerequisite.
+
+### 16.1 Owner decisions (2026-12-14)
+
+1. **Authoritative-empty checkpointing (Q1):** checkpoint a chunk with zero candle counters only when every eligible provider returned an authoritative outcome for that exact range (explicit `NO_DATA` or verified permanent restriction). Persist unavailable evidence and advance the cursor. Any transient error, timeout, rate-limit deferral, authentication failure or unresolved provider result prevents checkpointing. Reset `consecutive_empty` after authoritative completion.
+2. **Migration `0016` chunk ledger (Q2):** durable ledger; no approximate counters after crash replay. Candle writes, conflict/unavailable notes, ledger outcome, job counters and cursor checkpoint must commit **atomically**; a ledger written separately after candle persistence does not close the crash window.
+3. **Interactive context now (Q3):** all active REST and MCP paths (quote/depth, futures-chain, manual option-chain snapshot capture) are live user operations and must not be treated as scheduled traffic. Future scheduled snapshot capture stays a separate workstream.
+
+### 16.2 Work packages
+
+| WP | Scope | Files | Tests | Gate |
+|---|---|---|---|---|
+| R0 | Anchor repair: write a CONFLICT note only when the two normalized rows differ in OHLCV/volume/OI (identical observations merge silently) | `packages/database/src/candle-anchor-repair.ts`, `tests/market/candle-anchor-repair.test.ts` | identical collision → 1 row, 0 notes; differing collision → note preserved | Audited before R1 |
+| R1 | Scheduled resume from the job’s durable bounds: compute the incremental plan at enqueue and persist it as `requested_from_ms`/`requested_to_ms`; execution always uses `next_from_ms ?? requested_from_ms` → `requested_to_ms`; plan never recomputed for a bounded job. **Sentinel:** when no plan is possible at enqueue, persist `requested_from_ms = requested_to_ms = 0`; a job with `requested_to_ms > requested_from_ms` resumes by cursor, while the sentinel keeps the existing first-run evaluation (`INITIAL_BACKFILL_REQUIRED` / `EMPTY_COMPLETED_RANGE`) and is never resumed as a range | `packages/market-core/src/historical/sync-runner.ts`, `packages/database/src/repositories/historical-sync-jobs.ts` | multi-chunk scheduled job advances one chunk per tick; restart resumes from checkpoint; empty first chunk parks without advancing; coalescing unchanged | Full suite green |
+| R2 | Aggregate provider outcomes before checkpointing: service result gains per-provider `outcome` (`PERSISTED`/`NO_DATA`/`PERMANENT`/`EMPTY`/`TRANSIENT`/`AUTH`/`DEFERRED`). Mapping from existing reports: `NO_DATA`→NO_DATA; `ENTITLEMENT`/`DATE_LIMIT`→PERMANENT; `REQUEST_ERROR`→TRANSIENT; thrown auth→AUTH; `RATE_GATE_DEFERRED`→DEFERRED; successful response with no candles→EMPTY; rows persisted→PERSISTED. **Rule:** if any rows were persisted → checkpoint. For a **zero-counter** checkpoint, require: at least one provider either tried or skipped because an authoritative `UNAVAILABLE` note fully covers the exact range (a skip is classified `PERMANENT`, since the note is the persisted evidence), every such provider ∈ {NO_DATA, PERMANENT}, and none ∈ {TRANSIENT, AUTH, DEFERRED, EMPTY}. Zero eligible providers (no mapping) → no checkpoint, pause `PROVIDER_UNAVAILABLE`. | `packages/market-core/src/historical/service.ts`, `.../sync-runner.ts` | NO_DATA+timeout → no checkpoint; both NO_DATA → zero-counter checkpoint; PERSISTED+timeout → checkpoint; EMPTY → backoff/park; AUTH → auth pause; DEFERRED → rate pause; no eligible provider → pause | Full suite green |
+| R3 | Rate gate: INTERACTIVE context on on-demand quote/depth/futures REST, snapshot capture REST and the quote/futures/snapshot MCP operations; serialize admission per bucket **in the one shared gated fetcher instance** (`apps/api/src/index.ts`), so adapters cannot hold separate mutexes (assess → wait → re-assess → reserve); persist pruned state and bound stored windows (keep at most ceiling+1 timestamps per bucket, oldest dropped; Upstox additionally pruned by its 30-min window) | `packages/market-core/src/historical/rate-gate-runtime.ts`, `apps/api/src/on-demand-routes.ts`, `apps/api/src/snapshot-routes.ts`, `apps/api/src/mcp-services.ts`, tests | concurrency respects spacing/caps; saved state has no expired timestamps and is bounded; one composition test per INTERACTIVE path | Full suite green |
+| R4 | Atomic chunk + ledger: migration `0016` adds `last_chunk_from_ms`/`last_chunk_to_ms` to `historical_sync_jobs`. Split the service into `fetchChunk()` (provider loop, normalization, window filter, notes to add, per-provider outcomes; **no writes**) and a persist step; `fetchOnDemand()` keeps composing both for REST/MCP (one shared path). New `CandleStore.withWriteTransaction(fn)` seam implemented by `CandleRepository` (guard `B`, one `BEGIN IMMEDIATE`). The repository exposes transaction-scoped `upsertCandlesInTx`/`addRangeNote` so no nested `BEGIN` occurs. Runner: fetch (no lock over HTTP) → if permit busy, skip with cursor unchanged → one transaction { upsert, notes, ledger-guarded counters, cursor } commit/rollback. `provider_requests` = physical attempts from the gate; `providers_tried_json` separate | `packages/market-core/src/historical/{service,sync-runner}.ts`, `packages/database/src/{schema.ts,repositories/candles.ts,repositories/historical-sync-jobs.ts}`, `packages/database/drizzle/0016_*.sql`, tests | checkpoint failure inside tx → no candle rows and no cursor change; exact counters after simulated crash replay; ledger prevents double counting; busy permit → nothing persisted; upgrade `0015→0016` | Full suite green |
+| R5 | Independent re-audit of the whole Phase 2 at the final commit | — | Audit report | READY required before Phase 3 |
+
+### 16.3 R4 transaction constraints
+
+- Interactive callers keep their existing `I` write scope; the shared persist path inherits it. The `B` scope is acquired only by the runner path (skip, cursor unchanged, when the permit is busy).
+- The `withWriteTransaction` callback must not await while the transaction is open on the shared connection (persist work only: upsert, notes, counters, cursor).
+- `checkpoint` is already a bare `UPDATE` (`packages/database/src/repositories/historical-sync-jobs.ts`), so it joins the transaction without its own `BEGIN` or guard; `addRangeNote` likewise has no transaction. Only `upsertCandles` currently owns `BEGIN IMMEDIATE` and is split into a transaction-scoped inner operation shared by both callers.
+
+### 16.4 Acceptance gates
+
+- R0 audited before R1; each WP has targeted RED→GREEN tests, a green full suite and green CI.
+- Final independent Phase 2 audit READY with no blocking/major findings before Phase 3.
+- Retained gates: scheduler not composed in production, expired paths gated, free tier only, no live calls.
 
 ## Appendix A — Official sources consulted (2026-12-13)
 
