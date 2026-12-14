@@ -297,6 +297,18 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  test("provider outcomes are classified per provider for the scheduler", async () => {
+    const noData: HistoricalProvider = { id: "FYERS", async fetchCandles() { return { candles: [], noData: true }; } };
+    const failing: HistoricalProvider = { id: "UPSTOX", async fetchCandles() { throw new Error("upstream 500"); } };
+    const h = harness([noData, failing]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      const byProvider = Object.fromEntries((result.providerOutcomes ?? []).map((o) => [o.provider, o.outcome]));
+      expect(byProvider.FYERS).toBe("NO_DATA");
+      expect(byProvider.UPSTOX).toBe("TRANSIENT");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("alternate provider fills a gap; original UNAVAILABLE note retained; no overwrite", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");

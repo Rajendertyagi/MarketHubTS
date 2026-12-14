@@ -218,6 +218,26 @@ describe("daily candle IST anchor repair pass", () => {
     }
   });
 
+  test("identical observations merge without a CONFLICT note", () => {
+    const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
+    const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });
+    try {
+      const T = "2026-01-06T10:00:00.000Z";
+      seed(handle.sqlite, [["cat-I", "1D", IST_DAY_START, "UPSTOX", T]], { close: 42 });
+      seed(handle.sqlite, [["cat-I", "1D", FYERS_DAILY, "FYERS", T + "1"]]);
+      // Make both rows identical in market values.
+      handle.sqlite.query("UPDATE historical_candles SET open=10, high=12, low=9, close=42, volume=100, oi=50 WHERE canonical_id='cat-I'").run();
+      const result = repairDailyCandleAnchors(handle.sqlite);
+      expect(result.mergedDuplicates).toBe(1);
+      expect(result.conflictNotesWritten).toBe(0); // identical values: no fabricated conflict
+      const notes = handle.sqlite.query("SELECT COUNT(*) AS n FROM candle_range_notes WHERE canonical_id='cat-I'").get() as { n: number };
+      expect(notes.n).toBe(0);
+    } finally {
+      closeDatabaseHandle(handle);
+      removeTempDir(dir);
+    }
+  });
+
   test("table-absent upgrade paths are a no-op without a marker", () => {
     const dir = mkdtempSync(join(tmpdir(), "candle-anchor-"));
     const handle = openDatabase({ dbPath: join(dir, "c.sqlite"), migrate: true });

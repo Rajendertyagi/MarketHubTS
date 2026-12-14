@@ -177,6 +177,101 @@ describe("HistoricalScheduleRunner", () => {
     expect(job.nextAttemptAtMs).toBe(NOW + 60_000);
   });
 
+  test("a multi-chunk scheduled job resumes from its durable checkpoint across ticks and restarts", async () => {
+    const h = harness({ stored: [NOW - 90 * 24 * 60 * MIN] }); // spans several 5m month-chunks
+    await h.runner.runOnce(NOW);
+    const first = h.calls[0]!;
+    const job1 = h.jobs.rows[0]!;
+    expect(job1.status).toBe("PAUSED");
+    expect(job1.nextFromMs).toBe(first.toMs + 1);
+    // Next tick: resumes from the checkpoint instead of repeating chunk 1.
+    await h.runner.runOnce(NOW + 1000);
+    expect(h.calls[1]!.fromMs).toBe(first.toMs + 1);
+    // Restart: a new runner over the same store continues from the persisted cursor.
+    const restarted = new HistoricalScheduleRunner(h.runner["opts"]);
+    await restarted.runOnce(NOW + 2000);
+    expect(h.calls[2]!.fromMs).toBe(h.calls[1]!.toMs + 1);
+  });
+
+  test("an empty first chunk parks without advancing the durable cursor", async () => {
+    const h = harness({ stored: [NOW - 90 * 24 * 60 * MIN] });
+    h.runner["opts"].service.fetchOnDemand = async () => ({
+      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
+      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 }
+    });
+    await h.runner.runOnce(NOW);
+    const job = h.jobs.rows[0]!;
+    expect(job.status).toBe("PAUSED");
+    expect(job.pauseReason).toBe("PROVIDER_EMPTY");
+    expect(job.nextFromMs).toBe(job.requestedFromMs); // cursor unchanged
+  });
+
+  test("NO_DATA from one provider does not hide another provider's transient failure", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchOnDemand = async () => ({
+      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS", "UPSTOX"],
+      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 },
+      providerOutcomes: [{ provider: "FYERS", outcome: "NO_DATA" }, { provider: "UPSTOX", outcome: "TRANSIENT" }]
+    });
+    await h.runner.runOnce(NOW);
+    const job = h.jobs.rows[0]!;
+    expect(job.status).toBe("PAUSED");
+    expect(job.nextFromMs).toBe(job.requestedFromMs); // cursor unchanged
+  });
+
+  test("both providers authoritative-empty checkpoints with zero counters", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchOnDemand = async () => ({
+      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS", "UPSTOX"],
+      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 },
+      providerOutcomes: [{ provider: "FYERS", outcome: "NO_DATA" }, { provider: "UPSTOX", outcome: "PERMANENT" }]
+    });
+    await h.runner.runOnce(NOW);
+    const job = h.jobs.rows[0]!;
+    expect(job.status).toBe("SUCCEEDED");
+    expect(job.nextFromMs).toBe(job.requestedToMs + 1);
+  });
+
+  test("persisted rows advance even if another provider failed transiently", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchOnDemand = async () => ({
+      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS", "UPSTOX"],
+      persisted: { inserted: 2, unchanged: 0, conflicts: 0, refreshed: 0 },
+      providerOutcomes: [{ provider: "FYERS", outcome: "PERSISTED" }, { provider: "UPSTOX", outcome: "TRANSIENT" }]
+    });
+    await h.runner.runOnce(NOW);
+    expect(h.jobs.rows[0]!.status).toBe("SUCCEEDED");
+  });
+
+  test("a plain EMPTY outcome is not authoritative and parks without advancing", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchOnDemand = async () => ({
+      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
+      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 },
+      providerOutcomes: [{ provider: "FYERS", outcome: "EMPTY" }]
+    });
+    await h.runner.runOnce(NOW);
+    const job = h.jobs.rows[0]!;
+    expect(job.status).toBe("PAUSED");
+    expect(job.pauseReason).toBe("PROVIDER_EMPTY");
+    expect(job.nextFromMs).toBe(job.requestedFromMs);
+  });
+
+  test("an AUTH outcome pauses as AUTH_REQUIRED without advancing", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchOnDemand = async () => ({
+      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
+      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 },
+      providerOutcomes: [{ provider: "FYERS", outcome: "AUTH" }],
+      authRequired: true
+    });
+    await h.runner.runOnce(NOW);
+    const job = h.jobs.rows[0]!;
+    expect(job.status).toBe("PAUSED");
+    expect(job.pauseReason).toBe("AUTH_REQUIRED");
+    expect(job.nextFromMs).toBe(job.requestedFromMs);
+  });
+
   test("write-coordinator busy (typed code) pauses retryably without checkpointing", async () => {
     const busy = Object.assign(new Error("Catalog refresh owns the database write lock; retry shortly"), { code: "CATALOG_WRITE_BUSY" });
     const h = harness({ serviceError: busy });

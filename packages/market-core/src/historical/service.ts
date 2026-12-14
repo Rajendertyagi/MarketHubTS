@@ -75,6 +75,13 @@ export interface HistoricalFetchResult {
   providersTried: ProviderId[];
   /** Replay-safe persistence totals for this call (repository counters). */
   persisted: { inserted: number; unchanged: number; conflicts: number; refreshed: number };
+  /** Per-provider classification used by the scheduler to decide whether a
+   * chunk may be checkpointed: PERSISTED rows, authoritative NO_DATA or
+   * PERMANENT restriction, plain EMPTY, or unresolved TRANSIENT/AUTH. */
+  providerOutcomes?: Array<{
+    provider: ProviderId;
+    outcome: "PERSISTED" | "NO_DATA" | "PERMANENT" | "EMPTY" | "TRANSIENT" | "AUTH" | "DEFERRED";
+  }>;
   /** G0-C #22: true when the background cycle was skipped because refresh owns
    * the write permit. No DB mutation, no success status, retry on next tick. */
   skipped?: boolean;
@@ -136,6 +143,7 @@ export class HistoricalCandleService {
     const unavailable: DataUnavailableReport[] = [];
     let conflicts = 0;
     let authRequired = false;
+    const providerOutcomes: NonNullable<HistoricalFetchResult["providerOutcomes"]> = [];
     const persisted = { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 };
     const mappings = this.options.catalog
       ? await this.options.catalog.listMappingsByCanonicalId(request.canonicalId)
@@ -167,7 +175,12 @@ export class HistoricalCandleService {
       if (existingNotes.some((n) =>
         n.kind === "UNAVAILABLE" && n.provider === provider.id &&
         n.rangeStartMs <= request.fromMs && n.rangeEndMs >= request.toMs
-      )) continue;
+      )) {
+        // The note is the persisted evidence: classify as authoritative for
+        // this range so a fully-noted chunk can still checkpoint.
+        providerOutcomes.push({ provider: provider.id, outcome: "PERMANENT" });
+        continue;
+      }
 
       let providerRequest = request;
       if (mappings !== null) {
@@ -259,6 +272,11 @@ export class HistoricalCandleService {
           };
           unavailable.push(report);
           this.options.candles.addRangeNote(this.toNote(request, provider.id, "NO_DATA", report.detail));
+          providerOutcomes.push({ provider: provider.id, outcome: "NO_DATA" });
+        } else if (inRange.length > 0) {
+          providerOutcomes.push({ provider: provider.id, outcome: "PERSISTED" });
+        } else {
+          providerOutcomes.push({ provider: provider.id, outcome: "EMPTY" });
         }
       } catch (error) {
         // Only a caller abort is cancellation. A provider timeout also surfaces
@@ -273,7 +291,12 @@ export class HistoricalCandleService {
         // a report the runner could mistake for a completed chunk.
         if (code === "CATALOG_WRITE_BUSY") throw error;
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes("AUTH_REQUIRED") || message.includes("TOKEN_EXPIRED")) authRequired = true;
+        if (message.includes("AUTH_REQUIRED") || message.includes("TOKEN_EXPIRED")) {
+          authRequired = true;
+          providerOutcomes.push({ provider: provider.id, outcome: "AUTH" });
+        } else {
+          providerOutcomes.push({ provider: provider.id, outcome: "TRANSIENT" });
+        }
         const report = this.toUnavailable(request, provider.id, error);
         if (report) {
           unavailable.push(report);
@@ -282,6 +305,8 @@ export class HistoricalCandleService {
           // throttles are reported but never negatively cached.
           if (report.reasonCode !== "REQUEST_ERROR") {
             this.options.candles.addRangeNote(this.toNote(request, provider.id, report.reasonCode, report.detail));
+            const last = providerOutcomes[providerOutcomes.length - 1]!;
+            last.outcome = "PERMANENT";
           }
         }
         // Try the next configured provider for this range (alternate fill).
@@ -307,7 +332,11 @@ export class HistoricalCandleService {
       if (last >= request.toMs) break;
       cursor = last + 1;
     }
-    return { candles, gaps, unavailable, conflicts, providersTried, persisted, ...(authRequired ? { authRequired: true } : {}) };
+    return {
+      candles, gaps, unavailable, conflicts, providersTried, persisted,
+      providerOutcomes,
+      ...(authRequired ? { authRequired: true } : {})
+    };
   }
 
   /** User-configured synchronization reads the saved config; on-demand does not. */

@@ -179,6 +179,16 @@ export class HistoricalScheduleRunner {
       if (latest && (latest.status === "QUEUED" || latest.status === "RUNNING" || latest.status === "PAUSED")) continue;
       if (latest && nowMs - lastMs < cadenceMs) continue; // coalesced: one per interval
       if ((latest?.nextAttemptAtMs ?? 0) > nowMs) continue; // backoff not elapsed
+      const interval = config.interval as CandleInterval;
+      // Persist the incremental bounds at enqueue: later executions resume from
+      // the job's durable cursor instead of recomputing (and repeating) the
+      // first chunk. A sentinel (0/0) keeps the first-run evaluation path.
+      const plan = planIncrementalRange({
+        latestStoredMs: this.latestStoredMs(config.canonicalId, interval),
+        floorMs: this.opts.jobs.latestFloorFor(config.id),
+        interval,
+        nowMs
+      });
       const scheduledForMs = Math.floor(nowMs / cadenceMs) * cadenceMs;
       this.opts.jobs.enqueue({
         runId: crypto.randomUUID(),
@@ -186,8 +196,8 @@ export class HistoricalScheduleRunner {
         canonicalId: config.canonicalId,
         interval: config.interval,
         kind: "SCHEDULED_INCREMENTAL",
-        requestedFromMs: 0,
-        requestedToMs: nowMs,
+        requestedFromMs: plan.ok ? plan.fromMs : 0,
+        requestedToMs: plan.ok ? plan.toMs : 0,
         scheduledForMs,
         configSnapshotJson: JSON.stringify(config),
         now
@@ -228,22 +238,29 @@ export class HistoricalScheduleRunner {
       let fromMs: number;
       let toMs: number;
       if (job.kind === "SCHEDULED_INCREMENTAL") {
-        const plan = planIncrementalRange({
-          latestStoredMs: this.latestStoredMs(job.canonicalId, interval),
-          floorMs: job.configId ? this.opts.jobs.latestFloorFor(job.configId) : null,
-          interval,
-          nowMs
-        });
-        if (!plan.ok) {
-          if (plan.reason === "INITIAL_BACKFILL_REQUIRED") {
-            this.finish(job, now, "PAUSED", { pauseReason: "INITIAL_BACKFILL_REQUIRED" });
-            return { action: "executed", runId: job.runId, outcome: "INITIAL_BACKFILL_REQUIRED" };
+        if (job.requestedToMs > job.requestedFromMs) {
+          // Durable bounds persisted at enqueue: always resume by cursor.
+          fromMs = job.nextFromMs ?? job.requestedFromMs;
+          toMs = job.requestedToMs;
+        } else {
+          // Sentinel bounds (no plan possible at enqueue): evaluate once.
+          const plan = planIncrementalRange({
+            latestStoredMs: this.latestStoredMs(job.canonicalId, interval),
+            floorMs: job.configId ? this.opts.jobs.latestFloorFor(job.configId) : null,
+            interval,
+            nowMs
+          });
+          if (!plan.ok) {
+            if (plan.reason === "INITIAL_BACKFILL_REQUIRED") {
+              this.finish(job, now, "PAUSED", { pauseReason: "INITIAL_BACKFILL_REQUIRED" });
+              return { action: "executed", runId: job.runId, outcome: "INITIAL_BACKFILL_REQUIRED" };
+            }
+            this.finish(job, now, "SUCCEEDED");
+            return { action: "executed", runId: job.runId, outcome: "EMPTY_COMPLETED_RANGE" };
           }
-          this.finish(job, now, "SUCCEEDED");
-          return { action: "executed", runId: job.runId, outcome: "EMPTY_COMPLETED_RANGE" };
+          fromMs = plan.fromMs;
+          toMs = plan.toMs;
         }
-        fromMs = plan.fromMs;
-        toMs = plan.toMs;
       } else {
         fromMs = job.nextFromMs ?? job.requestedFromMs;
         toMs = job.requestedToMs;
@@ -275,29 +292,31 @@ export class HistoricalScheduleRunner {
         return { action: "executed", runId: job.runId, outcome: "ABORTED" };
       }
 
-      if (result.authRequired === true &&
-          result.persisted.inserted === 0 && result.persisted.unchanged === 0 && result.persisted.refreshed === 0) {
-        this.finish(job, now, "PAUSED", { pauseReason: "AUTH_REQUIRED", errorCode: "AUTH_REQUIRED" });
-        return { action: "executed", runId: job.runId, outcome: "AUTH_REQUIRED" };
-      }
-
-      // Empty response without an explicit no_data: never checkpoint it as
-      // progress; back off durably and pause after repeated empties (§5.15).
-      const empty = result.candles.length === 0 &&
-        result.persisted.inserted === 0 && result.persisted.unchanged === 0;
-      const noData = result.unavailable.some((u) => u.reasonCode === "NO_DATA");
-      if (empty && !noData) {
+      // Aggregate provider outcomes (owner decision Q1): advance only when the
+      // chunk is conclusively resolved. Any persisted rows count; a zero-counter
+      // checkpoint needs at least one provider (tried or note-covered) and all
+      // of them authoritative (NO_DATA / PERMANENT), with none unresolved.
+      const outcomes = result.providerOutcomes ?? [];
+      const persistedAny = result.persisted.inserted + result.persisted.unchanged + result.persisted.refreshed > 0 ||
+        outcomes.some((o) => o.outcome === "PERSISTED");
+      const hasAuth = outcomes.some((o) => o.outcome === "AUTH") || result.authRequired === true;
+      // Every provider (tried, or note-covered) authoritative: NO_DATA or a
+      // verified permanent restriction. Unresolved outcomes fall outside this set.
+      const authoritative = outcomes.length > 0 &&
+        outcomes.every((o) => o.outcome === "NO_DATA" || o.outcome === "PERMANENT");
+      const canAdvance = persistedAny || authoritative;
+      if (!canAdvance) {
         const consecutive = job.consecutiveEmpty + 1;
         const capped = consecutive >= 5;
-        // Back off from the configured cadence (doubling), not a fixed minute.
         const schedule = parseHistoricalSchedule(config.scheduleJson);
         const baseMs = schedule.ok && schedule.schedule ? schedule.schedule.everyMinutes * 60_000 : 60_000;
         this.finish(job, now, "PAUSED", {
-          pauseReason: "PROVIDER_EMPTY",
+          pauseReason: hasAuth ? "AUTH_REQUIRED" : "PROVIDER_EMPTY",
+          ...(hasAuth ? { errorCode: "AUTH_REQUIRED" } : {}),
           consecutiveEmpty: consecutive,
-          ...(capped ? {} : { nextAttemptAtMs: nowMs + Math.min(baseMs * 2 ** (consecutive - 1), DAY_MS) })
+          ...(hasAuth || capped ? {} : { nextAttemptAtMs: nowMs + Math.min(baseMs * 2 ** (consecutive - 1), DAY_MS) })
         });
-        return { action: "executed", runId: job.runId, outcome: "PROVIDER_EMPTY" };
+        return { action: "executed", runId: job.runId, outcome: hasAuth ? "AUTH_REQUIRED" : "PROVIDER_EMPTY" };
       }
 
       const nextFrom = chunk.toMs + 1;

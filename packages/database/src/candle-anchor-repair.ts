@@ -163,8 +163,15 @@ export function repairDailyCandleAnchors(sqlite: Database): DailyCandleAnchorRep
         (row.received_at === existing.received_at && row.provider < existing.provider);
       const kept = incomingWins ? row : existingRow;
       const dropped = incomingWins ? existingRow : row;
-      recordMergeConflict(sqlite, dropped, kept, row.normalized, nowIso);
-      conflictNotesWritten++;
+      // Identical observations are the same candle: merge silently (the
+      // repository likewise distinguishes equal values from a real conflict).
+      const identical = kept.open === dropped.open && kept.high === dropped.high &&
+        kept.low === dropped.low && kept.close === dropped.close &&
+        kept.volume === dropped.volume && kept.oi === dropped.oi;
+      if (!identical) {
+        recordMergeConflict(sqlite, dropped, kept, row.normalized, nowIso);
+        conflictNotesWritten++;
+      }
       if (incomingWins) {
         sqlite.query(
           "DELETE FROM historical_candles WHERE canonical_id = ? AND interval = ? AND ts_ms = ?"
