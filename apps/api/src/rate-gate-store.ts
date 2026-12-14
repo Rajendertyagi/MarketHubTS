@@ -4,7 +4,8 @@ import {
   createRateGatedFetch,
   parseRateGateState,
   type FetchLike,
-  type RateGateStore
+  type RateGateStore,
+  type RateGatedFetch
 } from "@markethub/market-core";
 
 /**
@@ -79,7 +80,7 @@ export interface QuotaAwareGatedFetchOptions {
  * One `FetchLike` for every REST adapter: routes each physical request to its
  * provider/quota-family gate instance. Ungated URLs (auth etc.) pass through.
  */
-export function createQuotaAwareGatedFetch(options: QuotaAwareGatedFetchOptions): FetchLike {
+export function createQuotaAwareGatedFetch(options: QuotaAwareGatedFetchOptions): FetchLike & { flushPending(): void } {
   const now = options.now ?? (() => Date.now());
   const istDate = options.istDate ?? (() => istDateString(now()));
   const stores = new Map<ProviderId, RateGateStore>();
@@ -94,7 +95,7 @@ export function createQuotaAwareGatedFetch(options: QuotaAwareGatedFetchOptions)
     return store;
   };
 
-  return async (url, init, timeoutMs) => {
+  const dispatch: FetchLike = async (url, init, timeoutMs) => {
     const domain = quotaDomainForUrl(String(url));
     if (!domain) return options.baseFetch(url, init, timeoutMs);
     const key = `${domain.provider}:${domain.bucket}`;
@@ -113,4 +114,10 @@ export function createQuotaAwareGatedFetch(options: QuotaAwareGatedFetchOptions)
     }
     return gated(url, init, timeoutMs);
   };
+  // Flush interactive counts held back by a busy permit across every domain
+  // (the runner's tick is the natural caller).
+  const flushPending = (): void => {
+    for (const fetcher of fetchers.values()) (fetcher as RateGatedFetch).flushPending();
+  };
+  return Object.assign(dispatch, { flushPending });
 }

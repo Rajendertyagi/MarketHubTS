@@ -343,13 +343,25 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     }
     const busy = writeBusyResponse(deps.writeGuard);
     if (busy) return busy;
-    // Recovery path for corrupt/unparseable gate state (state deliberately
-    // fails closed). Writes a fresh empty state for today per provider.
+    // Recovery path ONLY for corrupt/unparseable gate state (state
+    // deliberately fails closed). A valid provider's counters, windows and
+    // spacing history are never cleared by this route.
     const date = istDateString(now());
+    const invalid: ProviderId[] = [];
     for (const provider of ["FYERS", "UPSTOX"] as ProviderId[]) {
+      try {
+        parseRateGateState(deps.settings.getMeta(rateGateStateKey(provider)), date);
+      } catch {
+        invalid.push(provider);
+      }
+    }
+    if (invalid.length === 0) {
+      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "No corrupt gate state to reset" }), 409);
+    }
+    for (const provider of invalid) {
       deps.settings.setMeta(rateGateStateKey(provider), JSON.stringify(emptyRateGateState(date)));
     }
-    return c.json({ reset: true, istDate: date });
+    return c.json({ reset: true, providers: invalid, istDate: date });
   });
 
   app.put("/api/historical/scheduler", async (c) => {

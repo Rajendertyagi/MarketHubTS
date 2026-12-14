@@ -2,7 +2,7 @@ import type {
   CandleRangeRequest, HistoricalCandle, ProviderId
 } from "@markethub/contracts";
 import {
-  fetchWithTimeout, fetchWithRetry,
+  fetchWithTimeout, fetchWithRetry, containingCandleStart,
   type FetchLike, type HistoricalProvider, type HistoricalFetchOutcome
 } from "@markethub/market-core";
 import {
@@ -66,12 +66,6 @@ function mapFyersResolution(interval: string, expired: boolean): string | null {
 const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** IST (UTC+05:30) midnight start of the IST calendar day containing `ms`. */
-function istMidnightStartMs(ms: number): number {
-  const istMs = ms + IST_OFFSET_MS;
-  return Math.floor(istMs / DAY_MS) * DAY_MS - IST_OFFSET_MS;
-}
-
 function resolutionDurationMs(interval: string): number | null {
   const minute = /^(\d+)m$/.exec(interval);
   if (minute) return Number(minute[1]) * 60 * 1000;
@@ -81,26 +75,15 @@ function resolutionDurationMs(interval: string): number | null {
 }
 
 /**
- * Start (epoch ms) of the candle containing `ms` for `interval`.
- * Minute/daily/weekly candles are IST-aligned (IST midnight base; weekly
- * starts Monday 00:00 IST); monthly candles start on the 1st at 00:00 IST.
- * Returns null for intervals with no defined candle boundary here.
+ * Start (epoch ms) of the candle containing `ms` for `interval`, on the SAME
+ * IST session grid as the scheduler (09:15 open, 375-minute session; day/week/
+ * month start for period intervals). Returns null for intervals with no
+ * defined candle boundary here.
  */
 function candleStartMs(ms: number, interval: string): number | null {
-  if (interval === "1M") {
-    const ist = new Date(ms + IST_OFFSET_MS);
-    return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), 1) - IST_OFFSET_MS;
-  }
-  if (interval === "1W") {
-    const ist = new Date(ms + IST_OFFSET_MS);
-    const daysSinceMonday = (ist.getUTCDay() + 6) % 7;
-    return istMidnightStartMs(ms) - daysSinceMonday * DAY_MS;
-  }
-  if (interval === "1D") return istMidnightStartMs(ms);
-  const duration = resolutionDurationMs(interval);
-  if (duration === null) return null;
-  const base = istMidnightStartMs(ms);
-  return base + Math.floor((ms - base) / duration) * duration;
+  const duration = interval === "1M" || interval === "1W" || interval === "1D" ? null : resolutionDurationMs(interval);
+  if (duration === null && interval !== "1M" && interval !== "1W" && interval !== "1D") return null;
+  return containingCandleStart(ms, interval as import("@markethub/contracts").CandleInterval);
 }
 
 /** `ms` minus one resolution: fixed durations, or one IST calendar month for 1M. */
@@ -282,8 +265,14 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
     );
 
     if (response.status === 429 || response.status === 503) {
+      const retryAfterHeader = response.headers.get("retry-after");
+      const msHeader = response.headers.get("x-retry-after-ms");
+      // Official guidance: Retry-After (seconds) first, then X-Retry-After-Ms.
+      const cooldownHeader = retryAfterHeader ?? (msHeader !== null && /^\d+$/.test(msHeader.trim())
+        ? String(Math.ceil(Number(msHeader.trim()) / 1000))
+        : null);
       applyFyersDataThrottle(
-        this.cooldown, response.headers.get("retry-after"), response.status, this.now(),
+        this.cooldown, cooldownHeader, response.status, this.now(),
         `FYERS Data API ${response.status} throttle`
       );
       throw new Error(`TRANSIENT_THROTTLE_${response.status}`);

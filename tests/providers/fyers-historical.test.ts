@@ -157,16 +157,16 @@ describe("FyersHistoricalAdapter", () => {
   });
 
   test("completed-candle boundary: range_to already in a completed candle is unchanged", async () => {
-    const now = Date.parse("2026-01-10T10:30:45.000Z");
+    const now = Date.parse("2026-01-05T10:30:00+05:30"); // Monday, session open
     let rangeTo = "";
     const adapter = new FyersHistoricalAdapter({
       token: "t", now: () => now,
       fetchImpl: async (u) => { rangeTo = new URL(String(u)).searchParams.get("range_to") ?? ""; return json({ s: "ok", candles: [] }); }
     });
-    const toMs = Date.parse("2026-01-10T10:29:00.000Z"); // previous, completed 5m candle
+    const toMs = Date.parse("2026-01-05T10:22:00+05:30"); // inside the earlier 10:20 candle
     await adapter.fetchCandles(request({
       interval: "5m",
-      fromMs: Date.parse("2026-01-10T09:00:00.000Z"),
+      fromMs: Date.parse("2026-01-05T09:00:00+05:30"),
       toMs
     }));
     expect(rangeTo).toBe(String(Math.floor(toMs / 1000)));

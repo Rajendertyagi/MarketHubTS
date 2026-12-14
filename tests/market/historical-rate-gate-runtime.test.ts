@@ -138,6 +138,37 @@ describe("gated fetch", () => {
     expect(store.state.buckets.data!.timestamps.length).toBe(2);
   });
 
+  test("interactive spacing holds while persistence keeps failing", async () => {
+    const store = memoryStore(emptyRateGateState(IST_DATE));
+    let saves = 0;
+    store.save = () => { saves++; return false; }; // permit stays busy
+    const slept: number[] = [];
+    const calls: string[] = [];
+    const fetch = gated(store, calls, async (ms) => { slept.push(ms); });
+    await runWithRequestContext("INTERACTIVE", () => fetch("http://a"));
+    await runWithRequestContext("INTERACTIVE", () => fetch("http://b"));
+    await runWithRequestContext("INTERACTIVE", () => fetch("http://c"));
+    expect(calls.length).toBe(3); // never refused
+    // In-memory shadow keeps the spacing real even though nothing persisted.
+    expect(slept).toEqual([FYERS_RATE_GATE_LIMITS.minSpacingMs, FYERS_RATE_GATE_LIMITS.minSpacingMs]);
+    expect(saves).toBe(5); // 3 dispatch saves + 2 flush attempts (all refused)
+  });
+
+  test("a queued request aborts instead of dispatching or consuming budget", async () => {
+    const controller = new AbortController();
+    const store = memoryStore(emptyRateGateState(IST_DATE));
+    const calls: string[] = [];
+    const fetch = gated(store, calls);
+    const first = fetch("http://first"); // occupies the bucket
+    const queued = runWithRequestContext("SCHEDULED", () =>
+      fetch("http://queued", { signal: controller.signal }));
+    controller.abort();
+    await expect(queued).rejects.toThrow(/abort/i);
+    await first;
+    expect(calls).toEqual(["http://first"]); // queued never dispatched
+    expect(store.state.buckets.data!.timestamps.length).toBe(1); // never recorded
+  });
+
   test("saved state is pruned by the window and bounded by the ceiling", async () => {
     const old = NOW - 31 * MIN;
     let state = emptyRateGateState(IST_DATE);

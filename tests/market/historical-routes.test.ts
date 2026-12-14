@@ -10,6 +10,7 @@ import {
 import type { McpActivityRepository } from "../../packages/database/src/index";
 import { appMeta } from "../../packages/database/src/schema";
 import {
+  istDateString,
   retentionCleanupResultSchema, retentionSettingsViewSchema,
   type HistoricalCandle, type HistoricalSyncConfig, type OptionChainCaptureConfig,
   type OptionChainSnapshot, type RetentionSettings
@@ -689,14 +690,23 @@ describe("Phase 3 backfill job routes", () => {
         expect(res.status).toBe(400);
       }
 
-      // Corrupt gate state is surfaced, then recoverable through the reset route.
+      // Corrupt gate state is surfaced, then recoverable through the reset route -
+      // and ONLY the corrupt provider is reset (valid counters are untouched).
+      const today = istDateString(Date.now());
+      const validUpstox = JSON.stringify({ version: 1, day: { istDate: today, requests: 3, backfillAttempts: 7 }, buckets: {} });
       h.db.sqlite.query("INSERT INTO app_meta(key, value, updated_at) VALUES ('historical_scheduler_state.FYERS', '{not-json', 1) ON CONFLICT(key) DO UPDATE SET value = '{not-json'").run();
+      h.db.sqlite.query("INSERT INTO app_meta(key, value, updated_at) VALUES ('historical_scheduler_state.UPSTOX', ?, 1) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(validUpstox);
       expect((await json(await h.app.request("/api/historical/scheduler", {}, localEnv))).stateValid).toBe(false);
-      const reset = await h.app.request("/api/historical/scheduler/reset-budget", { method: "POST" }, localEnv);
-      expect(reset.status).toBe(200);
+      const reset = await json(await h.app.request("/api/historical/scheduler/reset-budget", { method: "POST" }, localEnv));
+      expect(reset.providers).toEqual(["FYERS"]); // only the corrupt provider
+      const upstoxMeta = h.db.sqlite.query("SELECT value FROM app_meta WHERE key='historical_scheduler_state.UPSTOX'").get() as { value: string };
+      expect(upstoxMeta.value).toBe(validUpstox); // a valid provider's counters survive
       const recovered = await json(await h.app.request("/api/historical/scheduler", {}, localEnv));
       expect(recovered.stateValid).toBe(true);
       expect(recovered.backfillCap.remainingByProvider.FYERS).toBe(100);
+      expect(recovered.backfillCap.remainingByProvider.UPSTOX).toBe(93); // 100 - 7
+      // Nothing corrupt left: a second reset is refused.
+      expect((await h.app.request("/api/historical/scheduler/reset-budget", { method: "POST" }, localEnv)).status).toBe(409);
     } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
   });
 

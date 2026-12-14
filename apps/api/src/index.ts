@@ -506,13 +506,18 @@ async function main() {
   });
   // Phase 3 worker: one app-owned loop over the durable job records. Scheduled
   // enqueue stays disabled until the owner enables the setting (Phase 4).
+  const historicalJobRepo = new HistoricalSyncJobRepository(db.db, db.sqlite);
   historicalRunner = new HistoricalScheduleRunner({
-    jobs: new HistoricalSyncJobRepository(db.db, db.sqlite),
+    jobs: historicalJobRepo,
     configs: candleRepo,
     candles: candleRepo,
     service: historicalService,
     ownerId: `scheduler-${process.pid}`,
-    scheduledEnqueueEnabled: () => appSettings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === "true"
+    scheduledEnqueueEnabled: () => appSettings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === "true",
+    onTick: (now) => {
+      gatedFetch.flushPending();
+      historicalJobRepo.prune(now);
+    }
   });
 
   // M6-A: one handler for the process lifetime; its factory builds a fresh

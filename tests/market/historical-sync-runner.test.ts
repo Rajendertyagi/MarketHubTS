@@ -135,12 +135,21 @@ function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; se
     now: () => clock.now,
     ownerId: "test-owner",
     tickIntervalMs: 1000,
-    ...(opts.scheduledEnqueue !== undefined ? { scheduledEnqueueEnabled: () => opts.scheduledEnqueue! } : {})
+    scheduledEnqueueEnabled: () => opts.scheduledEnqueue ?? true
   });
   return { jobs, runner, calls, stored, clock };
 }
 
 describe("HistoricalScheduleRunner", () => {
+  test("onTick runs once per tick (gate flush / job prune hook)", async () => {
+    const h = harness({ configs: [config({ scheduleJson: null })] });
+    let ticks = 0;
+    h.runner["opts"].onTick = () => { ticks++; };
+    await h.runner.runOnce(NOW);
+    await h.runner.runOnce(NOW);
+    expect(ticks).toBe(2);
+  });
+
   test("start runs an immediate tick; stop drains and prevents further claims", async () => {
     const h = harness({ configs: [config({ scheduleJson: null })] });
     h.jobs.enqueue({
@@ -433,6 +442,26 @@ describe("HistoricalScheduleRunner", () => {
     await h.runner.runOnce(NOW);
     expect(h.jobs.heartbeats.length).toBe(2);
     expect(h.jobs.heartbeats[1]! - h.jobs.heartbeats[0]!).toBe(60_000);
+  });
+
+  test("PERSISTED + DEFERRED still checkpoints; NO_DATA + DEFERRED pauses rate-limited", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchChunk = async () => chunk({
+      providerOutcomes: [{ provider: "FYERS", outcome: "PERSISTED" }, { provider: "UPSTOX", outcome: "DEFERRED" }]
+    });
+    await h.runner.runOnce(NOW);
+    expect(h.jobs.rows[0]!.status).toBe("SUCCEEDED"); // earlier provider's data is not discarded
+
+    const h2 = harness();
+    h2.runner["opts"].service.fetchChunk = async () => chunk({
+      providerOutcomes: [{ provider: "FYERS", outcome: "NO_DATA" }, { provider: "UPSTOX", outcome: "DEFERRED" }]
+    });
+    await h2.runner.runOnce(NOW);
+    const job = h2.jobs.rows[0]!;
+    expect(job.status).toBe("PAUSED");
+    expect(job.pauseReason).toBe("RATE_LIMITED");
+    expect(job.nextFromMs).toBe(job.requestedFromMs); // zero-data chunk never advances
+    expect(job.consecutiveEmpty).toBe(0);
   });
 
   test("write-coordinator busy (typed code) pauses retryably without checkpointing", async () => {

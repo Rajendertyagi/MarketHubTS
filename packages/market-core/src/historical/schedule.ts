@@ -118,6 +118,24 @@ export function planIncrementalRange(input: IncrementalRangeInput): IncrementalR
   return { ok: true, fromMs, toMs };
 }
 
+/** Start of the candle containing `ms` on the IST session grid (intraday) or the IST period start. */
+export function containingCandleStart(ms: number, interval: CandleInterval): number {
+  const step = intervalStepMs(interval);
+  if (step === null) {
+    if (interval === "1D") return istDayStartMs(ms);
+    if (interval === "1W") return istWeekStartMs(ms);
+    return istMonthStartMs(ms);
+  }
+  const sessionStart = sessionDayStartMs(ms) + IST_SESSION_OPEN_MINUTES * MINUTE_MS;
+  const lastFull = lastFullStart(sessionStart, step);
+  if (ms < sessionStart) {
+    const previous = sessionDayStartMs(sessionStart - 1) + IST_SESSION_OPEN_MINUTES * MINUTE_MS;
+    return lastFullStart(previous, step);
+  }
+  const start = sessionStart + Math.floor((ms - sessionStart) / step) * step;
+  return Math.min(start, lastFull);
+}
+
 /** Add calendar months with IST day-of-month clamping (Jan 31 + 1m = Feb 28/29). */
 function addIstMonths(ms: number, months: number): number {
   const shifted = new Date(ms + IST_OFFSET_MS);

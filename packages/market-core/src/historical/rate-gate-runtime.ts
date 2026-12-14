@@ -79,19 +79,29 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
   // Per-bucket admission queue: interactive requests are served first, but a
   // background waiter is promoted after bounded aging so it cannot starve
   // (R6g, mandatory Phase 4 gate).
-  interface Waiter { context: RequestContext; enqueuedAtMs: number; resolve: () => void }
+  interface Waiter { context: RequestContext; enqueuedAtMs: number; resolve: () => void; reject: (error: Error) => void; signal?: AbortSignal }
   const queues = new Map<string, Waiter[]>();
   const active = new Set<string>();
   const agingMs = options.agingMs ?? 60_000;
-  const acquire = (key: string, context: RequestContext): Promise<void> => {
+  const abortErr = (): Error => Object.assign(new Error("Rate gate wait aborted"), { name: "AbortError" });
+  const acquire = (key: string, context: RequestContext, signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) return Promise.reject(abortErr());
     const queue = queues.get(key) ?? [];
     queues.set(key, queue);
     if (!active.has(key) && queue.length === 0) {
       active.add(key);
       return Promise.resolve();
     }
-    return new Promise<void>((resolve) => {
-      queue.push({ context, enqueuedAtMs: now(), resolve });
+    return new Promise<void>((resolve, reject) => {
+      const waiter: Waiter = { context, enqueuedAtMs: now(), resolve, reject, ...(signal ? { signal } : {}) };
+      const onAbort = (): void => {
+        const at = queue.indexOf(waiter);
+        if (at >= 0) queue.splice(at, 1);
+        reject(abortErr());
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      waiter.resolve = () => { signal?.removeEventListener("abort", onAbort); resolve(); };
+      queue.push(waiter);
     });
   };
   const release = (key: string): void => {
@@ -106,6 +116,20 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
     const [next] = queue.splice(index, 1);
     active.add(key);
     next!.resolve();
+  };
+  const sleepWithAbort = async (ms: number, signal?: AbortSignal): Promise<void> => {
+    if (!signal) return sleep(ms);
+    if (signal.aborted) throw abortErr();
+    let onAbort!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(abortErr());
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      await Promise.race([sleep(ms), aborted]);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
   };
   const maxEntries = (limits.maxRequestsPerWindow ?? 500) + 1;
 
@@ -122,33 +146,67 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
     }
     return { ...state, buckets };
   };
+  // In-memory shadow of counts that could not be persisted (busy permit):
+  // interactive pacing must still see them, or a burst bypasses spacing.
+  let shadow: RateGateState | null = null;
+  const currentState = (): RateGateState => {
+    const persisted = loadState();
+    if (!shadow) return persisted;
+    const buckets: RateGateState["buckets"] = { ...persisted.buckets };
+    for (const [bucket, b] of Object.entries(shadow.buckets)) {
+      const prior = buckets[bucket];
+      buckets[bucket] = {
+        timestamps: [...new Set([...(prior?.timestamps ?? []), ...b.timestamps])].sort((x, y) => x - y).slice(-maxEntries),
+        lastRequestAtMs: Math.max(prior?.lastRequestAtMs ?? 0, b.lastRequestAtMs ?? 0) || null
+      };
+    }
+    return {
+      version: 1,
+      day: {
+        istDate: shadow.day.istDate >= persisted.day.istDate ? shadow.day.istDate : persisted.day.istDate,
+        requests: Math.max(persisted.day.requests, shadow.day.requests),
+        backfillAttempts: Math.max(persisted.day.backfillAttempts, shadow.day.backfillAttempts)
+      },
+      buckets
+    };
+  };
 
   const flushPending = (): void => {
-    if (pendingInteractive === 0) return;
-    let next = loadState();
-    for (let i = 0; i < pendingInteractive; i++) {
-      next = recordRateGateRequest(next, { context: "INTERACTIVE", bucket: options.bucket, nowMs: now() });
+    // The shadow already contains the unpersisted interactive requests; a
+    // successful save publishes it (never re-record, which would double count).
+    if (pendingInteractive === 0 || !shadow) return;
+    if (options.store.save(boundState(shadow))) {
+      pendingInteractive = 0;
+      shadow = null;
     }
-    if (options.store.save(next)) pendingInteractive = 0;
   };
 
   const gated: FetchLike = async (url, init, timeoutMs) => {
     const context: RequestContext = currentRequestContext() ?? "SCHEDULED";
     const key = options.bucket;
-    await acquire(key, context);
+    const signal = init?.signal ?? undefined;
+    await acquire(key, context, signal);
     try {
       flushPending();
-      const decision = assessRateGate(loadState(), {
+      const decision = assessRateGate(currentState(), {
         context, bucket: key, nowMs: now(), istDate: istDate(), limits
       });
       if (!decision.admit) throw new RateGateDeferredError(decision.reason);
-      if (decision.waitMs > 0) await sleep(decision.waitMs);
+      if (decision.waitMs > 0) await sleepWithAbort(decision.waitMs, signal);
       // Admission is exclusive for this bucket, so no other caller of this
       // instance recorded during the wait; admission stands without re-assessment.
-      const next = recordRateGateRequest(loadState(), { context, bucket: key, nowMs: now() });
+      const next = recordRateGateRequest(currentState(), { context, bucket: key, nowMs: now() });
       if (!options.store.save(boundState(next))) {
-        if (context === "INTERACTIVE") pendingInteractive++;
-        else throw new RateGateDeferredError("STATE_WRITE_BUSY");
+        if (context === "INTERACTIVE") {
+          // Keep pacing real: the shadow state carries this request even
+          // though it could not be persisted yet.
+          shadow = next;
+          pendingInteractive++;
+        } else {
+          throw new RateGateDeferredError("STATE_WRITE_BUSY");
+        }
+      } else {
+        shadow = null;
       }
       return await options.baseFetch(url, init, timeoutMs);
     } finally {

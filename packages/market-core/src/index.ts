@@ -74,6 +74,7 @@ export * from "./live";
 export { HistoricalCandleService } from "./historical/service";
 export { normalizeCandleStartMs } from "./historical/candle-time";
 export {
+  containingCandleStart,
   intervalStepMs,
   lastCompletedCandleStart,
   planHistoricalChunks,

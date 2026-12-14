@@ -292,9 +292,14 @@ export class HistoricalCandleService {
         // transient provider error and let fallback proceed (plan §5.14).
         if (options.signal?.aborted) throw error;
         const code = (error as { code?: string } | null)?.code;
-        // A rate-gate deferral propagates untouched: the runner must see it to
-        // avoid advancing lastAttemptAt.
-        if (code === "RATE_GATE_DEFERRED") throw error;
+        // A rate-gate deferral for THIS provider must not discard another
+        // provider's successful fetch: record it and continue. The runner
+        // advances only when rows persisted, and never on a zero-data chunk
+        // while any provider is deferred.
+        if (code === "RATE_GATE_DEFERRED") {
+          providerOutcomes.push({ provider: provider.id, outcome: "DEFERRED" });
+          continue;
+        }
         // A busy write permit is not a provider failure: never swallow it into
         // a report the runner could mistake for a completed chunk.
         if (code === "CATALOG_WRITE_BUSY") throw error;

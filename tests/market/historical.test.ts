@@ -228,21 +228,17 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
-  test("rate-gate deferral propagates instead of becoming REQUEST_ERROR", async () => {
-    let secondCalls = 0;
+  test("a provider deferral is recorded as DEFERRED, not converted to REQUEST_ERROR", async () => {
     const deferred = Object.assign(new Error("RATE_GATE_DEFERRED: WINDOW_CAP"), { code: "RATE_GATE_DEFERRED" });
     const deferring: HistoricalProvider = {
       id: "FYERS",
       async fetchCandles() { throw deferred; }
     };
-    const second: HistoricalProvider = {
-      id: "UPSTOX",
-      async fetchCandles() { secondCalls++; return { candles: [] }; }
-    };
-    const h = harness([deferring, second]);
+    const h = harness([deferring]);
     try {
-      await expect(h.service.fetchOnDemand(request())).rejects.toMatchObject({ code: "RATE_GATE_DEFERRED" });
-      expect(secondCalls).toBe(0);
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.providerOutcomes).toEqual([{ provider: "FYERS", outcome: "DEFERRED" }]);
+      expect(result.unavailable.length).toBe(0); // not a provider error
       expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0); // no negative cache
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
@@ -306,6 +302,25 @@ describe("HistoricalCandleService", () => {
       const byProvider = Object.fromEntries((result.providerOutcomes ?? []).map((o) => [o.provider, o.outcome]));
       expect(byProvider.FYERS).toBe("NO_DATA");
       expect(byProvider.UPSTOX).toBe("TRANSIENT");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("a later provider's deferral never discards an earlier provider's fetched candles", async () => {
+    const ts = Date.parse("2026-01-05T00:00:00Z");
+    const persisted = new FakeProvider("FYERS", [candle(ts, 100, "FYERS")]);
+    const deferred: HistoricalProvider = {
+      id: "UPSTOX",
+      async fetchCandles() { throw Object.assign(new Error("RATE_GATE_DEFERRED: WINDOW_CAP"), { code: "RATE_GATE_DEFERRED" }); }
+    };
+    const h = harness([persisted, deferred]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.candles.length).toBe(1);
+      expect(result.providerOutcomes).toEqual([
+        { provider: "FYERS", outcome: "PERSISTED" },
+        { provider: "UPSTOX", outcome: "DEFERRED" }
+      ]);
+      expect(h.candles.getCandles(CANON, "1D", 0, 9999999999999).length).toBe(1); // persisted, not discarded
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 

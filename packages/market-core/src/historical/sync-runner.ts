@@ -121,6 +121,8 @@ export interface HistoricalScheduleRunnerOptions {
   ownerId?: string;
   tickIntervalMs?: number;
   leaseTtlMs?: number;
+  /** Called once per tick (e.g. flush pending gate counts, prune job history). */
+  onTick?: (now: Date) => void;
   /**
    * Scheduled-config enqueue gate (WebUI-owned operational setting). When
    * absent or false, scheduled incremental work is NOT enqueued; manual and
@@ -178,6 +180,7 @@ export class HistoricalScheduleRunner {
 
   async runOnce(nowMs: number = this.now()): Promise<RunnerTickResult> {
     const now = new Date(nowMs);
+    this.opts.onTick?.(now);
     this.opts.jobs.recoverStale(now);
     this.enqueueDue(now);
     const job = this.opts.jobs.claimDue({ owner: this.ownerId, now, ...(this.opts.leaseTtlMs !== undefined ? { leaseTtlMs: this.opts.leaseTtlMs } : {}) });
@@ -187,7 +190,8 @@ export class HistoricalScheduleRunner {
 
   /** At most one coalesced job per due config (unique scheduled occurrence). */
   private enqueueDue(now: Date): void {
-    if (this.opts.scheduledEnqueueEnabled && !this.opts.scheduledEnqueueEnabled()) return;
+    // Absent callback means OFF: scheduled execution is opt-in by construction.
+    if (!this.opts.scheduledEnqueueEnabled?.()) return;
     const nowMs = now.getTime();
     for (const config of this.opts.configs.listSyncConfigs()) {
       if (!config.enabled) continue;
@@ -352,6 +356,17 @@ export class HistoricalScheduleRunner {
           providerRequests: chunkOutcome.providersTried.length
         });
         return { action: "executed", runId: job.runId, outcome: "PROVIDER_UNAVAILABLE" };
+      }
+      if (!canAdvance && outcomes.some((o) => o.outcome === "DEFERRED")) {
+        // A deferral is a quota pause, not an empty window: no cursor move,
+        // no empty-park increment.
+        this.finish(job, commitNow, "PAUSED", {
+          pauseReason: "RATE_LIMITED", nextAttemptAtMs: commitMs + 60_000,
+          providersTriedJson: JSON.stringify(chunkOutcome.providersTried),
+          unavailableJson: JSON.stringify(chunkOutcome.unavailable),
+          providerRequests: chunkOutcome.providersTried.length
+        });
+        return { action: "executed", runId: job.runId, outcome: "RATE_LIMITED" };
       }
       const nextFrom = chunk.toMs + 1;
 

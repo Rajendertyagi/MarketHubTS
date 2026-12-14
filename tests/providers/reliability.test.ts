@@ -257,6 +257,31 @@ describe("fetchWithRetry Retry-After (429 and 503)", () => {
     }
   });
 
+  test("X-Retry-After-Ms is used when Retry-After is absent; Retry-After wins when both exist", async () => {
+    // Only the millisecond header (429 once, then success).
+    let slept: number[] = [];
+    let n = 0;
+    await fetchWithRetry(
+      async () => (n++ === 0
+        ? new Response("{}", { status: 429, headers: { "x-retry-after-ms": "1500" } })
+        : new Response("{}", { status: 200 })),
+      "https://example.test", {}, 1000,
+      { attempts: 3, maxDelayMs: 5000, now: () => NOW, sleep: async (ms) => { slept.push(ms); } }
+    );
+    expect(slept).toEqual([1500]);
+    // Both headers: Retry-After (seconds) wins.
+    slept = [];
+    n = 0;
+    await fetchWithRetry(
+      async () => (n++ === 0
+        ? new Response("{}", { status: 429, headers: { "retry-after": "2", "x-retry-after-ms": "1500" } })
+        : new Response("{}", { status: 200 })),
+      "https://example.test", {}, 1000,
+      { attempts: 3, maxDelayMs: 5000, now: () => NOW, sleep: async (ms) => { slept.push(ms); } }
+    );
+    expect(slept).toEqual([2000]);
+  });
+
   test("429 and 503 without a usable Retry-After both stop (no backoff fallback)", async () => {
     for (const status of [429, 503]) {
       let calls = 0;

@@ -163,7 +163,13 @@ export async function fetchWithRetry(
         // malformed, expired, zero or over-max delays stop the sequence — no
         // backoff fallback for either status, no sleep(0) burst, no clamping
         // of a trustworthy delay. Other 5xx keep bounded backoff below.
-        const delay = parseRetryAfter(response.headers.get("retry-after"), (options.now ?? Date.now)());
+        const retryAfterHeader = response.headers.get("retry-after");
+        const msHeaderRaw = response.headers.get("x-retry-after-ms");
+        const msHeader = msHeaderRaw !== null && /^\d+$/.test(msHeaderRaw.trim()) ? Number(msHeaderRaw.trim()) : null;
+        // Official FYERS guidance: Retry-After (seconds) first, then X-Retry-After-Ms.
+        const delay = retryAfterHeader !== null
+          ? parseRetryAfter(retryAfterHeader, (options.now ?? Date.now)())
+          : msHeader;
         if (delay === null || delay === 0 || delay > max || i === attempts - 1) return response;
         lastError = new Error(`transient_http_${response.status}`);
         await abortableSleep(delay);

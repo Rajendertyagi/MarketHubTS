@@ -85,7 +85,7 @@ export function previewBackfill(input: BackfillPreviewInput): BackfillPreview {
   if (request.provider && !eligible.includes(request.provider)) {
     return { ok: false, reason: "NO_ELIGIBLE_PROVIDER", message: `pinned provider ${request.provider} has no ACTIVE mapping` };
   }
-  const scoped = request.provider ? [request.provider] : eligible;
+  const scoped = eligible;
   const capByProvider = scoped.map((p) => {
     const cap = limits[p].maxBackfillDayRequests ?? Number.POSITIVE_INFINITY;
     const used = backfillAttemptsByProvider[p] ?? 0;
