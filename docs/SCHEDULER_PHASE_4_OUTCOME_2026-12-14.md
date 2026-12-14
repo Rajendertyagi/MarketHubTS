@@ -49,3 +49,24 @@ A further independent audit of `a306533` returned Phase 3/4 NOT READY with 3 P1s
 ## Gates retained
 
 Scheduled enqueue OFF by default; no live canary/backfill run; FYERS expired intraday OFF; Upstox expired Plus-denied; free-tier decision unchanged. **Live activation remains a separate Phase 5 authorization.**
+
+## Closure addendum (2026-12-14, after P2 re-audit fix at `a24a69c`)
+
+Phases 1–4 of the Historical Scheduler & Backfill plan are **complete** (offline implementation, independently audited per phase). Two post-outcome P2 rounds were fixed and re-audited before this closure:
+
+| Commit | Fix |
+|---|---|
+| `5f02d09` | Phase 3/4 re-audit P2/P3: fresh-shadow flush, guarded `onTick`, pause precedence (AUTH/TRANSIENT over DEFERRED). |
+| `8cc0b5c` | Shadow IST-day rollover (previous day's counters discarded, absolute window timestamps still merged) and explicit `SessionProfile` (cash 09:15–15:30, F&O 09:15–15:45 since 2026-12-07, expiring index derivatives 15:30) threaded through the schedule helpers, runner and FYERS adapter. |
+| `7462a0a` | Production wiring of the catalog-derived session profile (`catalogSessionSource` at the composition root), sentinel-resume session use, index-only 15:30 exception, contract/adapter hint clamping to 930–945. |
+| `a24a69c` | FYERS completed-candle clamp at/after session close: completion is judged against `lastCompletedCandleStart`, so a request ending exactly at the last completed candle (cash 15:29, F&O 15:44, expiring-index 15:29) is no longer reduced by one interval. Regression tests at/after close, exactly-at-close, and for a non-dividing 20m interval; rollover test also asserts day-1 rolling-window timestamps survive the IST-day change. |
+
+Independent re-audit of `a24a69c` (`opencode/subq-savant-1.4-free#max`, read-only): **READY** — P2 genuinely fixed, during-session clamps and period intervals preserved, corrected tests honest, no new defect. Verification at `a24a69c`: full suite **2202 pass / 0 fail**, typechecks clean, CI run 49344669315 green.
+
+**Remaining non-blocking P3s (tracked, do not block closure):**
+
+- The sentinel-resume session change has no dedicated regression test (logic verified by inspection).
+- Pre-existing edge, unchanged by `a24a69c`: a *future* `range_to` aligned exactly to a candle start after close still clamps to `nowStart − step`, which can omit the final candle; the reopened case (`toMs == lastCompletedCandleStart`) is fixed.
+- Tracked from earlier rounds: runtime availability-window enforcement is warning-only; operator UI completeness (provider selector, job detail view, API evidence fields); WebUI scheduler switch not implemented.
+
+**Phase 5 gate (explicit):** Phase 5 (live canary / provider-backed activation) is **NOT APPROVED**. `historical_scheduler_enabled` remains **OFF** by default. Free-tier limits are unchanged (FYERS Standard 500/day + 1.3 s spacing, expired intraday OFF, no Prime attestation, budget never above 10; Upstox 200/30 min per bucket + 1 s, expired history Plus-denied). No live provider calls, DB writes, or scheduler activation were performed for this closure; activation requires a separate owner authorization.
