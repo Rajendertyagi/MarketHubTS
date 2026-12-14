@@ -234,7 +234,7 @@ describe("production composition invariants (source-level, exact index.ts)", () 
     expect(indexSource).toContain("new HistoricalScheduleRunner({");
     expect(indexSource).toContain("historicalRunner.start();");
     expect(indexSource).toContain("await historicalRunner.stop();");
-    expect(indexSource).toContain('scheduledEnqueueEnabled: () => appSettings.getMeta("historical_scheduler_enabled") === "true"');
+    expect(indexSource).toContain("scheduledEnqueueEnabled: () => appSettings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === \"true\"");
     expect(indexSource).not.toContain('createM5ReadServices({ mode: "locked", catalog })');
   });
 

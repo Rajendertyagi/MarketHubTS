@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { HISTORICAL_SCHEDULER_ENABLED_KEY } from "@markethub/contracts";
 import { loadConfig, providerConfigFromAppConfig, redactConfigForLog } from "@markethub/config";
 import {
   openDatabase, runMigrations, defaultMigrationsFolder, SqliteCredentialStore, SqliteProviderSettings,
@@ -511,7 +512,7 @@ async function main() {
     candles: candleRepo,
     service: historicalService,
     ownerId: `scheduler-${process.pid}`,
-    scheduledEnqueueEnabled: () => appSettings.getMeta("historical_scheduler_enabled") === "true"
+    scheduledEnqueueEnabled: () => appSettings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === "true"
   });
 
   // M6-A: one handler for the process lifetime; its factory builds a fresh

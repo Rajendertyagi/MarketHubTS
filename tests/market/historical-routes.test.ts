@@ -635,6 +635,8 @@ describe("Phase 3 backfill job routes", () => {
       expect(job.requestedFromMs).toBe(range.fromMs);
       const read = await json(await h.app.request(`/api/historical/jobs/${job.runId}`, {}, localEnv));
       expect(read.job.runId).toBe(job.runId);
+      const status = await json(await h.app.request("/api/historical/scheduler", {}, localEnv));
+      expect(status.jobsByStatus).toEqual({ QUEUED: 1 }); // real grouping
       const cancel = await json(await jsonPost(h.app, `/api/historical/jobs/${job.runId}/cancel`, {}));
       expect(cancel.ok).toBe(true);
       expect(cancel.job.status).toBe("CANCELLED");
@@ -676,7 +678,25 @@ describe("Phase 3 backfill job routes", () => {
       const after = await json(await h.app.request("/api/historical/scheduler", {}, localEnv));
       expect(after.enabled).toBe(true);
       expect(after.jobsByStatus).toEqual({});
+      expect(after.stateValid).toBe(true);
       expect(after.backfillCap.remainingByProvider.FYERS).toBe(100);
+
+      // Strict schema: extra fields and non-boolean values are rejected.
+      for (const body of [{ enabled: true, extra: 1 }, { enabled: "yes" }]) {
+        const res = await h.app.request("/api/historical/scheduler", {
+          method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+        }, localEnv);
+        expect(res.status).toBe(400);
+      }
+
+      // Corrupt gate state is surfaced, then recoverable through the reset route.
+      h.db.sqlite.query("INSERT INTO app_meta(key, value, updated_at) VALUES ('historical_scheduler_state.FYERS', '{not-json', 1) ON CONFLICT(key) DO UPDATE SET value = '{not-json'").run();
+      expect((await json(await h.app.request("/api/historical/scheduler", {}, localEnv))).stateValid).toBe(false);
+      const reset = await h.app.request("/api/historical/scheduler/reset-budget", { method: "POST" }, localEnv);
+      expect(reset.status).toBe(200);
+      const recovered = await json(await h.app.request("/api/historical/scheduler", {}, localEnv));
+      expect(recovered.stateValid).toBe(true);
+      expect(recovered.backfillCap.remainingByProvider.FYERS).toBe(100);
     } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
   });
 

@@ -28,7 +28,8 @@ import {
   previewBackfill,
   rateGateLimitsFor,
   rollRateGateDay,
-  runWithRequestContext
+  runWithRequestContext,
+  emptyRateGateState
 } from "@markethub/market-core";
 import type {
   AppSettings, CandleRepository, HistoricalSyncJobRepository, HistoricalSyncJobRow,
@@ -331,8 +332,24 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     return c.json(historicalSchedulerStatusSchema.parse({
       enabled,
       jobsByStatus: deps.jobs.countsByStatus(),
+      stateValid: !("error" in attempts),
       backfillCap: { remainingByProvider }
     }));
+  });
+
+  app.post("/api/historical/scheduler/reset-budget", (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Scheduler configuration is local-owner only" }), 403);
+    }
+    const busy = writeBusyResponse(deps.writeGuard);
+    if (busy) return busy;
+    // Recovery path for corrupt/unparseable gate state (state deliberately
+    // fails closed). Writes a fresh empty state for today per provider.
+    const date = istDateString(now());
+    for (const provider of ["FYERS", "UPSTOX"] as ProviderId[]) {
+      deps.settings.setMeta(rateGateStateKey(provider), JSON.stringify(emptyRateGateState(date)));
+    }
+    return c.json({ reset: true, istDate: date });
   });
 
   app.put("/api/historical/scheduler", async (c) => {

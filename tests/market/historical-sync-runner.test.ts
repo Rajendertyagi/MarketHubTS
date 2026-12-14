@@ -161,6 +161,27 @@ describe("HistoricalScheduleRunner", () => {
     expect(h.jobs.rows[1]!.status).toBe("QUEUED"); // never claimed after stop
   });
 
+  test("stop aborts and drains an in-flight tick before resolving", async () => {
+    const h = harness({ configs: [config({ scheduleJson: null })] });
+    h.jobs.enqueue({
+      runId: "run-inflight", configId: null, canonicalId: CANON, interval: "5m", kind: "MANUAL_INCREMENTAL",
+      requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    let started!: () => void;
+    const startedP = new Promise<void>((r) => { started = r; });
+    h.runner["opts"].service.fetchChunk = (_req, options) => new Promise((_res, reject) => {
+      started();
+      options?.signal?.addEventListener("abort", () =>
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+    });
+    const tick = h.runner.tick();
+    await startedP;
+    await h.runner.stop(); // must await settlement, not just abort
+    await tick;
+    expect(h.jobs.rows[0]!.status).toBe("INTERRUPTED");
+  });
+
   test("tick is single-flight", async () => {
     const h = harness();
     let release!: () => void;

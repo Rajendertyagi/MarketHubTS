@@ -125,6 +125,8 @@ export type HistoricalSchedulerSettings = z.infer<typeof historicalSchedulerSett
 export const historicalSchedulerStatusSchema = z.object({
   enabled: z.boolean(),
   jobsByStatus: z.record(z.string(), z.number().int().nonnegative()),
+  /** False when persisted gate state is corrupt (recovery: reset-budget). */
+  stateValid: z.boolean(),
   backfillCap: z.object({
     remainingByProvider: z.record(z.string(), z.number().int().nonnegative())
   })
