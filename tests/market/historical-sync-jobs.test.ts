@@ -299,6 +299,20 @@ describe("HistoricalSyncJobRepository", () => {
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
   });
 
+  test("latestFloorFor ignores the sentinel cursor (0) of a terminal job", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const j = repo.enqueue(job({ configId: "cfg-floor" })).job;
+      repo.claimDue({ owner: "w", now: T0 });
+      repo.finish({ runId: j.runId, owner: "w", now: T0, status: "INTERRUPTED" });
+      // Simulate a sentinel job that never advanced its cursor.
+      handle.sqlite.query("UPDATE historical_sync_jobs SET next_from_ms = 0 WHERE run_id = ?").run(j.runId);
+      expect(repo.latestFloorFor("cfg-floor")).toBeNull();
+      handle.sqlite.query("UPDATE historical_sync_jobs SET next_from_ms = 12345 WHERE run_id = ?").run(j.runId);
+      expect(repo.latestFloorFor("cfg-floor")).toBe(12345);
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
   test("chunk ledger prevents counter double-count on a replayed chunk identity", () => {
     const { dir, handle, repo } = fresh();
     try {

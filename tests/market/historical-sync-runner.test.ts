@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { CandleRangeRequest, HistoricalSyncConfig } from "../../packages/contracts/src/index";
 import {
   HistoricalScheduleRunner,
+  currentRequestContext,
   type ChunkFetchOutcome,
   type RunnerChunkOutcome,
   type RunnerEnqueueInput,
@@ -285,6 +286,33 @@ describe("HistoricalScheduleRunner", () => {
     expect(job.status).toBe("PAUSED");
     expect(job.pauseReason).toBe("AUTH_REQUIRED");
     expect(job.nextFromMs).toBe(job.requestedFromMs);
+  });
+
+  test("no eligible provider pauses PROVIDER_UNAVAILABLE without consuming the empty budget", async () => {
+    const h = harness();
+    h.runner["opts"].service.fetchChunk = async () => chunk({ providerOutcomes: [] });
+    await h.runner.runOnce(NOW);
+    const job = h.jobs.rows[0]!;
+    expect(job.status).toBe("PAUSED");
+    expect(job.pauseReason).toBe("PROVIDER_UNAVAILABLE");
+    expect(job.consecutiveEmpty).toBe(0);
+    expect(job.nextAttemptAtMs).toBe(NOW + 60_000);
+  });
+
+  test("backfill jobs run in the BACKFILL request context", async () => {
+    const h = harness({ configs: [config({ scheduleJson: null })] });
+    h.jobs.enqueue({
+      runId: "run-ctx", configId: null, canonicalId: CANON, interval: "5m", kind: "BACKFILL",
+      requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    let seen: string | undefined;
+    h.runner["opts"].service.fetchChunk = async () => {
+      seen = currentRequestContext();
+      return chunk();
+    };
+    await h.runner.runOnce(NOW);
+    expect(seen).toBe("BACKFILL");
   });
 
   test("write-coordinator busy (typed code) pauses retryably without checkpointing", async () => {

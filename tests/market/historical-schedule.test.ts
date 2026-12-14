@@ -29,6 +29,9 @@ describe("planIncrementalRange", () => {
   test("no stored candle and no floor requires an explicit initial backfill", () => {
     expect(planIncrementalRange({ latestStoredMs: null, floorMs: null, interval: "1D", nowMs: now }))
       .toEqual({ ok: false, reason: "INITIAL_BACKFILL_REQUIRED" });
+    // A sentinel/zero floor is not a real cursor (never plan from epoch 0).
+    expect(planIncrementalRange({ latestStoredMs: null, floorMs: 0, interval: "1D", nowMs: now }))
+      .toEqual({ ok: false, reason: "INITIAL_BACKFILL_REQUIRED" });
   });
 
   test("a floor with no candles takes precedence over INITIAL_BACKFILL_REQUIRED", () => {

@@ -8,7 +8,8 @@ import {
   type HistoricalSyncConfig,
   type ProviderId
 } from "@markethub/contracts";
-import { planHistoricalChunks, planIncrementalRange } from "./schedule";
+import { lastCompletedCandleStart, planHistoricalChunks, planIncrementalRange } from "./schedule";
+import { runWithRequestContext } from "./request-context";
 import type { ChunkFetchOutcome } from "./service";
 
 /**
@@ -251,23 +252,34 @@ export class HistoricalScheduleRunner {
           fromMs = job.nextFromMs ?? job.requestedFromMs;
           toMs = job.requestedToMs;
         } else {
-          // Sentinel bounds (no plan possible at enqueue): evaluate once.
-          const plan = planIncrementalRange({
-            latestStoredMs: this.latestStoredMs(job.canonicalId, interval),
-            floorMs: job.configId ? this.opts.jobs.latestFloorFor(job.configId) : null,
-            interval,
-            nowMs
-          });
-          if (!plan.ok) {
-            if (plan.reason === "INITIAL_BACKFILL_REQUIRED") {
-              this.finish(job, now, "PAUSED", { pauseReason: "INITIAL_BACKFILL_REQUIRED" });
-              return { action: "executed", runId: job.runId, outcome: "INITIAL_BACKFILL_REQUIRED" };
+          // Sentinel bounds (no plan possible at enqueue). If a previous
+          // sentinel attempt already advanced the cursor, resume from it
+          // instead of re-fetching the same first chunk.
+          if (job.nextFromMs !== null && job.nextFromMs > 0) {
+            fromMs = job.nextFromMs;
+            toMs = lastCompletedCandleStart(nowMs, interval);
+            if (fromMs > toMs) {
+              this.finish(job, now, "SUCCEEDED");
+              return { action: "executed", runId: job.runId, outcome: "EMPTY_COMPLETED_RANGE" };
             }
-            this.finish(job, now, "SUCCEEDED");
-            return { action: "executed", runId: job.runId, outcome: "EMPTY_COMPLETED_RANGE" };
+          } else {
+            const plan = planIncrementalRange({
+              latestStoredMs: this.latestStoredMs(job.canonicalId, interval),
+              floorMs: job.configId ? this.opts.jobs.latestFloorFor(job.configId) : null,
+              interval,
+              nowMs
+            });
+            if (!plan.ok) {
+              if (plan.reason === "INITIAL_BACKFILL_REQUIRED") {
+                this.finish(job, now, "PAUSED", { pauseReason: "INITIAL_BACKFILL_REQUIRED" });
+                return { action: "executed", runId: job.runId, outcome: "INITIAL_BACKFILL_REQUIRED" };
+              }
+              this.finish(job, now, "SUCCEEDED");
+              return { action: "executed", runId: job.runId, outcome: "EMPTY_COMPLETED_RANGE" };
+            }
+            fromMs = plan.fromMs;
+            toMs = plan.toMs;
           }
-          fromMs = plan.fromMs;
-          toMs = plan.toMs;
         }
       } else {
         fromMs = job.nextFromMs ?? job.requestedFromMs;
@@ -287,7 +299,10 @@ export class HistoricalScheduleRunner {
         ...(provider ? { provider } : {})
       };
       this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
-      const chunkOutcome = await this.opts.service.fetchChunk(request, { signal: controller.signal });
+      const chunkOutcome = await runWithRequestContext(
+        job.kind === "BACKFILL" ? "BACKFILL" : "SCHEDULED",
+        () => this.opts.service.fetchChunk(request, { signal: controller.signal })
+      );
       this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
 
       // A durable cancel request can land mid-flight: re-read it and never
@@ -310,6 +325,12 @@ export class HistoricalScheduleRunner {
       const authoritative = outcomes.length > 0 &&
         outcomes.every((o) => o.outcome === "NO_DATA" || o.outcome === "PERMANENT");
       const canAdvance = persistedAny || authoritative;
+      // No eligible provider at all (no mapping): never treat as an empty
+      // window or consume the empty-park budget.
+      if (outcomes.length === 0) {
+        this.finish(job, now, "PAUSED", { pauseReason: "PROVIDER_UNAVAILABLE", nextAttemptAtMs: nowMs + 60_000 });
+        return { action: "executed", runId: job.runId, outcome: "PROVIDER_UNAVAILABLE" };
+      }
       const nextFrom = chunk.toMs + 1;
 
       // One atomic transaction: candle writes, notes, ledger-guarded counters
@@ -323,9 +344,10 @@ export class HistoricalScheduleRunner {
           nextFromMs: nextFrom,
           outcome: {
             inserted: up.inserted ?? 0, unchanged: up.unchanged ?? 0,
-            conflicts: up.conflicts, refreshed: up.refreshed ?? 0
+            conflicts: up.conflicts + chunkOutcome.collapsedConflicts, refreshed: up.refreshed ?? 0
           },
           chunkFromMs: chunk.fromMs, chunkToMs: chunk.toMs,
+          providerRequests: chunkOutcome.providersTried.length,
           providersTriedJson: JSON.stringify(chunkOutcome.providersTried),
           unavailableJson: JSON.stringify(chunkOutcome.unavailable),
           consecutiveEmpty: 0

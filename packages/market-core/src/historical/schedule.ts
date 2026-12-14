@@ -66,12 +66,14 @@ export type IncrementalRangePlan =
  * initial backfill is required (never an invented default range).
  */
 export function planIncrementalRange(input: IncrementalRangeInput): IncrementalRangePlan {
-  const candidates = [input.latestStoredMs, input.floorMs].filter((v): v is number => v !== null && Number.isFinite(v));
+  // A sentinel/zero floor is not a real cursor: never plan from epoch 0.
+  const floorMs = input.floorMs !== null && input.floorMs > 0 ? input.floorMs : null;
+  const candidates = [input.latestStoredMs, floorMs].filter((v): v is number => v !== null && Number.isFinite(v));
   if (candidates.length === 0) return { ok: false, reason: "INITIAL_BACKFILL_REQUIRED" };
   const effectiveStart = Math.max(...candidates);
   const toMs = lastCompletedCandleStart(input.nowMs, input.interval);
   let fromMs = periodsBack(effectiveStart, input.interval, 2);
-  if (input.floorMs !== null) fromMs = Math.max(fromMs, input.floorMs);
+  if (floorMs !== null) fromMs = Math.max(fromMs, floorMs);
   if (fromMs > toMs) return { ok: false, reason: "EMPTY_COMPLETED_RANGE" };
   return { ok: true, fromMs, toMs };
 }

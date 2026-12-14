@@ -398,7 +398,7 @@ export class HistoricalSyncJobRepository {
   latestFloorFor(configId: string): number | null {
     const row = this.sqlite.query(
       `SELECT MAX(next_from_ms) AS floor FROM historical_sync_jobs
-       WHERE config_id = ? AND status IN ('SUCCEEDED','PARTIAL','FAILED','CANCELLED','INTERRUPTED')`
+       WHERE config_id = ? AND next_from_ms > 0 AND status IN ('SUCCEEDED','PARTIAL','FAILED','CANCELLED','INTERRUPTED')`
     ).get(configId) as { floor: number | null } | null;
     return row?.floor ?? null;
   }
