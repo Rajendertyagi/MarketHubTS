@@ -72,6 +72,13 @@ export interface CandleRangeRequest {
   nativeIdentifier?: string;
   /** Adapter hint: request expired-contract history via the provider's distinct endpoint. */
   expired?: boolean;
+  /**
+   * Adapter hint: IST session close in minutes after midnight (930 cash and
+   * expiring index derivatives, 945 other NSE equity derivatives since
+   * 2026-12-07). Defaults to the cash session; it only affects completed-
+   * candle boundary calculations.
+   */
+  sessionEndMinutes?: number;
 }
 
 export const candleRangeRequestSchema = z.object({
@@ -81,7 +88,8 @@ export const candleRangeRequestSchema = z.object({
   toMs: z.number().int().nonnegative(),
   provider: providerIdSchema.optional(),
   nativeIdentifier: z.string().optional(),
-  expired: z.boolean().optional()
+  expired: z.boolean().optional(),
+  sessionEndMinutes: z.number().int().min(555).max(945).optional()
 });
 
 /** Basis of a gap assessment. M5 never asserts confirmed missing candles. */

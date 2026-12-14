@@ -1,6 +1,7 @@
 import {
   parseHistoricalSchedule,
   providerPolicySchema,
+  istDateString,
   type CandleInterval,
   type CandleRangeNote,
   type CandleRangeRequest,
@@ -8,7 +9,10 @@ import {
   type HistoricalSyncConfig,
   type ProviderId
 } from "@markethub/contracts";
-import { lastCompletedCandleStart, planHistoricalChunks, planIncrementalRange } from "./schedule";
+import {
+  CASH_SESSION, EXPIRING_INDEX_DERIVATIVE_SESSION, FNO_SESSION,
+  intervalStepMs, lastCompletedCandleStart, planHistoricalChunks, planIncrementalRange, type SessionProfile
+} from "./schedule";
 import { runWithRequestContext } from "./request-context";
 import type { ChunkFetchOutcome } from "./service";
 
@@ -97,6 +101,14 @@ export interface RunnerConfigSource {
   getSyncConfig?(id: string): HistoricalSyncConfig | null;
 }
 
+/** Minimal catalog seam for session-profile and instrument checks. */
+export interface RunnerCatalogSource {
+  getInstrumentByCanonicalId(canonicalId: string): Promise<{
+    segment?: string;
+    derivative?: { expiryDate?: string } | null;
+  } | null>;
+}
+
 export interface RunnerCandleStore {
   getCandles(canonicalId: string, interval: CandleInterval, fromMs: number, toMs: number): Array<{ tsMs: number }>;
   /** Latest stored candle start (indexed ORDER BY ts DESC LIMIT 1). When absent,
@@ -117,6 +129,8 @@ export interface HistoricalScheduleRunnerOptions {
   configs: RunnerConfigSource;
   candles: RunnerCandleStore;
   service: RunnerHistoricalService;
+  /** Optional catalog for instrument-aware session profiles. */
+  catalog?: RunnerCatalogSource;
   now?: () => number;
   ownerId?: string;
   tickIntervalMs?: number;
@@ -182,14 +196,14 @@ export class HistoricalScheduleRunner {
     const now = new Date(nowMs);
     try { this.opts.onTick?.(now); } catch { /* best-effort housekeeping must not skip the tick */ }
     this.opts.jobs.recoverStale(now);
-    this.enqueueDue(now);
+    await this.enqueueDue(now);
     const job = this.opts.jobs.claimDue({ owner: this.ownerId, now, ...(this.opts.leaseTtlMs !== undefined ? { leaseTtlMs: this.opts.leaseTtlMs } : {}) });
     if (!job) return { action: "idle" };
     return this.execute(job, now);
   }
 
   /** At most one coalesced job per due config (unique scheduled occurrence). */
-  private enqueueDue(now: Date): void {
+  private async enqueueDue(now: Date): Promise<void> {
     // Absent callback means OFF: scheduled execution is opt-in by construction.
     if (!this.opts.scheduledEnqueueEnabled?.()) return;
     const nowMs = now.getTime();
@@ -213,7 +227,8 @@ export class HistoricalScheduleRunner {
         latestStoredMs: this.latestStoredMs(config.canonicalId, interval),
         floorMs: this.opts.jobs.latestFloorFor(config.id),
         interval,
-        nowMs
+        nowMs,
+        session: await this.sessionProfileFor(config.canonicalId, interval, nowMs)
       });
       const scheduledForMs = Math.floor(nowMs / cadenceMs) * cadenceMs;
       this.opts.jobs.enqueue({
@@ -263,6 +278,7 @@ export class HistoricalScheduleRunner {
 
       let fromMs: number;
       let toMs: number;
+      const session = await this.sessionProfileFor(job.canonicalId, interval, nowMs);
       if (job.kind === "SCHEDULED_INCREMENTAL") {
         if (job.requestedToMs > job.requestedFromMs) {
           // Durable bounds persisted at enqueue: always resume by cursor.
@@ -284,7 +300,8 @@ export class HistoricalScheduleRunner {
               latestStoredMs: this.latestStoredMs(job.canonicalId, interval),
               floorMs: job.configId ? this.opts.jobs.latestFloorFor(job.configId) : null,
               interval,
-              nowMs
+              nowMs,
+              session
             });
             if (!plan.ok) {
               if (plan.reason === "INITIAL_BACKFILL_REQUIRED") {
@@ -313,6 +330,7 @@ export class HistoricalScheduleRunner {
       const request: CandleRangeRequest = {
         canonicalId: job.canonicalId, interval,
         fromMs: chunk.fromMs, toMs: chunk.toMs,
+        sessionEndMinutes: session.endMinutes,
         ...(provider ? { provider } : {})
       };
       this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
@@ -483,6 +501,28 @@ export class HistoricalScheduleRunner {
     extra: { pauseReason?: string | null; nextAttemptAtMs?: number | null; errorCode?: string | null; errorDetail?: string | null; consecutiveEmpty?: number; providersTriedJson?: string; unavailableJson?: string; providerRequests?: number } = {}
   ): boolean {
     return this.opts.jobs.finish({ runId: job.runId, owner: this.ownerId, now, status, ...extra });
+  }
+
+  /**
+   * Session profile for completed-candle boundaries: cash instruments 09:15-15:30;
+   * NSE equity derivatives 09:15-15:45 since 2026-12-07, except expiring index
+   * derivatives which still close at 15:30. Unknown instruments default to cash.
+   */
+  private async sessionProfileFor(canonicalId: string, interval: CandleInterval, nowMs: number): Promise<SessionProfile> {
+    if (intervalStepMs(interval) === null) return CASH_SESSION; // period classes unaffected
+    let instrument: { segment?: string; derivative?: { expiryDate?: string } | null } | null = null;
+    if (this.opts.catalog) {
+      try {
+        instrument = await this.opts.catalog.getInstrumentByCanonicalId(canonicalId);
+      } catch {
+        instrument = null;
+      }
+    }
+    if (!instrument) return CASH_SESSION;
+    const isDerivative = Boolean(instrument.derivative) || instrument.segment === "FO";
+    if (!isDerivative) return CASH_SESSION;
+    const expiringToday = instrument.derivative?.expiryDate === istDateString(nowMs);
+    return expiringToday ? EXPIRING_INDEX_DERIVATIVE_SESSION : FNO_SESSION;
   }
 
   private latestStoredMs(canonicalId: string, interval: CandleInterval): number | null {

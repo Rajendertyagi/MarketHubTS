@@ -17,14 +17,26 @@ import {
 
 const MINUTE_MS = 60_000;
 
-/** IST cash-session facts used for candle-grid anchoring (no holiday calendar). */
+/** IST market-session facts used for candle-grid anchoring (no holiday calendar).
+ * Cash equity: 09:15-15:30. Since 2026-12-07 NSE equity derivatives trade to
+ * 15:45, except expiring index derivatives (15:30) - official NSE notice. */
 export const IST_SESSION_OPEN_MINUTES = 9 * 60 + 15; // 09:15
-export const IST_SESSION_LENGTH_MINUTES = 6 * 60 + 15; // 375 (09:15-15:30)
+export interface SessionProfile {
+  /** Session open, minutes after IST midnight. */
+  openMinutes: number;
+  /** Session close, minutes after IST midnight. */
+  endMinutes: number;
+}
+export const CASH_SESSION: SessionProfile = { openMinutes: IST_SESSION_OPEN_MINUTES, endMinutes: 15 * 60 + 30 };
+export const FNO_SESSION: SessionProfile = { openMinutes: IST_SESSION_OPEN_MINUTES, endMinutes: 15 * 60 + 45 };
+export const EXPIRING_INDEX_DERIVATIVE_SESSION: SessionProfile = { openMinutes: IST_SESSION_OPEN_MINUTES, endMinutes: 15 * 60 + 30 };
+/** Backward-compatible cash default (375 minutes). */
+export const IST_SESSION_LENGTH_MINUTES = CASH_SESSION.endMinutes - CASH_SESSION.openMinutes;
 
 /** IST day start of the most recent weekday session day at/before `nowMs`. */
-function sessionDayStartMs(nowMs: number): number {
+function sessionDayStartMs(nowMs: number, session: SessionProfile): number {
   let dayStart = istDayStartMs(nowMs);
-  if (nowMs < dayStart + IST_SESSION_OPEN_MINUTES * MINUTE_MS) dayStart -= DAY_MS;
+  if (nowMs < dayStart + session.openMinutes * MINUTE_MS) dayStart -= DAY_MS;
   let weekday = istCalendarParts(dayStart).weekday;
   while (weekday === 0 || weekday === 6) { // weekend -> previous Friday
     dayStart -= DAY_MS;
@@ -33,9 +45,9 @@ function sessionDayStartMs(nowMs: number): number {
   return dayStart;
 }
 
-/** Last candle start fully inside a 375-minute session for `step`. */
-function lastFullStart(sessionStartMs: number, step: number): number {
-  const sessionLen = IST_SESSION_LENGTH_MINUTES * MINUTE_MS;
+/** Last candle start fully inside the session for `step`. */
+function lastFullStart(sessionStartMs: number, step: number, session: SessionProfile): number {
+  const sessionLen = (session.endMinutes - session.openMinutes) * MINUTE_MS;
   return sessionStartMs + Math.floor((sessionLen - step) / step) * step;
 }
 
@@ -50,20 +62,20 @@ export function intervalStepMs(interval: CandleInterval): number | null {
 
 /** Start of the last fully completed candle (never the in-progress one).
  * Intraday candles are anchored to the IST session grid (09:15 open), not the
- * UTC epoch: for steps that do not divide the 375-minute session a candle can
- * cross the 15:30 close, and such candles are never returned. */
-export function lastCompletedCandleStart(nowMs: number, interval: CandleInterval): number {
+ * UTC epoch: for steps that do not divide the session a candle can cross the
+ * close, and such candles are never returned. `session` defaults to cash. */
+export function lastCompletedCandleStart(nowMs: number, interval: CandleInterval, session: SessionProfile = CASH_SESSION): number {
   const step = intervalStepMs(interval);
   if (step !== null) {
-    const sessionStart = sessionDayStartMs(nowMs) + IST_SESSION_OPEN_MINUTES * MINUTE_MS;
-    const sessionLen = IST_SESSION_LENGTH_MINUTES * MINUTE_MS;
-    const lastFull = lastFullStart(sessionStart, step);
+    const sessionStart = sessionDayStartMs(nowMs, session) + session.openMinutes * MINUTE_MS;
+    const sessionLen = (session.endMinutes - session.openMinutes) * MINUTE_MS;
+    const lastFull = lastFullStart(sessionStart, step, session);
     if (nowMs >= sessionStart + sessionLen) return lastFull;
     const elapsed = nowMs - sessionStart;
     if (elapsed < step) {
       // No completed candle in this session yet: previous session's last one.
-      const prevDay = sessionDayStartMs(sessionStart - 1);
-      return lastFullStart(prevDay + IST_SESSION_OPEN_MINUTES * MINUTE_MS, step);
+      const prevDay = sessionDayStartMs(sessionStart - 1, session);
+      return lastFullStart(prevDay + session.openMinutes * MINUTE_MS, step, session);
     }
     let start = sessionStart + Math.floor(elapsed / step) * step;
     if (start + step > nowMs) start -= step; // exclude the in-progress candle
@@ -93,6 +105,8 @@ export interface IncrementalRangeInput {
   floorMs: number | null;
   interval: CandleInterval;
   nowMs: number;
+  /** Session profile for completed-candle boundaries (default cash). */
+  session?: SessionProfile;
 }
 
 export type IncrementalRangePlan =
@@ -111,7 +125,7 @@ export function planIncrementalRange(input: IncrementalRangeInput): IncrementalR
   const candidates = [input.latestStoredMs, floorMs].filter((v): v is number => v !== null && Number.isFinite(v));
   if (candidates.length === 0) return { ok: false, reason: "INITIAL_BACKFILL_REQUIRED" };
   const effectiveStart = Math.max(...candidates);
-  const toMs = lastCompletedCandleStart(input.nowMs, input.interval);
+  const toMs = lastCompletedCandleStart(input.nowMs, input.interval, input.session ?? CASH_SESSION);
   let fromMs = periodsBack(effectiveStart, input.interval, 2);
   if (floorMs !== null) fromMs = Math.max(fromMs, floorMs);
   if (fromMs > toMs) return { ok: false, reason: "EMPTY_COMPLETED_RANGE" };
@@ -119,18 +133,18 @@ export function planIncrementalRange(input: IncrementalRangeInput): IncrementalR
 }
 
 /** Start of the candle containing `ms` on the IST session grid (intraday) or the IST period start. */
-export function containingCandleStart(ms: number, interval: CandleInterval): number {
+export function containingCandleStart(ms: number, interval: CandleInterval, session: SessionProfile = CASH_SESSION): number {
   const step = intervalStepMs(interval);
   if (step === null) {
     if (interval === "1D") return istDayStartMs(ms);
     if (interval === "1W") return istWeekStartMs(ms);
     return istMonthStartMs(ms);
   }
-  const sessionStart = sessionDayStartMs(ms) + IST_SESSION_OPEN_MINUTES * MINUTE_MS;
-  const lastFull = lastFullStart(sessionStart, step);
+  const sessionStart = sessionDayStartMs(ms, session) + session.openMinutes * MINUTE_MS;
+  const lastFull = lastFullStart(sessionStart, step, session);
   if (ms < sessionStart) {
-    const previous = sessionDayStartMs(sessionStart - 1) + IST_SESSION_OPEN_MINUTES * MINUTE_MS;
-    return lastFullStart(previous, step);
+    const previous = sessionDayStartMs(sessionStart - 1, session) + session.openMinutes * MINUTE_MS;
+    return lastFullStart(previous, step, session);
   }
   const start = sessionStart + Math.floor((ms - sessionStart) / step) * step;
   return Math.min(start, lastFull);

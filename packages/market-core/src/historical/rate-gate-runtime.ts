@@ -160,12 +160,16 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
         lastRequestAtMs: Math.max(prior?.lastRequestAtMs ?? 0, b.lastRequestAtMs ?? 0) || null
       };
     }
+    // Day counters are only merged within the SAME IST day: a previous day's
+    // shadow must never restore an exhausted budget after rollover (rolling
+    // window timestamps are absolute and still merge).
+    const shadowIsOlder = shadow.day.istDate < persisted.day.istDate;
     return {
       version: 1,
       day: {
-        istDate: shadow.day.istDate >= persisted.day.istDate ? shadow.day.istDate : persisted.day.istDate,
-        requests: Math.max(persisted.day.requests, shadow.day.requests),
-        backfillAttempts: Math.max(persisted.day.backfillAttempts, shadow.day.backfillAttempts)
+        istDate: shadow.day.istDate > persisted.day.istDate ? shadow.day.istDate : persisted.day.istDate,
+        requests: shadowIsOlder ? persisted.day.requests : Math.max(persisted.day.requests, shadow.day.requests),
+        backfillAttempts: shadowIsOlder ? persisted.day.backfillAttempts : Math.max(persisted.day.backfillAttempts, shadow.day.backfillAttempts)
       },
       buckets
     };

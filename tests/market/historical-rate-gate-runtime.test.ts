@@ -169,6 +169,27 @@ describe("gated fetch", () => {
     expect(store.state.buckets.data!.timestamps.length).toBe(1); // never recorded
   });
 
+  test("a previous IST day's shadow counters do not survive the rollover", async () => {
+    const clock = { now: NOW, ist: IST_DATE };
+    const store = memoryStore(emptyRateGateState(IST_DATE));
+    const originalSave = store.save.bind(store);
+    let failSaves = true;
+    store.save = (state) => (failSaves ? false : originalSave(state));
+    const fetch = createRateGatedFetch({
+      baseFetch: async () => new Response("{}", { status: 200 }),
+      provider: "FYERS", bucket: "data", store,
+      now: () => clock.now, istDate: () => clock.ist, sleep: async () => {}
+    });
+    for (let i = 0; i < 3; i++) await runWithRequestContext("INTERACTIVE", () => fetch("http://x"));
+    // Next IST day: persistence works again and the shadow flushes.
+    clock.ist = "2026-12-15";
+    clock.now = NOW + 24 * 60 * MIN;
+    failSaves = false;
+    await runWithRequestContext("INTERACTIVE", () => fetch("http://y"));
+    expect(store.state.day.istDate).toBe("2026-12-15");
+    expect(store.state.day.requests).toBe(1); // yesterday's 3 were discarded, not max-merged
+  });
+
   test("saved state is pruned by the window and bounded by the ceiling", async () => {
     const old = NOW - 31 * MIN;
     let state = emptyRateGateState(IST_DATE);

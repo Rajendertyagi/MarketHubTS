@@ -2,7 +2,8 @@ import type {
   CandleRangeRequest, HistoricalCandle, ProviderId
 } from "@markethub/contracts";
 import {
-  fetchWithTimeout, fetchWithRetry, containingCandleStart,
+  CASH_SESSION, IST_SESSION_OPEN_MINUTES, containingCandleStart,
+  fetchWithTimeout, fetchWithRetry,
   type FetchLike, type HistoricalProvider, type HistoricalFetchOutcome
 } from "@markethub/market-core";
 import {
@@ -80,10 +81,14 @@ function resolutionDurationMs(interval: string): number | null {
  * month start for period intervals). Returns null for intervals with no
  * defined candle boundary here.
  */
-function candleStartMs(ms: number, interval: string): number | null {
+function candleStartMs(ms: number, interval: string, sessionEndMinutes?: number): number | null {
   const duration = interval === "1M" || interval === "1W" || interval === "1D" ? null : resolutionDurationMs(interval);
   if (duration === null && interval !== "1M" && interval !== "1W" && interval !== "1D") return null;
-  return containingCandleStart(ms, interval as import("@markethub/contracts").CandleInterval);
+  const session = {
+    openMinutes: IST_SESSION_OPEN_MINUTES,
+    endMinutes: sessionEndMinutes ?? CASH_SESSION.endMinutes
+  };
+  return containingCandleStart(ms, interval as import("@markethub/contracts").CandleInterval, session);
 }
 
 /** `ms` minus one resolution: fixed durations, or one IST calendar month for 1M. */
@@ -113,9 +118,9 @@ function subtractResolution(ms: number, interval: string): number {
  * same-candle case this reduces to subtracting one resolution from
  * `rangeToMs`. A `rangeToMs` already in a completed candle is unchanged.
  */
-function clampToCompletedCandle(rangeToMs: number, interval: string, nowMs: number): number {
-  const nowStart = candleStartMs(nowMs, interval);
-  const toStart = candleStartMs(rangeToMs, interval);
+function clampToCompletedCandle(rangeToMs: number, interval: string, nowMs: number, sessionEndMinutes?: number): number {
+  const nowStart = candleStartMs(nowMs, interval, sessionEndMinutes);
+  const toStart = candleStartMs(rangeToMs, interval, sessionEndMinutes);
   if (nowStart === null || toStart === null || toStart < nowStart) return rangeToMs;
   const prevCandleStart = subtractResolution(nowStart, interval);
   return prevCandleStart + (rangeToMs - toStart);
@@ -205,7 +210,7 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
     // Completed-candle boundary: clamp the final range_to (see
     // clampToCompletedCandle) before chunking so no chunk can end inside
     // the current incomplete candle.
-    const effectiveToMs = clampToCompletedCandle(request.toMs, request.interval, this.now());
+    const effectiveToMs = clampToCompletedCandle(request.toMs, request.interval, this.now(), request.sessionEndMinutes);
     if (effectiveToMs < request.fromMs) throw new Error("RANGE_ENDS_IN_INCOMPLETE_CANDLE");
     const chunks = splitFyersRange(request.fromMs, effectiveToMs, fyersMaxChunkMs(request.interval));
     const chunkCandles: HistoricalCandle[][] = [];

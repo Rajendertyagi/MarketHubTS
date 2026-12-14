@@ -74,13 +74,17 @@ export * from "./live";
 export { HistoricalCandleService } from "./historical/service";
 export { normalizeCandleStartMs } from "./historical/candle-time";
 export {
+  CASH_SESSION,
+  EXPIRING_INDEX_DERIVATIVE_SESSION,
+  FNO_SESSION,
+  IST_SESSION_OPEN_MINUTES,
   containingCandleStart,
   intervalStepMs,
   lastCompletedCandleStart,
   planHistoricalChunks,
   planIncrementalRange
 } from "./historical/schedule";
-export type { IncrementalRangeInput, IncrementalRangePlan } from "./historical/schedule";
+export type { IncrementalRangeInput, IncrementalRangePlan, SessionProfile } from "./historical/schedule";
 export { PROVIDER_HISTORY_AVAILABILITY, previewBackfill } from "./historical/backfill";
 export type { BackfillPreview, BackfillPreviewInput, ProviderAvailability } from "./historical/backfill";
 export {

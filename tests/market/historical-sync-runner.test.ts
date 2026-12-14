@@ -8,7 +8,8 @@ import {
   type RunnerEnqueueInput,
   type RunnerHistoricalService,
   type RunnerJob,
-  type RunnerJobStore
+  type RunnerJobStore,
+  type RunnerCatalogSource
 } from "../../packages/market-core/src/index";
 
 const NOW = Date.parse("2026-01-05T10:00:00Z");
@@ -92,7 +93,7 @@ function chunk(over: Partial<ChunkFetchOutcome> = {}): ChunkFetchOutcome {
   };
 }
 
-function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; serviceError?: Error; scheduledEnqueue?: boolean } = {}) {
+function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; serviceError?: Error; scheduledEnqueue?: boolean; catalog?: RunnerCatalogSource } = {}) {
   const jobs = new MemoryJobStore();
   const clock = { now: NOW };
   const stored = (opts.stored ?? [NOW - 30 * MIN]).slice().sort((a, b) => a - b);
@@ -135,7 +136,8 @@ function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; se
     now: () => clock.now,
     ownerId: "test-owner",
     tickIntervalMs: 1000,
-    scheduledEnqueueEnabled: () => opts.scheduledEnqueue ?? true
+    scheduledEnqueueEnabled: () => opts.scheduledEnqueue ?? true,
+    ...(opts.catalog ? { catalog: opts.catalog } : {})
   });
   return { jobs, runner, calls, stored, clock };
 }
@@ -158,6 +160,17 @@ describe("HistoricalScheduleRunner", () => {
     });
     await runner.runOnce(NOW);
     expect(jobs.rows.length).toBe(0); // absent callback means OFF
+  });
+
+  test("catalog-derived session profile is sent with the request", async () => {
+    const h = harness({ catalog: { getInstrumentByCanonicalId: async () => ({ segment: "FO", derivative: { expiryDate: "2026-12-14" } }) } });
+    h.clock.now = Date.parse("2026-12-14T15:50:00+05:30");
+    await h.runner.runOnce(h.clock.now);
+    expect(h.calls[0]!.sessionEndMinutes).toBe(930); // expiring today
+    const h2 = harness({ catalog: { getInstrumentByCanonicalId: async () => ({ segment: "FO", derivative: { expiryDate: "2026-12-17" } }) } });
+    h2.clock.now = Date.parse("2026-12-14T15:50:00+05:30");
+    await h2.runner.runOnce(h2.clock.now);
+    expect(h2.calls[0]!.sessionEndMinutes).toBe(945); // non-expiring derivatives
   });
 
   test("onTick runs once per tick (gate flush / job prune hook)", async () => {
@@ -213,7 +226,8 @@ describe("HistoricalScheduleRunner", () => {
   test("tick is single-flight", async () => {
     const h = harness();
     let release!: () => void;
-    h.runner["opts"].service.fetchChunk = () => new Promise((resolve) => { release = () => resolve(chunk()); });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.runner["opts"].service.fetchChunk = async () => { await gate; return chunk(); };
     const first = h.runner.tick();
     const second = h.runner.tick();
     expect(first).toBe(second); // same in-flight promise, no overlapping reconciliation

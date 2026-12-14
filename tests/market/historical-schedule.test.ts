@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
+  CASH_SESSION,
+  EXPIRING_INDEX_DERIVATIVE_SESSION,
+  FNO_SESSION,
   containingCandleStart,
   lastCompletedCandleStart,
   planHistoricalChunks,
@@ -45,6 +48,22 @@ describe("containingCandleStart", () => {
     expect(containingCandleStart(IST("2026-01-05T10:05:00"), "20m")).toBe(IST("2026-01-05T09:55:00"));
     expect(containingCandleStart(IST("2026-01-05T09:20:00"), "20m")).toBe(IST("2026-01-05T09:15:00"));
     expect(containingCandleStart(IST("2026-01-05T10:05:00"), "1D")).toBe(IST("2026-01-05T00:00:00"));
+  });
+});
+
+describe("session profiles at the close", () => {
+  test("F&O 15:45 close extends the completed grid; expiring/cash stays 15:30", () => {
+    const at = (iso: string) => IST(iso);
+    // 20m at 15:50: F&O last full candle 15:15-15:35; cash 14:55-15:15.
+    expect(lastCompletedCandleStart(at("2026-12-14T15:50:00"), "20m", FNO_SESSION)).toBe(at("2026-12-14T15:15:00"));
+    expect(lastCompletedCandleStart(at("2026-12-14T15:50:00"), "20m", CASH_SESSION)).toBe(at("2026-12-14T14:55:00"));
+    expect(lastCompletedCandleStart(at("2026-12-14T15:50:00"), "20m", EXPIRING_INDEX_DERIVATIVE_SESSION)).toBe(at("2026-12-14T14:55:00"));
+    // 1m at 15:44: F&O allows 15:43 as completed; cash stopped at 15:29.
+    expect(lastCompletedCandleStart(at("2026-12-14T15:44:00"), "1m", FNO_SESSION)).toBe(at("2026-12-14T15:43:00"));
+    expect(lastCompletedCandleStart(at("2026-12-14T15:44:00"), "1m", CASH_SESSION)).toBe(at("2026-12-14T15:29:00"));
+    // 45m: no grid difference near the close (both 14:30), but never crosses either close.
+    expect(lastCompletedCandleStart(at("2026-12-14T15:20:00"), "45m", FNO_SESSION)).toBe(at("2026-12-14T14:30:00"));
+    expect(lastCompletedCandleStart(at("2026-12-14T15:20:00"), "45m", CASH_SESSION)).toBe(at("2026-12-14T14:30:00"));
   });
 });
 
