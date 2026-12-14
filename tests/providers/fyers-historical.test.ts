@@ -43,6 +43,34 @@ describe("FyersHistoricalAdapter", () => {
     expect(candles[0]!.provider).toBe("FYERS");
   });
 
+  test("session-grid boundary is discriminating for a non-dividing interval (20m)", async () => {
+    const now = Date.parse("2026-01-05T10:05:00+05:30");
+    let rangeTo = "";
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => now,
+      fetchImpl: async (u) => { rangeTo = new URL(String(u)).searchParams.get("range_to") ?? ""; return json({ s: "ok", candles: [] }); }
+    });
+    const toMs = Date.parse("2026-01-05T09:58:00+05:30"); // inside the forming 09:55 candle
+    await adapter.fetchCandles(request({
+      interval: "20m", fromMs: Date.parse("2026-01-05T09:16:00+05:30"), toMs
+    }));
+    // Clamped into the last completed 09:35 candle, preserving the offset:
+    // a midnight-anchored grid would have left 09:58 unchanged.
+    const expected = Date.parse("2026-01-05T09:35:00+05:30") + (toMs - Date.parse("2026-01-05T09:55:00+05:30"));
+    expect(rangeTo).toBe(String(Math.floor(expected / 1000)));
+  });
+
+  test("X-Retry-After-Ms sets the cooldown when Retry-After is absent", async () => {
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({}, 429, { "x-retry-after-ms": "3000" })
+    });
+    await expect(adapter.fetchCandles(request({
+      fromMs: Date.parse("2025-12-01T00:00:00Z"), toMs: Date.parse("2025-12-05T00:00:00Z")
+    }))).rejects.toThrow("TRANSIENT_THROTTLE_429");
+    expect(adapter.getCooldown().dataApi.notBeforeMs).toBe(NOW + 3000);
+  });
+
   test("HTTP 401 and documented token codes -8/-15/-16/-17 are auth failures", async () => {
     for (const [status, body] of [
       [401, {}],

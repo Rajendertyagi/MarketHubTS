@@ -141,6 +141,25 @@ function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; se
 }
 
 describe("HistoricalScheduleRunner", () => {
+  test("scheduled enqueue is OFF when no callback is supplied (fail-closed default)", async () => {
+    const jobs = new MemoryJobStore();
+    const runner = new HistoricalScheduleRunner({
+      jobs,
+      configs: { listSyncConfigs: () => [config()] },
+      candles: {
+        getCandles: () => [{ tsMs: NOW - 30 * MIN }],
+        getLatestCandleTs: () => NOW - 30 * MIN,
+        upsertCandles: () => ({ inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 }),
+        addRangeNote: () => {}
+      },
+      service: { fetchChunk: async () => chunk() },
+      now: () => NOW,
+      tickIntervalMs: 1000
+    });
+    await runner.runOnce(NOW);
+    expect(jobs.rows.length).toBe(0); // absent callback means OFF
+  });
+
   test("onTick runs once per tick (gate flush / job prune hook)", async () => {
     const h = harness({ configs: [config({ scheduleJson: null })] });
     let ticks = 0;

@@ -180,7 +180,7 @@ export class HistoricalScheduleRunner {
 
   async runOnce(nowMs: number = this.now()): Promise<RunnerTickResult> {
     const now = new Date(nowMs);
-    this.opts.onTick?.(now);
+    try { this.opts.onTick?.(now); } catch { /* best-effort housekeeping must not skip the tick */ }
     this.opts.jobs.recoverStale(now);
     this.enqueueDue(now);
     const job = this.opts.jobs.claimDue({ owner: this.ownerId, now, ...(this.opts.leaseTtlMs !== undefined ? { leaseTtlMs: this.opts.leaseTtlMs } : {}) });
@@ -348,8 +348,7 @@ export class HistoricalScheduleRunner {
       const canAdvance = persistedAny || authoritative;
       // No eligible provider at all (no mapping): never treat as an empty
       // window or consume the empty-park budget.
-      if (outcomes.length === 0) {
-        this.finish(job, commitNow, "PAUSED", {
+      if (outcomes.length === 0) {        this.finish(job, commitNow, "PAUSED", {
           pauseReason: "PROVIDER_UNAVAILABLE", nextAttemptAtMs: commitMs + 60_000,
           providersTriedJson: JSON.stringify(chunkOutcome.providersTried),
           unavailableJson: JSON.stringify(chunkOutcome.unavailable),
@@ -357,9 +356,10 @@ export class HistoricalScheduleRunner {
         });
         return { action: "executed", runId: job.runId, outcome: "PROVIDER_UNAVAILABLE" };
       }
-      if (!canAdvance && outcomes.some((o) => o.outcome === "DEFERRED")) {
+      if (!canAdvance && outcomes.some((o) => o.outcome === "DEFERRED") &&
+          !hasAuth && !outcomes.some((o) => o.outcome === "TRANSIENT")) {
         // A deferral is a quota pause, not an empty window: no cursor move,
-        // no empty-park increment.
+        // no empty-park increment (AUTH/TRANSIENT take precedence above).
         this.finish(job, commitNow, "PAUSED", {
           pauseReason: "RATE_LIMITED", nextAttemptAtMs: commitMs + 60_000,
           providersTriedJson: JSON.stringify(chunkOutcome.providersTried),

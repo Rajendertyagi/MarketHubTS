@@ -172,10 +172,11 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
   };
 
   const flushPending = (): void => {
-    // The shadow already contains the unpersisted interactive requests; a
-    // successful save publishes it (never re-record, which would double count).
+    // The shadow already contains the unpersisted interactive requests; merge
+    // it into FRESH persisted state before saving (other buckets of the same
+    // provider may have been written by another fetcher instance).
     if (pendingInteractive === 0 || !shadow) return;
-    if (options.store.save(boundState(shadow))) {
+    if (options.store.save(boundState(currentState()))) {
       pendingInteractive = 0;
       shadow = null;
     }

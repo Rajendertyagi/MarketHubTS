@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  containingCandleStart,
   lastCompletedCandleStart,
   planHistoricalChunks,
   planIncrementalRange
@@ -36,6 +37,14 @@ describe("lastCompletedCandleStart", () => {
     expect(lastCompletedCandleStart(now, "1D")).toBe(IST("2026-01-04T00:00:00"));
     expect(lastCompletedCandleStart(now, "1W")).toBe(IST("2025-12-29T00:00:00")); // previous Monday
     expect(lastCompletedCandleStart(now, "1M")).toBe(IST("2025-12-01T00:00:00"));
+  });
+});
+
+describe("containingCandleStart", () => {
+  test("uses the IST session grid", () => {
+    expect(containingCandleStart(IST("2026-01-05T10:05:00"), "20m")).toBe(IST("2026-01-05T09:55:00"));
+    expect(containingCandleStart(IST("2026-01-05T09:20:00"), "20m")).toBe(IST("2026-01-05T09:15:00"));
+    expect(containingCandleStart(IST("2026-01-05T10:05:00"), "1D")).toBe(IST("2026-01-05T00:00:00"));
   });
 });
 
