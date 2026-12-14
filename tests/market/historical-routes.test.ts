@@ -662,6 +662,24 @@ describe("Phase 3 backfill job routes", () => {
     } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
   });
 
+  test("scheduler status is readable and the enable switch is local-owner only", async () => {
+    const h = makeApp();
+    try {
+      const initial = await json(await h.app.request("/api/historical/scheduler", {}, localEnv));
+      expect(initial.enabled).toBe(false); // OFF by default
+      const enable = (env = localEnv) => h.app.request("/api/historical/scheduler", {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: true })
+      }, env);
+      const remote = await enable(remoteEnv);
+      expect(remote.status).toBe(403);
+      expect((await json(await enable())).enabled).toBe(true);
+      const after = await json(await h.app.request("/api/historical/scheduler", {}, localEnv));
+      expect(after.enabled).toBe(true);
+      expect(after.jobsByStatus).toEqual({});
+      expect(after.backfillCap.remainingByProvider.FYERS).toBe(100);
+    } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
+  });
+
   test("schedule editor validates {everyMinutes} and stores null as unscheduled", async () => {
     const h = makeApp();
     try {

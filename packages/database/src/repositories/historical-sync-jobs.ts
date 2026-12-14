@@ -404,6 +404,12 @@ export class HistoricalSyncJobRepository {
     return row ? rowFromSqlite(row) : null;
   }
 
+  /** Row counts grouped by status (bounded, cheap). */
+  countsByStatus(): Record<string, number> {
+    const rows = this.sqlite.query("SELECT status, COUNT(*) AS n FROM historical_sync_jobs GROUP BY status").all() as Array<{ status: string; n: number }>;
+    return Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
+  }
+
   /** Cursor floor for one config: max next_from_ms across its terminal jobs (never cleared). */
   latestFloorFor(configId: string): number | null {
     const row = this.sqlite.query(

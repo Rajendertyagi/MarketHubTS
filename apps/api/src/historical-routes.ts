@@ -6,8 +6,11 @@ import {
   candleRangeNoteSchema,
   candleRangeRequestSchema,
   historicalCandleSchema,
+  historicalSchedulerSettingsSchema,
+  historicalSchedulerStatusSchema,
   historicalSyncConfigSchema,
   historicalSyncJobViewSchema,
+  HISTORICAL_SCHEDULER_ENABLED_KEY,
   istDateString,
   parseHistoricalSchedule,
   retentionCleanupResultSchema,
@@ -311,6 +314,37 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
       return c.json(apiErrorSchema.parse({ error: "not_found", message: "Job not found or not resumable" }), 404);
     }
     return c.json({ ok: true, job: toJobView(deps.jobs.get(c.req.param("runId"))!) });
+  });
+
+  // --- Scheduler status and enable switch (WebUI-owned) ---
+  app.get("/api/historical/scheduler", (c) => {
+    if (!deps.jobs) return c.json(apiErrorSchema.parse({ error: "unavailable", message: "Job records unavailable" }), 503);
+    const enabled = deps.settings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === "true";
+    const attempts = readBackfillAttempts(deps.settings, now());
+    const remainingByProvider: Record<string, number> = {};
+    if (!("error" in attempts)) {
+      for (const [provider, used] of Object.entries(attempts)) {
+        const cap = rateGateLimitsFor(provider as ProviderId).maxBackfillDayRequests ?? 0;
+        remainingByProvider[provider] = Math.max(0, cap - (used ?? 0));
+      }
+    }
+    return c.json(historicalSchedulerStatusSchema.parse({
+      enabled,
+      jobsByStatus: deps.jobs.countsByStatus(),
+      backfillCap: { remainingByProvider }
+    }));
+  });
+
+  app.put("/api/historical/scheduler", async (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Scheduler configuration is local-owner only" }), 403);
+    }
+    const parsed = historicalSchedulerSettingsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Invalid scheduler settings" }), 400);
+    const busy = writeBusyResponse(deps.writeGuard);
+    if (busy) return busy;
+    deps.settings.setMeta(HISTORICAL_SCHEDULER_ENABLED_KEY, parsed.data.enabled ? "true" : "false");
+    return c.json({ enabled: parsed.data.enabled });
   });
 
   // --- Retention (validated app_meta, covers both CANDLE and SNAPSHOT classes) ---

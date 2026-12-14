@@ -114,3 +114,19 @@ export const historicalSyncJobViewSchema = z.object({
   updatedAt: z.string()
 });
 export type HistoricalSyncJobView = z.infer<typeof historicalSyncJobViewSchema>;
+
+// --- Scheduler operational surface (WebUI-owned) ---
+
+export const HISTORICAL_SCHEDULER_ENABLED_KEY = "historical_scheduler_enabled";
+
+export const historicalSchedulerSettingsSchema = z.object({ enabled: z.boolean() }).strict();
+export type HistoricalSchedulerSettings = z.infer<typeof historicalSchedulerSettingsSchema>;
+
+export const historicalSchedulerStatusSchema = z.object({
+  enabled: z.boolean(),
+  jobsByStatus: z.record(z.string(), z.number().int().nonnegative()),
+  backfillCap: z.object({
+    remainingByProvider: z.record(z.string(), z.number().int().nonnegative())
+  })
+});
+export type HistoricalSchedulerStatus = z.infer<typeof historicalSchedulerStatusSchema>;

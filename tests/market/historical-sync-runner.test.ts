@@ -141,6 +141,37 @@ function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; se
 }
 
 describe("HistoricalScheduleRunner", () => {
+  test("start runs an immediate tick; stop drains and prevents further claims", async () => {
+    const h = harness({ configs: [config({ scheduleJson: null })] });
+    h.jobs.enqueue({
+      runId: "run-life", configId: null, canonicalId: CANON, interval: "5m", kind: "MANUAL_INCREMENTAL",
+      requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    h.runner.start();
+    await Bun.sleep(10);
+    expect(h.jobs.rows[0]!.status).toBe("SUCCEEDED"); // immediate tick, no 30 s wait
+    await h.runner.stop();
+    h.jobs.enqueue({
+      runId: "run-after-stop", configId: null, canonicalId: CANON, interval: "5m", kind: "MANUAL_INCREMENTAL",
+      requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    await Bun.sleep(40);
+    expect(h.jobs.rows[1]!.status).toBe("QUEUED"); // never claimed after stop
+  });
+
+  test("tick is single-flight", async () => {
+    const h = harness();
+    let release!: () => void;
+    h.runner["opts"].service.fetchChunk = () => new Promise((resolve) => { release = () => resolve(chunk()); });
+    const first = h.runner.tick();
+    const second = h.runner.tick();
+    expect(first).toBe(second); // same in-flight promise, no overlapping reconciliation
+    release();
+    await first;
+  });
+
   test("scheduled enqueue is gated off while manual/backfill jobs still execute", async () => {
     const h = harness({ scheduledEnqueue: false });
     h.jobs.enqueue({
