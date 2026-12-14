@@ -102,6 +102,9 @@ export const historicalSyncJobViewSchema = z.object({
   scheduledForMs: z.number().int().nonnegative().nullable(),
   attemptCount: z.number().int().nonnegative(),
   providerRequests: z.number().int().nonnegative(),
+  consecutiveEmpty: z.number().int().nonnegative(),
+  providersTriedJson: z.string(),
+  unavailableJson: z.string(),
   candlesInserted: z.number().int().nonnegative(),
   candlesUnchanged: z.number().int().nonnegative(),
   conflicts: z.number().int().nonnegative(),
@@ -132,3 +135,11 @@ export const historicalSchedulerStatusSchema = z.object({
   })
 });
 export type HistoricalSchedulerStatus = z.infer<typeof historicalSchedulerStatusSchema>;
+
+/** Corrupt-gate-state recovery result (WP5P-3 P3: shared contract, no ad-hoc shape). */
+export const historicalSchedulerBudgetResetSchema = z.object({
+  reset: z.literal(true),
+  providers: z.array(z.string()),
+  istDate: z.string()
+}).strict();
+export type HistoricalSchedulerBudgetReset = z.infer<typeof historicalSchedulerBudgetResetSchema>;

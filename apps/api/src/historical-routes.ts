@@ -6,6 +6,7 @@ import {
   candleRangeNoteSchema,
   candleRangeRequestSchema,
   historicalCandleSchema,
+  historicalSchedulerBudgetResetSchema,
   historicalSchedulerSettingsSchema,
   historicalSchedulerStatusSchema,
   historicalSyncConfigSchema,
@@ -216,6 +217,8 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     nextFromMs: row.nextFromMs, nextAttemptAtMs: row.nextAttemptAtMs,
     pauseReason: row.pauseReason, scheduledForMs: row.scheduledForMs,
     attemptCount: row.attemptCount, providerRequests: row.providerRequests,
+    consecutiveEmpty: row.consecutiveEmpty,
+    providersTriedJson: row.providersTriedJson, unavailableJson: row.unavailableJson,
     candlesInserted: row.candlesInserted, candlesUnchanged: row.candlesUnchanged,
     conflicts: row.conflicts, candlesRefreshed: row.candlesRefreshed,
     lastErrorCode: row.lastErrorCode, lastErrorDetail: row.lastErrorDetail,
@@ -361,7 +364,7 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     for (const provider of invalid) {
       deps.settings.setMeta(rateGateStateKey(provider), JSON.stringify(emptyRateGateState(date)));
     }
-    return c.json({ reset: true, providers: invalid, istDate: date });
+    return c.json(historicalSchedulerBudgetResetSchema.parse({ reset: true, providers: invalid, istDate: date }));
   });
 
   app.put("/api/historical/scheduler", async (c) => {

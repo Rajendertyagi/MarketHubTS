@@ -4,6 +4,7 @@ import {
   candleRangeNoteSchema,
   historicalCandleSchema,
   historicalScheduleSchema,
+  historicalSchedulerBudgetResetSchema,
   historicalSchedulerSettingsSchema,
   historicalSchedulerStatusSchema,
   historicalSyncConfigSchema,
@@ -442,11 +443,44 @@ export async function resetSchedulerBudget(): Promise<SchedulerBudgetReset> {
   });
   const payload = await readPayload(response);
   if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
-  const p = payload as { reset?: unknown; providers?: unknown; istDate?: unknown };
-  if (p.reset !== true || !Array.isArray(p.providers) || p.providers.some((v) => typeof v !== "string") || typeof p.istDate !== "string") {
-    throw new HistoricalHttpError("internal", "Invalid scheduler budget reset payload");
+  const parsed = historicalSchedulerBudgetResetSchema.safeParse(payload);
+  if (!parsed.success) throw new HistoricalHttpError("internal", "Invalid scheduler budget reset payload");
+  return { providers: parsed.data.providers, istDate: parsed.data.istDate };
+}
+
+// --- Job evidence parsing (WP5P-4/5): defensive, never throws ---
+
+export function parseProvidersTried(json: string): string[] {
+  try {
+    const value: unknown = JSON.parse(json);
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
   }
-  return { providers: p.providers as string[], istDate: p.istDate };
+}
+
+export interface JobUnavailableEntry {
+  provider: string;
+  reasonCode: string;
+  detail: string;
+}
+
+export function parseJobUnavailable(json: string): JobUnavailableEntry[] {
+  try {
+    const value: unknown = JSON.parse(json);
+    if (!Array.isArray(value)) return [];
+    const entries: JobUnavailableEntry[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== "object") continue;
+      const e = item as { provider?: unknown; reasonCode?: unknown; detail?: unknown };
+      if (typeof e.provider === "string" && typeof e.reasonCode === "string" && typeof e.detail === "string") {
+        entries.push({ provider: e.provider, reasonCode: e.reasonCode, detail: e.detail });
+      }
+    }
+    return entries;
+  } catch {
+    return [];
+  }
 }
 
 export type ScheduleMinutesParse =

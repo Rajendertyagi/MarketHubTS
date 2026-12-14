@@ -14,7 +14,8 @@ import {
 import {
   buildBackfillRequest, cancelHistoricalJob, deleteSyncConfig, fetchCachedCandles, fetchCoverage,
   fetchHistoricalJob, fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSchedulerStatus,
-  fetchSyncConfigs, HistoricalHttpError, parseScheduleMinutes, previewBackfill, resetSchedulerBudget,
+  fetchSyncConfigs, HistoricalHttpError, parseJobUnavailable, parseProvidersTried, parseScheduleMinutes,
+  previewBackfill, resetSchedulerBudget,
   resumeHistoricalJob, runRetentionCleanup, sanitizeJobError, saveRetention, saveSchedulerSettings,
   saveSyncConfig, scheduleJsonFromMinutes, scheduleMinutesOf, startBackfill
 } from "../../apps/web/src/lib/historical";
@@ -639,7 +640,8 @@ describe("historical on-demand fetch (P1 integration)", () => {
 const job: HistoricalSyncJobView = {
   runId: "run-1", configId: null, canonicalId: "A", interval: "1D", kind: "BACKFILL", status: "QUEUED",
   requestedFromMs: 1, requestedToMs: 2, nextFromMs: null, nextAttemptAtMs: null, pauseReason: null,
-  scheduledForMs: null, attemptCount: 0, providerRequests: 0, candlesInserted: 0, candlesUnchanged: 0,
+  scheduledForMs: null, attemptCount: 0, providerRequests: 0, consecutiveEmpty: 0,
+  providersTriedJson: "[]", unavailableJson: "[]", candlesInserted: 0, candlesUnchanged: 0,
   conflicts: 0, candlesRefreshed: 0, lastErrorCode: null, lastErrorDetail: null,
   createdAt: "2026-01-01T00:00:00.000Z", startedAt: null, finishedAt: null, updatedAt: "2026-01-01T00:00:00.000Z"
 };
@@ -917,5 +919,54 @@ describe("WP5P-3 — scheduler client and panel section", () => {
     expect(source).toContain("does not cancel already-queued");
     expect(source).toContain("not a kill switch");
     expect(source).toContain("OFF (default)");
+  });
+});
+
+describe("WP5P-4/5 — provider selector, job detail, evidence fields", () => {
+  test("job evidence parsers are defensive and never throw", () => {
+    expect(parseProvidersTried('["FYERS","UPSTOX"]')).toEqual(["FYERS", "UPSTOX"]);
+    expect(parseProvidersTried("not json")).toEqual([]);
+    expect(parseProvidersTried('{"a":1}')).toEqual([]);
+    expect(parseProvidersTried('["FYERS", 3]')).toEqual(["FYERS"]);
+    expect(parseJobUnavailable('[{"provider":"FYERS","reasonCode":"DATE_LIMIT","detail":"before window"}]'))
+      .toEqual([{ provider: "FYERS", reasonCode: "DATE_LIMIT", detail: "before window" }]);
+    expect(parseJobUnavailable("[]")).toEqual([]);
+    expect(parseJobUnavailable("broken")).toEqual([]);
+    expect(parseJobUnavailable('[{"provider":"FYERS"}]')).toEqual([]);
+  });
+
+  test("job views carry evidence fields through the client schema", async () => {
+    const evidenced = {
+      ...job, consecutiveEmpty: 2,
+      providersTriedJson: '["FYERS"]',
+      unavailableJson: '[{"provider":"FYERS","reasonCode":"DATE_LIMIT","detail":"before window"}]'
+    };
+    fakeFetch(() => ({ status: 200, body: { jobs: [evidenced] } }));
+    const jobs = await fetchHistoricalJobs();
+    expect(jobs[0]!.consecutiveEmpty).toBe(2);
+    expect(parseProvidersTried(jobs[0]!.providersTriedJson)).toEqual(["FYERS"]);
+    expect(parseJobUnavailable(jobs[0]!.unavailableJson)[0]!.reasonCode).toBe("DATE_LIMIT");
+  });
+
+  test("panel renders the backfill provider selector and job detail affordance", () => {
+    const html = renderToStaticMarkup(createElement(HistoricalPanel, {}));
+    expect(html).toContain('aria-label="Backfill provider"');
+    expect(html).toMatch(/<option value=""[^>]*>Any provider<\/option>/);
+    expect(html).toContain('<option value="FYERS">FYERS</option>');
+    expect(html).toContain('<option value="UPSTOX">UPSTOX</option>');
+    const source = readFileSync(new URL("../../apps/web/src/components/HistoricalPanel.tsx", import.meta.url), "utf8");
+    expect(source).toContain("Cursor (next from)");
+    expect(source).toContain("Consecutive empty");
+    expect(source).toContain("Providers tried");
+    expect(source).toContain("Hide details");
+  });
+
+  test("pinned provider flows into the validated backfill request", () => {
+    const built = buildBackfillRequest({
+      canonicalId: "NIFTY", interval: "1D", from: "2026-01-05", to: "2026-01-06", provider: "UPSTOX"
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.request.provider).toBe("UPSTOX");
   });
 });

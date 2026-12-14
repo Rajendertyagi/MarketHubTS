@@ -10,7 +10,8 @@ import type {
 import {
   buildBackfillRequest, cancelHistoricalJob, createSyncConfig, deleteSyncConfig, fetchCachedCandles, fetchCoverage,
   fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSchedulerStatus, fetchSyncConfigs,
-  HistoricalHttpError, parseScheduleMinutes, previewBackfill, resetSchedulerBudget, resumeHistoricalJob,
+  HistoricalHttpError, parseJobUnavailable, parseProvidersTried, parseScheduleMinutes, previewBackfill,
+  resetSchedulerBudget, resumeHistoricalJob,
   runRetentionCleanup, sanitizeJobError, saveRetention, saveSchedulerSettings, saveSyncConfig,
   scheduleJsonFromMinutes, scheduleMinutesOf, startBackfill,
   type BackfillPreview, type FetchOnDemandResult
@@ -200,6 +201,8 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
   const [scheduleErrors, setScheduleErrors] = useState<Record<string, string>>({});
   const [backfillPreview, setBackfillPreview] = useState<BackfillPreview | null>(null);
   const [backfillBusy, setBackfillBusy] = useState(false);
+  const [backfillProvider, setBackfillProvider] = useState("");
+  const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
   const [schedulerStatus, setSchedulerStatus] = useState<HistoricalSchedulerStatus | null>(null);
   const [schedulerLoading, setSchedulerLoading] = useState(false);
   const [schedulerError, setSchedulerError] = useState<string | null>(null);
@@ -227,10 +230,16 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     setJobsError(null);
     void fetchHistoricalJobs().then(setJobs).catch((cause) => setJobsError(toError(cause))).finally(() => setJobsLoading(false));
   };
-  const loadScheduler = () => {
+  const loadScheduler = async (): Promise<void> => {
     setSchedulerLoading(true);
     setSchedulerError(null);
-    void fetchSchedulerStatus().then(setSchedulerStatus).catch((cause) => setSchedulerError(toError(cause))).finally(() => setSchedulerLoading(false));
+    try {
+      setSchedulerStatus(await fetchSchedulerStatus());
+    } catch (cause) {
+      setSchedulerError(toError(cause));
+    } finally {
+      setSchedulerLoading(false);
+    }
   };
 
   // The scheduler switch is an enqueue gate only (default OFF): toggling it
@@ -241,7 +250,7 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     setSchedulerError(null);
     try {
       await saveSchedulerSettings(!schedulerStatus.enabled);
-      loadScheduler();
+      await loadScheduler(); // settle before clearing busy: no stale-enabled toggle
       loadJobs();
     } catch (cause) {
       setSchedulerError(toError(cause));
@@ -257,7 +266,7 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     try {
       const reset = await resetSchedulerBudget();
       setMessage(`Gate state reset for ${reset.providers.join(", ")} (${reset.istDate}).`);
-      loadScheduler();
+      await loadScheduler();
     } catch (cause) {
       setSchedulerError(toError(cause));
     } finally {
@@ -265,7 +274,7 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     }
   };
 
-  useEffect(() => { loadConfigs(); loadRetention(); loadJobs(); loadScheduler(); }, []);
+  useEffect(() => { loadConfigs(); loadRetention(); loadJobs(); void loadScheduler(); }, []);
 
   // M6-C: prefill the historical query from an activity result reference.
   // Date inputs are India-local calendar dates, so convert with istDateString
@@ -407,8 +416,12 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
 
   const clearSchedule = (config: HistoricalSyncConfig) => { void persistSchedule(config, null); };
 
+  const updateBackfillProvider = (value: string) => { setBackfillProvider(value); setBackfillPreview(null); };
+
   const runBackfillPreview = async () => {
-    const built = buildBackfillRequest({ canonicalId, interval, from, to });
+    const built = buildBackfillRequest({
+      canonicalId, interval, from, to, ...(backfillProvider ? { provider: backfillProvider } : {})
+    });
     if (!built.ok) { setError(built.error); return; }
     setBackfillBusy(true);
     setError(null);
@@ -423,7 +436,9 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
   };
 
   const runBackfillStart = async () => {
-    const built = buildBackfillRequest({ canonicalId, interval, from, to });
+    const built = buildBackfillRequest({
+      canonicalId, interval, from, to, ...(backfillProvider ? { provider: backfillProvider } : {})
+    });
     if (!built.ok) { setError(built.error); return; }
     setBackfillBusy(true);
     setError(null);
@@ -516,6 +531,11 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
         <button type="button" disabled={loading} className={button} onClick={() => void readCached()}>Read cached</button>
         <button type="button" disabled={loading} className={button} onClick={() => void fetchFromProvider()}>Fetch from provider</button>
         <button type="button" disabled={loading} className={button} onClick={() => void addConfig()}>Add sync config</button>
+        <select aria-label="Backfill provider" className={input} value={backfillProvider} onChange={(e) => updateBackfillProvider(e.target.value)}>
+          <option value="">Any provider</option>
+          <option value="FYERS">FYERS</option>
+          <option value="UPSTOX">UPSTOX</option>
+        </select>
         <button type="button" disabled={loading || backfillBusy} className={button} onClick={() => void runBackfillPreview()}>Preview backfill</button>
         <button type="button" disabled={backfillBusy || backfillPreview?.ok !== true} className={button} onClick={() => void runBackfillStart()}>Start backfill</button>
         {backfillBusy && <span className="text-xs text-slate-400" role="status">Working…</span>}
@@ -678,7 +698,7 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
       <div className="mt-5 border-t border-slate-800 pt-4">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-sm font-semibold text-slate-200">Historical scheduler</h4>
-          <button type="button" className={button} onClick={loadScheduler} disabled={schedulerLoading}>Refresh scheduler</button>
+          <button type="button" className={button} onClick={() => void loadScheduler()} disabled={schedulerLoading}>Refresh scheduler</button>
         </div>
         {schedulerLoading && <p className="mt-1 text-xs text-slate-400" role="status">Loading scheduler…</p>}
         {schedulerError && <p className="mt-1 text-xs text-amber-300" role="alert">{schedulerError}</p>}
@@ -749,6 +769,44 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
                     {job.pauseReason ? ` · Paused: ${job.pauseReason}` : ""}
                   </p>
                   {lastError && <p className="mt-1 text-xs text-amber-300 break-all">Last error: {lastError}</p>}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button" className={button}
+                      aria-expanded={expandedJobId === job.runId}
+                      onClick={() => setExpandedJobId((prev) => (prev === job.runId ? null : job.runId))}
+                    >
+                      {expandedJobId === job.runId ? "Hide details" : "Details"}
+                    </button>
+                  </div>
+                  {expandedJobId === job.runId && (
+                    <div className="mt-2 rounded-lg border border-slate-800 bg-slate-950/40 p-2 text-xs text-slate-400">
+                      <p>Cursor (next from): {job.nextFromMs === null ? "—" : new Date(job.nextFromMs).toISOString()}</p>
+                      <p className="mt-1">
+                        Attempts: {job.attemptCount} · Provider requests: {job.providerRequests} · Consecutive empty: {job.consecutiveEmpty}
+                      </p>
+                      <p className="mt-1">
+                        Candles inserted: {job.candlesInserted} · Unchanged: {job.candlesUnchanged} · Conflicts: {job.conflicts} · Refreshed: {job.candlesRefreshed}
+                      </p>
+                      <p className="mt-1">
+                        Providers tried: {parseProvidersTried(job.providersTriedJson).join(", ") || "—"}
+                      </p>
+                      {parseJobUnavailable(job.unavailableJson).length > 0 && (
+                        <ul className="mt-1 space-y-1">
+                          {parseJobUnavailable(job.unavailableJson).map((entry, i) => (
+                            <li key={i} className="text-amber-300 break-all">
+                              {entry.provider} · {entry.reasonCode} · {entry.detail}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <p className="mt-1">
+                        Scheduled for: {job.scheduledForMs === null ? "—" : new Date(job.scheduledForMs).toISOString()}
+                        {" · "}Started: {job.startedAt ?? "—"}
+                        {" · "}Finished: {job.finishedAt ?? "—"}
+                        {" · "}Updated: {job.updatedAt}
+                      </p>
+                    </div>
+                  )}
                   {(canCancelJob(job.status) || canResumeJob(job.status)) && (
                     <div className="mt-2 flex flex-wrap gap-2">
                       {canCancelJob(job.status) && <button type="button" className={button} onClick={() => void cancelJob(job.runId)}>Cancel</button>}
