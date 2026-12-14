@@ -147,6 +147,7 @@ describe("HistoricalSyncJobRepository", () => {
       expect(repo.cancel(a.runId, T0)).toBe(true);
       expect(repo.get(a.runId)!.cancelRequestedAtMs).toBe(T0.getTime());
       expect(repo.recoverStale(new Date(T0.getTime() + 500))).toBe(0); // lease still valid
+      expect(repo.cancel(a.runId, T0)).toBe(true); // pending cancel before recovery
       expect(repo.recoverStale(new Date(T0.getTime() + 2000))).toBe(1);
       const row = repo.get(a.runId)!;
       expect(row.status).toBe("INTERRUPTED");

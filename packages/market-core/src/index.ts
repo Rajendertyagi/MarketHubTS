@@ -73,6 +73,13 @@ export type { FetchLike } from "./provider";
 export * from "./live";
 export { HistoricalCandleService } from "./historical/service";
 export { normalizeCandleStartMs } from "./historical/candle-time";
+export {
+  intervalStepMs,
+  lastCompletedCandleStart,
+  planHistoricalChunks,
+  planIncrementalRange
+} from "./historical/schedule";
+export type { IncrementalRangeInput, IncrementalRangePlan } from "./historical/schedule";
 export type { HistoricalProvider, HistoricalFetchOutcome, HistoricalServiceOptions, HistoricalFetchResult, RetentionCleanupResult, CandleStore, RetentionReader } from "./historical/service";
 export { assessGaps } from "./historical/gaps";
 export { OptionChainSnapshotService, hasMappingExchangeMismatch } from "./snapshots/service";
