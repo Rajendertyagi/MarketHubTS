@@ -80,6 +80,24 @@ export {
   planIncrementalRange
 } from "./historical/schedule";
 export type { IncrementalRangeInput, IncrementalRangePlan } from "./historical/schedule";
+export {
+  FYERS_RATE_GATE_LIMITS,
+  UPSTOX_RATE_GATE_LIMITS,
+  assessRateGate,
+  emptyRateGateState,
+  pruneRateGateWindows,
+  rateGateLimitsFor,
+  recordRateGateRequest,
+  rollRateGateDay
+} from "./historical/rate-gate";
+export type {
+  RateGateAdmission,
+  RateGateBucketState,
+  RateGateDecisionInput,
+  RateGateLimits,
+  RateGateState,
+  RequestContext
+} from "./historical/rate-gate";
 export type { HistoricalProvider, HistoricalFetchOutcome, HistoricalServiceOptions, HistoricalFetchResult, RetentionCleanupResult, CandleStore, RetentionReader } from "./historical/service";
 export { assessGaps } from "./historical/gaps";
 export { OptionChainSnapshotService, hasMappingExchangeMismatch } from "./snapshots/service";
