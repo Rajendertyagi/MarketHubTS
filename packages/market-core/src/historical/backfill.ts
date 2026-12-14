@@ -49,8 +49,8 @@ export interface BackfillPreviewInput {
   /** Current catalog mappings for the requested canonical id. */
   mappings: ProviderInstrumentMapping[];
   nowMs: number;
-  /** Persisted backfill attempts for today (gate state). */
-  backfillAttemptsToday: number;
+  /** Persisted backfill attempts for today, per provider (gate state). */
+  backfillAttemptsByProvider: Partial<Record<ProviderId, number>>;
   limits: Record<ProviderId, RateGateLimits>;
 }
 
@@ -59,8 +59,11 @@ export type BackfillPreview =
       ok: true;
       providers: ProviderId[];
       chunkCount: number;
+      /** Planned chunks; physical attempts can be higher (retries up to 3, provider fallback, adapter chunking). */
       estimatedRequests: number;
+      estimateNote: string;
       backfillCapRemaining: number;
+      backfillCapByProvider: Array<{ provider: ProviderId; remaining: number }>;
       firstChunk: { fromMs: number; toMs: number };
       warnings: string[];
     }
@@ -69,7 +72,7 @@ export type BackfillPreview =
 const PROVIDER_ORDER: ProviderId[] = ["FYERS", "UPSTOX"]; // deterministic (interim fallback order)
 
 export function previewBackfill(input: BackfillPreviewInput): BackfillPreview {
-  const { request, mappings, nowMs, backfillAttemptsToday, limits } = input;
+  const { request, mappings, nowMs, backfillAttemptsByProvider, limits } = input;
   if (!(request.fromMs <= request.toMs)) {
     return { ok: false, reason: "INVALID_RANGE", message: "fromMs must be <= toMs" };
   }
@@ -77,12 +80,23 @@ export function previewBackfill(input: BackfillPreviewInput): BackfillPreview {
   if (eligible.length === 0) {
     return { ok: false, reason: "NO_ELIGIBLE_PROVIDER", message: "no ACTIVE catalog mapping for any provider" };
   }
-  const cap = Math.min(...eligible.map((p) => limits[p].maxBackfillDayRequests ?? Number.POSITIVE_INFINITY));
-  const capRemaining = Math.max(0, (Number.isFinite(cap) ? cap : 0) - backfillAttemptsToday);
-  if (Number.isFinite(cap) && capRemaining === 0) {
+  // A pinned provider must actually be able to serve the instrument; otherwise
+  // the preview would promise a policy the runtime does not follow.
+  if (request.provider && !eligible.includes(request.provider)) {
+    return { ok: false, reason: "NO_ELIGIBLE_PROVIDER", message: `pinned provider ${request.provider} has no ACTIVE mapping` };
+  }
+  const scoped = request.provider ? [request.provider] : eligible;
+  const capByProvider = scoped.map((p) => {
+    const cap = limits[p].maxBackfillDayRequests ?? Number.POSITIVE_INFINITY;
+    const used = backfillAttemptsByProvider[p] ?? 0;
+    return { provider: p, remaining: Number.isFinite(cap) ? Math.max(0, cap - used) : Number.MAX_SAFE_INTEGER };
+  });
+  const capRemaining = Math.min(...capByProvider.map((x) => x.remaining));
+  if (capRemaining === 0) {
+    const exhausted = capByProvider.filter((x) => x.remaining === 0).map((x) => x.provider);
     return {
       ok: false, reason: "BACKFILL_DAILY_CAP",
-      message: `backfill daily cap reached (${backfillAttemptsToday}/${cap}); resets on the next IST day`
+      message: `backfill daily cap reached for ${exhausted.join(", ")}; resets on the next IST day`
     };
   }
   const chunks = planHistoricalChunks(request.fromMs, request.toMs, request.interval);
@@ -100,7 +114,9 @@ export function previewBackfill(input: BackfillPreviewInput): BackfillPreview {
     providers: eligible,
     chunkCount: chunks.length,
     estimatedRequests: chunks.length,
+    estimateNote: "Planned chunks; physical attempts can be higher (retries up to 3, provider fallback, adapter chunking).",
     backfillCapRemaining: capRemaining,
+    backfillCapByProvider: capByProvider,
     firstChunk: chunks[0]!,
     warnings
   };

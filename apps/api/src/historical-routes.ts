@@ -24,6 +24,7 @@ import {
   parseRateGateState,
   previewBackfill,
   rateGateLimitsFor,
+  rollRateGateDay,
   runWithRequestContext
 } from "@markethub/market-core";
 import type {
@@ -95,13 +96,13 @@ function parseRange(c: { req: { query: (key: string) => string | undefined } }):
   return parsed.success ? parsed.data as CandleRangeRequest : null;
 }
 
-/** Today's persisted backfill attempts (max across provider gate states); corrupt state fails closed. */
-function readBackfillAttempts(settings: AppSettings, nowMs: number): number | { error: string } {
+/** Today's persisted backfill attempts per provider (IST-rolled); corrupt state fails closed. */
+function readBackfillAttempts(settings: AppSettings, nowMs: number): Partial<Record<ProviderId, number>> | { error: string } {
   try {
     const date = istDateString(nowMs);
-    const fyers = parseRateGateState(settings.getMeta(rateGateStateKey("FYERS")), date);
-    const upstox = parseRateGateState(settings.getMeta(rateGateStateKey("UPSTOX")), date);
-    return Math.max(fyers.day.backfillAttempts, upstox.day.backfillAttempts);
+    const read = (provider: ProviderId): number =>
+      rollRateGateDay(parseRateGateState(settings.getMeta(rateGateStateKey(provider)), date), date).day.backfillAttempts;
+    return { FYERS: read("FYERS"), UPSTOX: read("UPSTOX") };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
@@ -236,11 +237,11 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
   const previewFor = async (request: BackfillRequest) => {
     if (!deps.jobs || !deps.catalog) return { error: "unavailable" as const };
     const attempts = readBackfillAttempts(deps.settings, now());
-    if (typeof attempts !== "number") return { error: "rate_gate_state_corrupt" as const };
+    if ("error" in attempts) return { error: "rate_gate_state_corrupt" as const };
     const mappings = await deps.catalog.listMappingsByCanonicalId(request.canonicalId);
     return {
       preview: previewBackfill({
-        request, mappings, nowMs: now(), backfillAttemptsToday: attempts,
+        request, mappings, nowMs: now(), backfillAttemptsByProvider: attempts,
         limits: { FYERS: rateGateLimitsFor("FYERS"), UPSTOX: rateGateLimitsFor("UPSTOX") }
       })
     };

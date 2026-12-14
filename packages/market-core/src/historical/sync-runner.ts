@@ -155,6 +155,8 @@ export class HistoricalScheduleRunner {
     if (this.timer !== null || this.stopping) return;
     this.timer = setInterval(() => { void this.tick(); }, this.tickIntervalMs);
     (this.timer as { unref?: () => void } | null)?.unref?.();
+    // Run once immediately so startup recovery and due work do not wait a tick.
+    void this.tick();
   }
 
   /** Stop the timer, abort the active request, await settlement (shutdown order). */

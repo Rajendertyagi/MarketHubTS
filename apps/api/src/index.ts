@@ -235,6 +235,7 @@ export function releaseOwnershipForShutdown(
  * effort and idempotent so repeated calls cannot double-close or throw.
  */
 async function drainStartupFailure(): Promise<void> {
+  try { if (historicalRunner) await historicalRunner.stop(); } catch {}
   try { if (catalogRefresh) await catalogRefresh.stopAndWait(); } catch {}
   try { if (childManager) await childManager.shutdown(); } catch {}
   // G0-D: release the write permit and clear the durable token only after the
