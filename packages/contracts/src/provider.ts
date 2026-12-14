@@ -67,6 +67,13 @@ export interface ProviderAuthStateStore {
    * unexpired row existed and was deleted in the same DB operation (single-use).
    */
   consume(provider: ProviderId, stateHash: string): Promise<boolean>;
+  /**
+   * Read-only existence check for an unexpired state hash (no consume, no
+   * write-guard assert). Lets login flows exchange a single-use code before
+   * the durable consume, so a catalog-refresh write permit cannot block the
+   * exchange; single-use is still enforced by the subsequent consume.
+   */
+  peek(provider: ProviderId, stateHash: string): Promise<boolean>;
   /** Delete all pending states for a provider (e.g. on provider removal). */
   deleteAll(provider: ProviderId): Promise<void>;
   /** Delete expired rows. Returns the number of rows removed. */

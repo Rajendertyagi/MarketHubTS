@@ -70,14 +70,18 @@ describe("FYERS V3 non-trading adapter", () => {
   test("state mismatch, replay and expiry are rejected", async () => {
     const { adapter } = setup();
     const started = await adapter.startAuth();
-    expect(await adapter.verifyState("wrong-state")).toBe(false);
-    expect(await adapter.verifyState(started.state)).toBe(true);
-    expect(await adapter.verifyState(started.state)).toBe(false); // replay
+    expect(await adapter.peekState("wrong-state")).toBe(false);
+    expect(await adapter.peekState(started.state)).toBe(true);
+    expect(await adapter.peekState(started.state)).toBe(true); // peek does not consume
+    // Consume happens in completeAuth; afterwards replay is rejected.
+    const first = await adapter.completeAuth({ error: "access_denied", state: started.state });
+    expect(first.error).toContain("FYERS authorization failed");
+    expect(await adapter.peekState(started.state)).toBe(false); // replay
 
     const expired = setup(new Date("2026-11-16T10:00:00.000Z"));
     const s = await expired.adapter.startAuth();
     expired.setNow(new Date("2026-11-16T10:06:00.000Z"));
-    expect(await expired.adapter.verifyState(s.state)).toBe(false);
+    expect(await expired.adapter.peekState(s.state)).toBe(false);
   });
 
   test("successful code exchange stores encrypted token and computes appIdHash", async () => {
@@ -254,5 +258,86 @@ describe("FYERS V3 non-trading adapter", () => {
     await adapter.completeAuth({ error: "access_denied", state: started.state });
 
     expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(0);
+  });
+
+  test("login proceeds while catalog write permit is busy: memory state, one exchange, deferred persist", async () => {
+    const { credentials, authStates, calls, config } = setup();
+    const busy = () => Object.assign(new Error("Catalog refresh owns the database write lock; retry shortly"), { code: "CATALOG_WRITE_BUSY" });
+    let busyCreate = false;
+    let busySet = false;
+    const wrappedAuthStates = {
+      create: async (...args: Parameters<typeof authStates.create>) => {
+        if (busyCreate) throw busy();
+        return authStates.create(...args);
+      },
+      consume: (...args: Parameters<typeof authStates.consume>) => authStates.consume(...args),
+      peek: (...args: Parameters<typeof authStates.peek>) => authStates.peek(...args),
+      deleteAll: (...args: Parameters<typeof authStates.deleteAll>) => authStates.deleteAll(...args),
+      purgeExpired: (...args: Parameters<typeof authStates.purgeExpired>) => authStates.purgeExpired(...args)
+    };
+    const wrappedCredentials = {
+      get: (...args: Parameters<typeof credentials.get>) => credentials.get(...args),
+      set: async (...args: Parameters<typeof credentials.set>) => {
+        if (busySet) throw busy();
+        return credentials.set(...args);
+      },
+      delete: (...args: Parameters<typeof credentials.delete>) => credentials.delete(...args),
+      status: () => credentials.status(),
+      reset: () => credentials.reset()
+    };
+    const adapter = new FyersAdapter({
+      credentials: wrappedCredentials,
+      authStates: wrappedAuthStates,
+      config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retrySleep: async () => {},
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), init });
+        if (String(url) === FYERS_TOKEN_URL) {
+          return new Response(JSON.stringify({ s: "ok", code: 200, access_token: "fyers-access-token" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+      }
+    });
+    await adapter.setAppSecret("top-secret-app-secret");
+
+    // Permit busy: durable state create fails, memory fallback keeps login moving.
+    busyCreate = true;
+    const started = await adapter.startAuth();
+    expect(started.state).toMatch(/^[a-f0-9]{32}$/);
+    expect(await adapter.peekState(started.state)).toBe(true);
+
+    // Permit still busy at callback: exchange happens once, login succeeds,
+    // persistence is deferred instead of failing with 503.
+    busySet = true;
+    const status = await adapter.completeAuth({ code: "single-use-code", state: started.state });
+    expect(status.authState).toBe("AUTHENTICATED");
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(1);
+    expect(await credentials.get("FYERS", "access_token")).toBeNull(); // not yet persisted
+
+    // Permit frees: deferred persistence lands the token without re-exchange.
+    busySet = false;
+    await adapter.flushAuthPersist();
+    expect(await credentials.get("FYERS", "access_token")).toBe("fyers-access-token");
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(1);
+  });
+
+  test("replay is rejected while consume persistence is busy (error callback)", async () => {
+    const { adapter, authStates } = setup();
+    const started = await adapter.startAuth();
+    const realConsume = authStates.consume.bind(authStates);
+    let busyConsume = true;
+    (authStates as { consume: typeof authStates.consume }).consume = async (...args) => {
+      if (busyConsume) throw Object.assign(new Error("Catalog refresh owns the database write lock; retry shortly"), { code: "CATALOG_WRITE_BUSY" });
+      return realConsume(...args);
+    };
+    (adapter as unknown as { options: { retrySleep?: (ms: number) => Promise<void> } }).options.retrySleep = async () => {};
+    const first = await adapter.completeAuth({ error: "access_denied", state: started.state });
+    expect(first.error).toContain("FYERS authorization failed");
+    const replay = await adapter.completeAuth({ error: "access_denied", state: started.state });
+    expect(replay.error).toContain("state mismatch, replay or expiry");
+    busyConsume = false;
+    await adapter.flushAuthPersist();
+    expect(await adapter.peekState(started.state)).toBe(false);
   });
 });

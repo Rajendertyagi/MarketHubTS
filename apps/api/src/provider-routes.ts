@@ -112,8 +112,9 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
 
     app.post("/api/provider/fyers/auth/start", async (c) => {
       try {
-        const result = await runInteractiveWrite(deps.writeGuard, () => deps.fyers!.startAuth());
-        if (result instanceof Response) return result;
+        // No write scope: startAuth falls back to in-memory state when a
+        // catalog refresh owns the write permit, so login never 503s here.
+        const result = await deps.fyers!.startAuth();
         return c.json({ authorizationUrl: result.authorizationUrl, expiresAt: result.expiresAt });
       } catch (error) {
         return c.json(apiErrorSchema.parse({ error: "auth_error", message: error instanceof Error ? error.message : String(error) }), 400);
@@ -137,13 +138,15 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
       } else {
         error = s === "ok" ? "FYERS authorization code missing" : "FYERS callback status missing or invalid";
       }
-      // G0-C #13: one scope spans credentials.set + settings.set + credentials.delete.
-      const status = await runInteractiveWrite(deps.writeGuard, () => deps.fyers!.completeAuth({
+      // No write scope: completeAuth exchanges the single-use code first and
+      // persists (consume + credentials + settings) with busy-retry inside
+      // the adapter, so a catalog refresh owning the permit cannot fail the
+      // login with 503 after FYERS has redirected back.
+      const status = await deps.fyers!.completeAuth({
         ...(code ? { code } : {}),
         ...(state ? { state } : {}),
         ...(error ? { error } : {})
-      }));
-      if (status instanceof Response) return status;
+      });
       const ok = status.authState === "AUTHENTICATED";
       // Standard redirect flow: bring the user back to the WebUI with a clear
       // one-shot result banner. Only a short sanitized reason crosses the URL.

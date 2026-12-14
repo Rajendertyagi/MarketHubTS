@@ -133,6 +133,22 @@ describe("shared provider auth-state persistence", () => {
     expect(await credentials2.get("FYERS", "access_token")).toBe("fyers-access-token");
   });
 
+  test("(b2) peek is read-only: true twice, consume still single-use", async () => {
+    const { handle } = tempDb();
+    let nowMs = Date.parse("2026-11-16T10:00:00.000Z");
+    const authStates = new SqliteProviderAuthStateStore(handle, undefined, () => nowMs);
+    const hash = await sha256Hex("peek-state");
+    await authStates.create("FYERS", hash, nowMs + 5 * 60 * 1000);
+    expect(await authStates.peek("FYERS", hash)).toBe(true);
+    expect(await authStates.peek("FYERS", hash)).toBe(true); // not consumed
+    expect(await authStates.peek("FYERS", await sha256Hex("other"))).toBe(false);
+    expect(await authStates.consume("FYERS", hash)).toBe(true);
+    expect(await authStates.peek("FYERS", hash)).toBe(false);
+    expect(await authStates.consume("FYERS", hash)).toBe(false);
+    nowMs += 6 * 60 * 1000;
+    expect(await authStates.peek("FYERS", hash)).toBe(false);
+  });
+
   test("(c) expired, incorrect, and replayed states are rejected", async () => {
     const { handle } = tempDb();
     let nowMs = Date.parse("2026-11-16T10:00:00.000Z");

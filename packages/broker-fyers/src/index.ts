@@ -33,6 +33,17 @@ export const FYERS_REDIRECT_URI_SETTING = "fyers.redirectUri";
 export const FYERS_EXPIRY_SETTING = "fyers.tokenExpiresAt";
 const STATE_TTL_MS = 5 * 60 * 1000;
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+/** Deferred login persistence retry (catalog-refresh write permit may be busy). */
+const AUTH_PERSIST_RETRY_MS = 500;
+const AUTH_PERSIST_MAX_ATTEMPTS = 1200; // ~10 minutes at 500 ms intervals
+
+/** Duck-typed busy detection: coordinator `CATALOG_WRITE_BUSY` or raw SQLite contention. */
+function isCatalogBusyError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === "CATALOG_WRITE_BUSY" || code === "SQLITE_BUSY") return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /owns the database write lock|database is locked|database table is locked/i.test(message);
+}
 
 export interface FyersAdapterOptions {
   credentials: CredentialStore;
@@ -82,6 +93,12 @@ export class FyersAdapter implements ProviderAdapter {
   private readonly timeoutMs: number;
   private readonly authStates: ProviderAuthStateStore | undefined;
   private tokenExpiresAt: string | null = null;
+  /** State hashes kept in memory when the durable create is write-busy (hash -> expiry ms). */
+  private readonly memoryStates = new Map<string, number>();
+  /** Single-use tombstones for states already presented to completeAuth (hash -> expiry ms). */
+  private readonly consumedStates = new Map<string, number>();
+  private pendingAuthPersist: (() => Promise<void>) | null = null;
+  private authPersistPromise: Promise<void> | null = null;
 
   constructor(private readonly options: FyersAdapterOptions) {
     this.now = options.now ?? (() => new Date());
@@ -174,7 +191,17 @@ export class FyersAdapter implements ProviderAdapter {
     }
     const state = globalThis.crypto.randomUUID().replace(/-/g, "");
     const expiresAtMs = this.now().getTime() + STATE_TTL_MS;
-    await this.authStates.create("FYERS", await sha256Hex(state), expiresAtMs);
+    const stateHash = await sha256Hex(state);
+    try {
+      await this.authStates.create("FYERS", stateHash, expiresAtMs);
+    } catch (error) {
+      if (!isCatalogBusyError(error)) throw error;
+      // Catalog refresh owns the write permit: keep the state in memory so
+      // the login redirect can proceed instead of failing with 503. Peek
+      // checks memory before the durable store; expiry is identical.
+      this.pruneMemoryStates();
+      this.memoryStates.set(stateHash, expiresAtMs);
+    }
     const url = new URL(FYERS_AUTH_URL);
     url.searchParams.set("client_id", this.options.config.fyersAppId!);
     url.searchParams.set("redirect_uri", this.options.config.fyersRedirectUri!);
@@ -183,23 +210,106 @@ export class FyersAdapter implements ProviderAdapter {
     return { authorizationUrl: url.toString(), state, expiresAt: new Date(expiresAtMs).toISOString() };
   }
 
-  /** Verify and consume single-use state. Returns false for mismatch, replay or expiry. */
-  async verifyState(state: string | undefined): Promise<boolean> {
+  private pruneMemoryStates(): void {
+    const nowMs = this.now().getTime();
+    for (const [hash, expiresAtMs] of this.memoryStates) {
+      if (expiresAtMs <= nowMs) this.memoryStates.delete(hash);
+    }
+    for (const [hash, expiresAtMs] of this.consumedStates) {
+      if (expiresAtMs <= nowMs) this.consumedStates.delete(hash);
+    }
+  }
+
+  /**
+   * Non-consuming state check (mismatch, replay tombstone, or expiry -> false).
+   * Reads only, so it works while a catalog refresh owns the write permit;
+   * single-use is enforced by the tombstone plus the deferred durable consume.
+   */
+  async peekState(state: string | undefined): Promise<boolean> {
     if (!state) return false;
     if (!this.authStates) return false;
-    return this.authStates.consume("FYERS", await sha256Hex(state));
+    const hash = await sha256Hex(state);
+    this.pruneMemoryStates();
+    if (this.consumedStates.has(hash)) return false;
+    const memoryExpiry = this.memoryStates.get(hash);
+    if (memoryExpiry !== undefined) return memoryExpiry > this.now().getTime();
+    return this.authStates.peek("FYERS", hash);
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return this.options.retrySleep?.(ms) ?? new Promise<void>((resolve) => setTimeout(resolve, ms));
+  }
+
+  private queueAuthPersist(unit: () => Promise<void>): void {
+    this.pendingAuthPersist = unit;
+    void this.flushAuthPersist();
+  }
+
+  /**
+   * Run the pending login persistence unit, retrying catalog-busy failures
+   * until the write permit frees (bounded). Idempotent units only: state
+   * consume, credential/settings sets. Awaitable by tests via this method.
+   */
+  async flushAuthPersist(): Promise<void> {
+    if (this.authPersistPromise) return this.authPersistPromise;
+    const run = async (): Promise<void> => {
+      while (this.pendingAuthPersist) {
+        const unit = this.pendingAuthPersist;
+        let persisted = false;
+        for (let attempt = 0; attempt < AUTH_PERSIST_MAX_ATTEMPTS && !persisted; attempt++) {
+          try {
+            await unit();
+            persisted = true;
+          } catch (error) {
+            if (!isCatalogBusyError(error)) {
+              this.pendingAuthPersist = null;
+              this.status = {
+                ...this.status, authState: "ERROR",
+                error: `FYERS login persistence failed: ${sanitizeError(error)}`,
+                lastErrorAt: this.now().toISOString()
+              };
+              return;
+            }
+            await this.sleep(AUTH_PERSIST_RETRY_MS);
+          }
+        }
+        if (!persisted) {
+          this.pendingAuthPersist = null;
+          this.status = {
+            ...this.status, authState: "ERROR",
+            error: "FYERS login persistence timed out; please log in again",
+            lastErrorAt: this.now().toISOString()
+          };
+          return;
+        }
+        if (this.pendingAuthPersist === unit) this.pendingAuthPersist = null;
+      }
+    };
+    this.authPersistPromise = run().finally(() => { this.authPersistPromise = null; });
+    return this.authPersistPromise;
   }
 
   async completeAuth(input: AuthCompleteInput): Promise<ProviderStatus> {
-    if (!(await this.verifyState(input.state))) {
+    const stateHash = input.state ? await sha256Hex(input.state) : null;
+    if (!stateHash || !(await this.peekState(input.state))) {
       this.status = { ...this.status, authState: "ERROR", error: "FYERS state mismatch, replay or expiry", lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
+    // Single-use from here: tombstone immediately so replays are rejected
+    // in-process even before the durable consume persists. The consume
+    // itself is part of the (possibly deferred) persistence unit below.
+    this.consumedStates.set(stateHash, this.now().getTime() + STATE_TTL_MS);
+    const consumeState = async (): Promise<void> => {
+      if (this.memoryStates.delete(stateHash)) return;
+      await this.authStates?.consume("FYERS", stateHash);
+    };
     if (input.error) {
+      this.queueAuthPersist(consumeState);
       this.status = { ...this.status, authState: "ERROR", error: `FYERS authorization failed: ${sanitizeError(input.error)}`, lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
     if (!input.code) {
+      this.queueAuthPersist(consumeState);
       this.status = { ...this.status, authState: "ERROR", error: "FYERS authorization code missing", lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
@@ -220,10 +330,12 @@ export class FyersAdapter implements ProviderAdapter {
       try {
         payload = await response.json();
       } catch {
+        this.queueAuthPersist(consumeState);
         this.status = { ...this.status, authState: "ERROR", error: "FYERS token exchange returned a malformed response", lastErrorAt: this.now().toISOString() };
         return this.getStatus();
       }
       if (!response.ok || payload?.s !== "ok" || typeof payload?.access_token !== "string" || !payload.access_token.trim()) {
+        this.queueAuthPersist(consumeState);
         const code = payload?.code;
         const safeCode = typeof code === "number" && Number.isSafeInteger(code) ? code : undefined;
         const detail = sanitizeError(payload?.message ?? `HTTP ${response.status}`);
@@ -237,14 +349,27 @@ export class FyersAdapter implements ProviderAdapter {
         };
         return this.getStatus();
       }
-      // Success: promote candidate secret, store token, persist expiry.
-      if (candidate) {
-        await this.options.credentials.set("FYERS", FYERS_APP_SECRET_CREDENTIAL, candidate);
-        await this.options.credentials.delete("FYERS", FYERS_CANDIDATE_SECRET_CREDENTIAL);
-      }
-      await this.options.credentials.set("FYERS", FYERS_ACCESS_TOKEN_CREDENTIAL, payload.access_token);
+      // Success: persist consume + candidate promotion + token + expiry as
+      // one idempotent unit. Tried synchronously; on catalog-busy (refresh
+      // owns the write permit) it retries in the background instead of
+      // failing the already-completed login. The exchange above is never
+      // retried: the authorization code is single-use.
       this.tokenExpiresAt = nextIstExpiry(this.now()).toISOString();
-      await this.options.settings?.set(FYERS_EXPIRY_SETTING, this.tokenExpiresAt);
+      const persist = async (): Promise<void> => {
+        await consumeState();
+        if (candidate) {
+          await this.options.credentials.set("FYERS", FYERS_APP_SECRET_CREDENTIAL, candidate);
+          await this.options.credentials.delete("FYERS", FYERS_CANDIDATE_SECRET_CREDENTIAL);
+        }
+        await this.options.credentials.set("FYERS", FYERS_ACCESS_TOKEN_CREDENTIAL, payload.access_token);
+        await this.options.settings?.set(FYERS_EXPIRY_SETTING, this.tokenExpiresAt!);
+      };
+      try {
+        await persist();
+      } catch (error) {
+        if (!isCatalogBusyError(error)) throw error;
+        this.queueAuthPersist(persist);
+      }
       this.status = {
         ...this.status,
         authState: "AUTHENTICATED",
@@ -257,6 +382,7 @@ export class FyersAdapter implements ProviderAdapter {
       };
       return this.getStatus();
     } catch (error) {
+      this.queueAuthPersist(consumeState);
       this.status = { ...this.status, authState: "ERROR", error: `FYERS token exchange failed: ${sanitizeError(error)}`, lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
@@ -370,6 +496,9 @@ export class FyersAdapter implements ProviderAdapter {
     await this.options.credentials.delete("FYERS", FYERS_CANDIDATE_SECRET_CREDENTIAL);
     await this.options.settings?.delete(FYERS_EXPIRY_SETTING);
     await this.authStates?.deleteAll("FYERS");
+    this.memoryStates.clear();
+    this.consumedStates.clear();
+    this.pendingAuthPersist = null;
     this.tokenExpiresAt = null;
     this.status = {
       ...emptyProviderStatus("FYERS", this.options.config.enabled),

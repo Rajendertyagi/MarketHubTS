@@ -124,8 +124,11 @@ describe("M3 reliability under failure", () => {
       config: { enabled: true, fyersAppId: "APP-100", fyersRedirectUri: "http://127.0.0.1:3001/api/provider/fyers/callback" },
       now: () => new Date("2026-11-16T10:00:00.000Z")
     });
-    expect(await fresh.verifyState(started.state)).toBe(true);
-    expect(await fresh.verifyState(started.state)).toBe(false); // replay rejected
+    expect(await fresh.peekState(started.state)).toBe(true);
+    expect(await fresh.peekState(started.state)).toBe(true); // peek does not consume
+    const first = await fresh.completeAuth({ error: "access_denied", state: started.state });
+    expect(first.error).toContain("FYERS authorization failed");
+    expect(await fresh.peekState(started.state)).toBe(false); // replay rejected
   });
 
   test("7. restart after interrupted credential update keeps last valid value", async () => {

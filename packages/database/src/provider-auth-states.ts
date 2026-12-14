@@ -70,6 +70,27 @@ export class SqliteProviderAuthStateStore implements ProviderAuthStateStore {
     return deleted !== undefined;
   }
 
+  async peek(provider: ProviderId, stateHash: string): Promise<boolean> {
+    if (!isSha256Hex(stateHash)) {
+      return false;
+    }
+    // Read-only: deliberately no write-guard assert, so login flows can
+    // validate state while a catalog refresh owns the write permit.
+    const nowMs = this.now();
+    const row = this.handle.db
+      .select({ id: providerAuthStates.id })
+      .from(providerAuthStates)
+      .where(
+        and(
+          eq(providerAuthStates.provider, provider),
+          eq(providerAuthStates.stateHash, stateHash),
+          gt(providerAuthStates.expiresAtMs, nowMs)
+        )
+      )
+      .get();
+    return row !== undefined;
+  }
+
   async deleteAll(provider: ProviderId): Promise<void> {
     this.guard?.assertWritable("I");
     this.handle.db
