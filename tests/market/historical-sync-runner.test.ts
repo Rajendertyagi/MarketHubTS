@@ -196,7 +196,7 @@ describe("HistoricalScheduleRunner", () => {
     const job = h.jobs.rows[0]!;
     expect(job.status).toBe("PAUSED");
     expect(job.pauseReason).toBe("PROVIDER_EMPTY");
-    expect(job.nextAttemptAtMs).toBe(NOW + 60_000);
+    expect(job.nextAttemptAtMs).toBe(NOW + 5 * MIN); // starts from the configured cadence
     expect(job.consecutiveEmpty).toBe(1);
   });
 

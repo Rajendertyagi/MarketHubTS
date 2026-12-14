@@ -2,6 +2,7 @@ import { istDateString, type ProviderId } from "@markethub/contracts";
 import type { FetchLike } from "../provider";
 import {
   assessRateGate,
+  pruneRateGateWindows,
   rateGateLimitsFor,
   recordRateGateRequest,
   rollRateGateDay,
@@ -86,12 +87,16 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
   const gated: FetchLike = async (url, init, timeoutMs) => {
     flushPending();
     const context: RequestContext = currentRequestContext() ?? "SCHEDULED";
-    const decision = assessRateGate(rollRateGateDay(options.store.load(), istDate()), {
-      context, bucket: options.bucket, nowMs: now(), istDate: istDate(), limits
+    const currentIstDate = istDate();
+    const loaded = rollRateGateDay(options.store.load(), currentIstDate);
+    // Timestamp-only pruning keeps persisted windows bounded.
+    const state = limits.windowMs !== undefined ? pruneRateGateWindows(loaded, now(), limits.windowMs) : loaded;
+    const decision = assessRateGate(state, {
+      context, bucket: options.bucket, nowMs: now(), istDate: currentIstDate, limits
     });
     if (!decision.admit) throw new RateGateDeferredError(decision.reason);
     if (decision.waitMs > 0) await sleep(decision.waitMs);
-    const next = recordRateGateRequest(rollRateGateDay(options.store.load(), istDate()), {
+    const next = recordRateGateRequest(rollRateGateDay(options.store.load(), currentIstDate), {
       context, bucket: options.bucket, nowMs: now()
     });
     if (!options.store.save(next)) {

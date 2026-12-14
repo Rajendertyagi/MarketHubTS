@@ -349,8 +349,8 @@ export class HistoricalSyncJobRepository {
   resume(runId: string, now: Date): boolean {
     const result = this.sqlite.query(
       `UPDATE historical_sync_jobs SET status = 'QUEUED', next_attempt_at_ms = NULL, pause_reason = NULL,
-         cancel_requested_at_ms = NULL, finished_at = NULL, lease_owner = NULL, lease_expires_at_ms = NULL,
-         heartbeat_at_ms = NULL, updated_at = ?
+         cancel_requested_at_ms = NULL, consecutive_empty = 0, finished_at = NULL, lease_owner = NULL,
+         lease_expires_at_ms = NULL, heartbeat_at_ms = NULL, updated_at = ?
        WHERE run_id = ? AND status IN ('PAUSED','INTERRUPTED')`
     ).run(now.toISOString(), runId) as { changes: number };
     return result.changes > 0;

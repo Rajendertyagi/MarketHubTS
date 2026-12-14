@@ -169,7 +169,8 @@ export class CandleRepository {
   }
 
   /** Covered timestamps are derived from actual stored rows — never a fictional coverage claim. */
-  getCoveredTimestamps(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): number[] {    const rows = this.db.select({ tsMs: historicalCandles.tsMs }).from(historicalCandles).where(
+  getCoveredTimestamps(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): number[] {
+    const rows = this.db.select({ tsMs: historicalCandles.tsMs }).from(historicalCandles).where(
       and(
         eq(historicalCandles.canonicalId, canonicalId),
         eq(historicalCandles.interval, interval),

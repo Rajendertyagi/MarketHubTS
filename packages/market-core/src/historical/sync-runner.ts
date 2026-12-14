@@ -84,6 +84,8 @@ export interface RunnerJobStore {
 
 export interface RunnerConfigSource {
   listSyncConfigs(): HistoricalSyncConfig[];
+  /** Current config by id (null = deleted). Optional for simple stores. */
+  getSyncConfig?(id: string): HistoricalSyncConfig | null;
 }
 
 export interface RunnerCandleStore {
@@ -172,6 +174,9 @@ export class HistoricalScheduleRunner {
       const cadenceMs = parsed.schedule.everyMinutes * 60_000;
       const latest = this.opts.jobs.latestForConfig(config.id);
       const lastMs = latest ? Date.parse(latest.createdAt) : 0;
+      // A pending/running job for this config already owns the work: never
+      // stack another occurrence behind a paused retry or an active run.
+      if (latest && (latest.status === "QUEUED" || latest.status === "RUNNING" || latest.status === "PAUSED")) continue;
       if (latest && nowMs - lastMs < cadenceMs) continue; // coalesced: one per interval
       if ((latest?.nextAttemptAtMs ?? 0) > nowMs) continue; // backoff not elapsed
       const scheduledForMs = Math.floor(nowMs / cadenceMs) * cadenceMs;
@@ -206,6 +211,18 @@ export class HistoricalScheduleRunner {
       } catch {
         this.finish(job, now, "FAILED", { errorCode: "CONFIG_SNAPSHOT_INVALID" });
         return { action: "executed", runId: job.runId, outcome: "CONFIG_ERROR" };
+      }
+      // Config disabled/deleted while queued or running: finish the chunk policy.
+      if (job.configId !== null) {
+        const current = this.opts.configs.getSyncConfig?.(job.configId);
+        if (current === null) {
+          this.finish(job, now, "CANCELLED", { errorCode: "CONFIG_DELETED" });
+          return { action: "executed", runId: job.runId, outcome: "CONFIG_DELETED" };
+        }
+        if (current && !current.enabled) {
+          this.finish(job, now, "PAUSED", { pauseReason: "CONFIG_DISABLED" });
+          return { action: "executed", runId: job.runId, outcome: "CONFIG_DISABLED" };
+        }
       }
 
       let fromMs: number;
@@ -258,7 +275,8 @@ export class HistoricalScheduleRunner {
         return { action: "executed", runId: job.runId, outcome: "ABORTED" };
       }
 
-      if (result.authRequired === true && result.candles.length === 0) {
+      if (result.authRequired === true &&
+          result.persisted.inserted === 0 && result.persisted.unchanged === 0 && result.persisted.refreshed === 0) {
         this.finish(job, now, "PAUSED", { pauseReason: "AUTH_REQUIRED", errorCode: "AUTH_REQUIRED" });
         return { action: "executed", runId: job.runId, outcome: "AUTH_REQUIRED" };
       }
@@ -271,10 +289,13 @@ export class HistoricalScheduleRunner {
       if (empty && !noData) {
         const consecutive = job.consecutiveEmpty + 1;
         const capped = consecutive >= 5;
+        // Back off from the configured cadence (doubling), not a fixed minute.
+        const schedule = parseHistoricalSchedule(config.scheduleJson);
+        const baseMs = schedule.ok && schedule.schedule ? schedule.schedule.everyMinutes * 60_000 : 60_000;
         this.finish(job, now, "PAUSED", {
           pauseReason: "PROVIDER_EMPTY",
           consecutiveEmpty: consecutive,
-          ...(capped ? {} : { nextAttemptAtMs: nowMs + Math.min(60_000 * 2 ** (consecutive - 1), DAY_MS) })
+          ...(capped ? {} : { nextAttemptAtMs: nowMs + Math.min(baseMs * 2 ** (consecutive - 1), DAY_MS) })
         });
         return { action: "executed", runId: job.runId, outcome: "PROVIDER_EMPTY" };
       }

@@ -201,18 +201,21 @@ export async function fetchWithTimeout(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const caller = init.signal;
   let signal: AbortSignal = controller.signal;
+  let onCallerAbort: (() => void) | null = null;
   if (caller) {
     if (typeof AbortSignal.any === "function") {
       signal = AbortSignal.any([caller, controller.signal]);
     } else if (caller.aborted) {
       controller.abort();
     } else {
-      caller.addEventListener("abort", () => controller.abort(), { once: true });
+      onCallerAbort = () => controller.abort();
+      caller.addEventListener("abort", onCallerAbort, { once: true });
     }
   }
   try {
     return await fetch(url, { ...init, signal });
   } finally {
     clearTimeout(timer);
+    if (caller && onCallerAbort) caller.removeEventListener("abort", onCallerAbort);
   }
 }
