@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { CandleRangeRequest, HistoricalSyncConfig } from "../../packages/contracts/src/index";
 import {
   HistoricalScheduleRunner,
+  type ChunkFetchOutcome,
   type RunnerChunkOutcome,
   type RunnerEnqueueInput,
   type RunnerHistoricalService,
@@ -78,17 +79,27 @@ function config(over: Partial<HistoricalSyncConfig> = {}): HistoricalSyncConfig 
   };
 }
 
+function chunk(over: Partial<ChunkFetchOutcome> = {}): ChunkFetchOutcome {
+  return {
+    candles: [], notes: [], unavailable: [], providersTried: ["FYERS"],
+    providerOutcomes: [{ provider: "FYERS", outcome: "PERSISTED" }],
+    authRequired: false, collapsedConflicts: 0,
+    ...over
+  };
+}
+
 function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; serviceError?: Error } = {}) {
   const jobs = new MemoryJobStore();
   const stored = (opts.stored ?? [NOW - 30 * MIN]).slice().sort((a, b) => a - b);
   const calls: CandleRangeRequest[] = [];
   const service: RunnerHistoricalService = {
-    async fetchOnDemand(request) {
+    async fetchChunk(request) {
       calls.push(request);
       if (opts.serviceError) throw opts.serviceError;
       return {
-        candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
-        persisted: { inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 }
+        candles: [], notes: [], unavailable: [], providersTried: ["FYERS"],
+        providerOutcomes: [{ provider: "FYERS", outcome: "PERSISTED" }],
+        authRequired: false, collapsedConflicts: 0
       };
     }
   };
@@ -98,14 +109,29 @@ function harness(opts: { configs?: HistoricalSyncConfig[]; stored?: number[]; se
     candles: {
       getCandles: (_id, _interval, fromMs, toMs) =>
         stored.filter((ts) => ts >= fromMs && ts <= toMs).map((tsMs) => ({ tsMs })),
-      getLatestCandleTs: () => (stored.length > 0 ? stored[stored.length - 1]! : null)
+      getLatestCandleTs: () => (stored.length > 0 ? stored[stored.length - 1]! : null),
+      upsertCandles: (candles) => {
+        stored.push(...candles.map((c) => c.tsMs));
+        stored.sort((x, y) => x - y);
+        return { inserted: candles.length, unchanged: 0, conflicts: 0, refreshed: 0 };
+      },
+      addRangeNote: () => {},
+      withWriteTransaction: <T>(fn: () => T) => {
+        const snapshot = [...stored];
+        try {
+          return { committed: true as const, value: fn() };
+        } catch (error) {
+          stored.splice(0, stored.length, ...snapshot); // rollback
+          throw error;
+        }
+      }
     },
     service,
     now: () => NOW,
     ownerId: "test-owner",
     tickIntervalMs: 1000
   });
-  return { jobs, runner, calls };
+  return { jobs, runner, calls, stored };
 }
 
 describe("HistoricalScheduleRunner", () => {
@@ -195,9 +221,8 @@ describe("HistoricalScheduleRunner", () => {
 
   test("an empty first chunk parks without advancing the durable cursor", async () => {
     const h = harness({ stored: [NOW - 90 * 24 * 60 * MIN] });
-    h.runner["opts"].service.fetchOnDemand = async () => ({
-      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
-      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 }
+    h.runner["opts"].service.fetchChunk = async () => chunk({
+      providerOutcomes: [{ provider: "FYERS", outcome: "EMPTY" }]
     });
     await h.runner.runOnce(NOW);
     const job = h.jobs.rows[0]!;
@@ -208,9 +233,7 @@ describe("HistoricalScheduleRunner", () => {
 
   test("NO_DATA from one provider does not hide another provider's transient failure", async () => {
     const h = harness();
-    h.runner["opts"].service.fetchOnDemand = async () => ({
-      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS", "UPSTOX"],
-      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 },
+    h.runner["opts"].service.fetchChunk = async () => chunk({
       providerOutcomes: [{ provider: "FYERS", outcome: "NO_DATA" }, { provider: "UPSTOX", outcome: "TRANSIENT" }]
     });
     await h.runner.runOnce(NOW);
@@ -221,9 +244,7 @@ describe("HistoricalScheduleRunner", () => {
 
   test("both providers authoritative-empty checkpoints with zero counters", async () => {
     const h = harness();
-    h.runner["opts"].service.fetchOnDemand = async () => ({
-      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS", "UPSTOX"],
-      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 },
+    h.runner["opts"].service.fetchChunk = async () => chunk({
       providerOutcomes: [{ provider: "FYERS", outcome: "NO_DATA" }, { provider: "UPSTOX", outcome: "PERMANENT" }]
     });
     await h.runner.runOnce(NOW);
@@ -234,9 +255,7 @@ describe("HistoricalScheduleRunner", () => {
 
   test("persisted rows advance even if another provider failed transiently", async () => {
     const h = harness();
-    h.runner["opts"].service.fetchOnDemand = async () => ({
-      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS", "UPSTOX"],
-      persisted: { inserted: 2, unchanged: 0, conflicts: 0, refreshed: 0 },
+    h.runner["opts"].service.fetchChunk = async () => chunk({
       providerOutcomes: [{ provider: "FYERS", outcome: "PERSISTED" }, { provider: "UPSTOX", outcome: "TRANSIENT" }]
     });
     await h.runner.runOnce(NOW);
@@ -245,9 +264,7 @@ describe("HistoricalScheduleRunner", () => {
 
   test("a plain EMPTY outcome is not authoritative and parks without advancing", async () => {
     const h = harness();
-    h.runner["opts"].service.fetchOnDemand = async () => ({
-      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
-      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 },
+    h.runner["opts"].service.fetchChunk = async () => chunk({
       providerOutcomes: [{ provider: "FYERS", outcome: "EMPTY" }]
     });
     await h.runner.runOnce(NOW);
@@ -259,9 +276,7 @@ describe("HistoricalScheduleRunner", () => {
 
   test("an AUTH outcome pauses as AUTH_REQUIRED without advancing", async () => {
     const h = harness();
-    h.runner["opts"].service.fetchOnDemand = async () => ({
-      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
-      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 },
+    h.runner["opts"].service.fetchChunk = async () => chunk({
       providerOutcomes: [{ provider: "FYERS", outcome: "AUTH" }],
       authRequired: true
     });
@@ -283,9 +298,8 @@ describe("HistoricalScheduleRunner", () => {
 
   test("an empty response without no_data pauses with durable backoff and never checkpoints", async () => {
     const h = harness();
-    h.runner["opts"].service.fetchOnDemand = async () => ({
-      candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: ["FYERS"],
-      persisted: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 }
+    h.runner["opts"].service.fetchChunk = async () => chunk({
+      providerOutcomes: [{ provider: "FYERS", outcome: "EMPTY" }]
     });
     await h.runner.runOnce(NOW);
     const job = h.jobs.rows[0]!;
@@ -300,7 +314,9 @@ describe("HistoricalScheduleRunner", () => {
     let latestAsked = false;
     h.runner["opts"].candles = {
       getCandles: () => [{ tsMs: 1 }], // oldest page
-      getLatestCandleTs: () => { latestAsked = true; return NOW - 30 * MIN; }
+      getLatestCandleTs: () => { latestAsked = true; return NOW - 30 * MIN; },
+      upsertCandles: () => ({ inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 }),
+      addRangeNote: () => {}
     };
     await h.runner.runOnce(NOW);
     expect(latestAsked).toBe(true);
@@ -326,10 +342,38 @@ describe("HistoricalScheduleRunner", () => {
     expect(h.jobs.rows[0]!.status).toBe("CANCELLED");
   });
 
+  test("a failure inside the chunk transaction rolls back its candle writes (atomic chunk)", async () => {
+    const h = harness({ configs: [config({ scheduleJson: null })] });
+    h.jobs.enqueue({
+      runId: "run-atomic", configId: null, canonicalId: CANON, interval: "5m", kind: "MANUAL_INCREMENTAL",
+      requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    const fetchedTs = NOW - 5 * MIN;
+    h.runner["opts"].candles.addRangeNote = () => { throw new Error("note write failed"); };
+    h.runner["opts"].service.fetchChunk = async () => chunk({
+      candles: [{
+        canonicalId: CANON, interval: "5m", tsMs: fetchedTs, open: 1, high: 2, low: 0.5, close: 1.5,
+        volume: 1, oi: null, provider: "FYERS",
+        provenance: { source: "provider-rest", provider: "FYERS", receivedAt: new Date(NOW).toISOString() },
+        receivedAtMs: NOW
+      }],
+      notes: [{
+        canonicalId: CANON, interval: "5m", provider: "FYERS",
+        rangeStartMs: NOW - 10 * MIN, kind: "UNAVAILABLE", rangeEndMs: NOW, reasonCode: "NO_DATA",
+        reasonJson: "{}", requestedAtMs: NOW, updatedAtMs: NOW
+      }]
+    });
+    await h.runner.runOnce(NOW);
+    expect(h.stored).not.toContain(fetchedTs); // rolled back with the failed note write
+    expect(h.jobs.rows[0]!.status).toBe("PAUSED");
+    expect(h.jobs.rows[0]!.nextFromMs).toBe(NOW - 10 * MIN); // cursor untouched
+  });
+
   test("shutdown aborts the active request and settles as INTERRUPTED", async () => {
     const h = harness();
     let observedSignal: AbortSignal | undefined;
-    h.runner["opts"].service.fetchOnDemand = async (_req, options) => {
+    h.runner["opts"].service.fetchChunk = async (_req, options) => {
       observedSignal = options?.signal;
       return new Promise((_resolve, reject) => {
         options?.signal?.addEventListener("abort", () =>

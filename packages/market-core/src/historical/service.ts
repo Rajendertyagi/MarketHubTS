@@ -91,7 +91,20 @@ export interface HistoricalFetchResult {
   authRequired?: boolean;
 }
 
+export interface ChunkFetchOutcome {
+  /** Canonical, window-filtered, deduplicated candles from every provider. */
+  candles: HistoricalCandle[];
+  /** Range notes the caller must persist together with the chunk. */
+  notes: CandleRangeNote[];
+  unavailable: DataUnavailableReport[];
+  providerOutcomes: NonNullable<HistoricalFetchResult["providerOutcomes"]>;
+  providersTried: ProviderId[];
+  authRequired: boolean;
+  collapsedConflicts: number;
+}
+
 export interface RetentionCleanupResult {
+
   ran: boolean;
   reason: string | null;
   candlesDeleted: number;
@@ -129,11 +142,12 @@ export class HistoricalCandleService {
   }
 
   /**
-   * On-demand retrieval. Takes an explicit request and NEVER reads or writes
-   * historical_sync_configs. Successful candles may be cached; provider
-   * restrictions are reported, never fabricated into candles.
+   * Provider fetch phase (NO writes): resolves mappings, calls providers in
+   * order, canonicalizes/filters candles and collects the notes the caller
+   * must persist. The scheduler commits this outcome atomically with its job
+   * checkpoint; `fetchOnDemand` persists it immediately (same code path).
    */
-  async fetchOnDemand(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<HistoricalFetchResult> {
+  async fetchChunk(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<ChunkFetchOutcome> {
     const throwIfAborted = (): void => {
       if (options.signal?.aborted) throw Object.assign(new Error("Historical request aborted"), { name: "AbortError" });
     };
@@ -141,10 +155,11 @@ export class HistoricalCandleService {
     const providers = this.selectProviders(request);
     const providersTried: ProviderId[] = [];
     const unavailable: DataUnavailableReport[] = [];
-    let conflicts = 0;
+    const notes: CandleRangeNote[] = [];
+    const allCandles: HistoricalCandle[] = [];
+    let collapsedConflictsTotal = 0;
     let authRequired = false;
     const providerOutcomes: NonNullable<HistoricalFetchResult["providerOutcomes"]> = [];
-    const persisted = { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 };
     const mappings = this.options.catalog
       ? await this.options.catalog.listMappingsByCanonicalId(request.canonicalId)
       : null;
@@ -252,15 +267,8 @@ export class HistoricalCandleService {
         const inRange = [...byTs.values()].filter(
           (c) => c.tsMs >= request.fromMs && c.tsMs <= request.toMs
         );
-        if (inRange.length > 0) {
-          const result = this.options.candles.upsertCandles(inRange);
-          conflicts += result.conflicts;
-          persisted.inserted += result.inserted ?? 0;
-          persisted.unchanged += result.unchanged ?? 0;
-          persisted.conflicts += result.conflicts;
-          persisted.refreshed += result.refreshed ?? 0;
-        }
-        conflicts += collapsedConflicts;
+        allCandles.push(...inRange);
+        collapsedConflictsTotal += collapsedConflicts;
         if (outcome.noData) {
           // Explicit provider no_data is authoritative and permanent: record an
           // attributed UNAVAILABLE note, never fabricate candles, and allow an
@@ -271,7 +279,7 @@ export class HistoricalCandleService {
             reasonCode: "NO_DATA", detail: "provider returned no_data for the requested range"
           };
           unavailable.push(report);
-          this.options.candles.addRangeNote(this.toNote(request, provider.id, "NO_DATA", report.detail));
+          notes.push(this.toNote(request, provider.id, "NO_DATA", report.detail));
           providerOutcomes.push({ provider: provider.id, outcome: "NO_DATA" });
         } else if (inRange.length > 0) {
           providerOutcomes.push({ provider: provider.id, outcome: "PERSISTED" });
@@ -304,7 +312,7 @@ export class HistoricalCandleService {
           // REQUEST_ERROR (e.g. generic 422 invalid input) and transient
           // throttles are reported but never negatively cached.
           if (report.reasonCode !== "REQUEST_ERROR") {
-            this.options.candles.addRangeNote(this.toNote(request, provider.id, report.reasonCode, report.detail));
+            notes.push(this.toNote(request, provider.id, report.reasonCode, report.detail));
             const last = providerOutcomes[providerOutcomes.length - 1]!;
             last.outcome = "PERMANENT";
           }
@@ -313,6 +321,27 @@ export class HistoricalCandleService {
       }
     }
 
+    return {
+      candles: allCandles, notes, unavailable, providerOutcomes, providersTried,
+      authRequired, collapsedConflicts: collapsedConflictsTotal
+    };
+  }
+
+  /**
+   * Write phase for a fetched chunk: persist candles and notes, then read back
+   * the canonical window. Used by on-demand paths; the scheduler instead runs
+   * this work inside its atomic job transaction together with a checkpoint.
+   */
+  async persistChunk(request: CandleRangeRequest, chunk: ChunkFetchOutcome): Promise<HistoricalFetchResult> {
+    const persisted = { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 };
+    if (chunk.candles.length > 0) {
+      const result = this.options.candles.upsertCandles(chunk.candles);
+      persisted.inserted += result.inserted ?? 0;
+      persisted.unchanged += result.unchanged ?? 0;
+      persisted.conflicts += result.conflicts;
+      persisted.refreshed += result.refreshed ?? 0;
+    }
+    for (const note of chunk.notes) this.options.candles.addRangeNote(note);
     const gaps = this.getCoverage(request);
     // One canonical persisted candle per timestamp: the store is the single
     // source of truth (first-write-wins), so return what was actually kept
@@ -333,10 +362,22 @@ export class HistoricalCandleService {
       cursor = last + 1;
     }
     return {
-      candles, gaps, unavailable, conflicts, providersTried, persisted,
-      providerOutcomes,
-      ...(authRequired ? { authRequired: true } : {})
+      candles, gaps, unavailable: chunk.unavailable,
+      conflicts: persisted.conflicts + chunk.collapsedConflicts,
+      providersTried: chunk.providersTried, persisted,
+      providerOutcomes: chunk.providerOutcomes,
+      ...(chunk.authRequired ? { authRequired: true } : {})
     };
+  }
+
+  /**
+   * On-demand retrieval. Takes an explicit request and NEVER reads or writes
+   * historical_sync_configs. Successful candles may be cached; provider
+   * restrictions are reported, never fabricated into candles.
+   */
+  async fetchOnDemand(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<HistoricalFetchResult> {
+    const chunk = await this.fetchChunk(request, options);
+    return this.persistChunk(request, chunk);
   }
 
   /** User-configured synchronization reads the saved config; on-demand does not. */

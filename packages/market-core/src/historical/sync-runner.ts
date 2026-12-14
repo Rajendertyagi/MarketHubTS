@@ -2,12 +2,14 @@ import {
   parseHistoricalSchedule,
   providerPolicySchema,
   type CandleInterval,
+  type CandleRangeNote,
   type CandleRangeRequest,
+  type HistoricalCandle,
   type HistoricalSyncConfig,
   type ProviderId
 } from "@markethub/contracts";
 import { planHistoricalChunks, planIncrementalRange } from "./schedule";
-import type { HistoricalFetchResult } from "./service";
+import type { ChunkFetchOutcome } from "./service";
 
 /**
  * One-chunk historical runner (SCHEDULER_AND_BACKFILL_PLAN §5.1/§5.5/§5.9,
@@ -65,6 +67,8 @@ export interface RunnerJobStore {
   checkpoint(input: {
     runId: string; owner: string; now: Date; nextFromMs: number; outcome: RunnerChunkOutcome;
     providerRequests?: number; providersTriedJson?: string; unavailableJson?: string; consecutiveEmpty?: number;
+    /** Chunk identity for the durable ledger (counters apply once per chunk). */
+    chunkFromMs?: number; chunkToMs?: number;
   }): boolean;
   finish(input: {
     runId: string; owner: string; now: Date;
@@ -93,10 +97,14 @@ export interface RunnerCandleStore {
   /** Latest stored candle start (indexed ORDER BY ts DESC LIMIT 1). When absent,
    * the runner pages getCandles to the end. */
   getLatestCandleTs?(canonicalId: string, interval: CandleInterval): number | null;
+  upsertCandles(candles: HistoricalCandle[], options?: { refresh?: boolean }): { conflicts: number; inserted?: number; unchanged?: number; refreshed?: number };
+  addRangeNote(note: CandleRangeNote): void;
+  /** One BEGIN IMMEDIATE at B priority; when absent the runner persists sequentially (test doubles). */
+  withWriteTransaction?<T>(fn: () => T): { committed: true; value: T } | { committed: false; reason: "WRITE_BUSY" };
 }
 
 export interface RunnerHistoricalService {
-  fetchOnDemand(request: CandleRangeRequest, options?: { signal?: AbortSignal }): Promise<HistoricalFetchResult>;
+  fetchChunk(request: CandleRangeRequest, options?: { signal?: AbortSignal }): Promise<ChunkFetchOutcome>;
 }
 
 export interface HistoricalScheduleRunnerOptions {
@@ -279,7 +287,7 @@ export class HistoricalScheduleRunner {
         ...(provider ? { provider } : {})
       };
       this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
-      const result = await this.opts.service.fetchOnDemand(request, { signal: controller.signal });
+      const chunkOutcome = await this.opts.service.fetchChunk(request, { signal: controller.signal });
       this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
 
       // A durable cancel request can land mid-flight: re-read it and never
@@ -296,15 +304,42 @@ export class HistoricalScheduleRunner {
       // chunk is conclusively resolved. Any persisted rows count; a zero-counter
       // checkpoint needs at least one provider (tried or note-covered) and all
       // of them authoritative (NO_DATA / PERMANENT), with none unresolved.
-      const outcomes = result.providerOutcomes ?? [];
-      const persistedAny = result.persisted.inserted + result.persisted.unchanged + result.persisted.refreshed > 0 ||
-        outcomes.some((o) => o.outcome === "PERSISTED");
-      const hasAuth = outcomes.some((o) => o.outcome === "AUTH") || result.authRequired === true;
-      // Every provider (tried, or note-covered) authoritative: NO_DATA or a
-      // verified permanent restriction. Unresolved outcomes fall outside this set.
+      const outcomes = chunkOutcome.providerOutcomes;
+      const persistedAny = outcomes.some((o) => o.outcome === "PERSISTED");
+      const hasAuth = chunkOutcome.authRequired || outcomes.some((o) => o.outcome === "AUTH");
       const authoritative = outcomes.length > 0 &&
         outcomes.every((o) => o.outcome === "NO_DATA" || o.outcome === "PERMANENT");
       const canAdvance = persistedAny || authoritative;
+      const nextFrom = chunk.toMs + 1;
+
+      // One atomic transaction: candle writes, notes, ledger-guarded counters
+      // and the cursor checkpoint commit together (or roll back together).
+      const applyChunk = (): void => {
+        const up = this.opts.candles.upsertCandles(chunkOutcome.candles);
+        for (const note of chunkOutcome.notes) this.opts.candles.addRangeNote(note);
+        if (!canAdvance) return; // candles are kept; the cursor must not move
+        const ok = this.opts.jobs.checkpoint({
+          runId: job.runId, owner: this.ownerId, now,
+          nextFromMs: nextFrom,
+          outcome: {
+            inserted: up.inserted ?? 0, unchanged: up.unchanged ?? 0,
+            conflicts: up.conflicts, refreshed: up.refreshed ?? 0
+          },
+          chunkFromMs: chunk.fromMs, chunkToMs: chunk.toMs,
+          providersTriedJson: JSON.stringify(chunkOutcome.providersTried),
+          unavailableJson: JSON.stringify(chunkOutcome.unavailable),
+          consecutiveEmpty: 0
+        });
+        if (!ok) throw Object.assign(new Error("CHECKPOINT_REJECTED"), { code: "CHECKPOINT_REJECTED" });
+      };
+      const tx = this.opts.candles.withWriteTransaction
+        ? this.opts.candles.withWriteTransaction(applyChunk)
+        : { committed: true as const, value: applyChunk() };
+      if (!tx.committed) {
+        this.finish(job, now, "PAUSED", { pauseReason: "WRITE_COORDINATOR_BUSY", nextAttemptAtMs: nowMs + 2_000 });
+        return { action: "executed", runId: job.runId, outcome: "WRITE_COORDINATOR_BUSY" };
+      }
+
       if (!canAdvance) {
         const consecutive = job.consecutiveEmpty + 1;
         const capped = consecutive >= 5;
@@ -317,21 +352,6 @@ export class HistoricalScheduleRunner {
           ...(hasAuth || capped ? {} : { nextAttemptAtMs: nowMs + Math.min(baseMs * 2 ** (consecutive - 1), DAY_MS) })
         });
         return { action: "executed", runId: job.runId, outcome: hasAuth ? "AUTH_REQUIRED" : "PROVIDER_EMPTY" };
-      }
-
-      const nextFrom = chunk.toMs + 1;
-      const checkpointed = this.opts.jobs.checkpoint({
-        runId: job.runId, owner: this.ownerId, now,
-        nextFromMs: nextFrom,
-        outcome: result.persisted,
-        providerRequests: result.providersTried.length,
-        providersTriedJson: JSON.stringify(result.providersTried),
-        unavailableJson: JSON.stringify(result.unavailable),
-        consecutiveEmpty: 0
-      });
-      if (!checkpointed) {
-        this.finish(job, now, "PAUSED", { pauseReason: "WRITE_COORDINATOR_BUSY", nextAttemptAtMs: nowMs + 2_000 });
-        return { action: "executed", runId: job.runId, outcome: "CHECKPOINT_REJECTED" };
       }
 
       if (nextFrom > toMs) {
@@ -355,6 +375,11 @@ export class HistoricalScheduleRunner {
       if (code === "CATALOG_WRITE_BUSY" || message.includes("CATALOG_WRITE_BUSY")) {
         this.finish(job, now, "PAUSED", { pauseReason: "WRITE_COORDINATOR_BUSY", nextAttemptAtMs: nowMs + 2_000 });
         return { action: "executed", runId: job.runId, outcome: "WRITE_COORDINATOR_BUSY" };
+      }
+      if (code === "CHECKPOINT_REJECTED") {
+        // The atomic chunk rolled back; retry from the unchanged cursor.
+        this.finish(job, now, "PAUSED", { pauseReason: "WRITE_COORDINATOR_BUSY", nextAttemptAtMs: nowMs + 2_000 });
+        return { action: "executed", runId: job.runId, outcome: "CHECKPOINT_REJECTED" };
       }
       if (message.includes("AUTH_REQUIRED") || message.includes("TOKEN_EXPIRED")) {
         this.finish(job, now, "PAUSED", { pauseReason: "AUTH_REQUIRED", errorCode: "AUTH_REQUIRED", errorDetail: message.slice(0, 300) });
