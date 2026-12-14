@@ -981,4 +981,64 @@ describe("HistoricalCandleService", () => {
       expect(upstox.calls[0]!.nativeIdentifier).toBe("NSE_FO|12345|08-12-2026");
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
+
+  // WP5P-2 option B: harness clock is 2026-06-01, so FYERS intraday
+  // availability starts 2025-06-01 (now - 365 days).
+  const FYERS_5M_START = Date.parse("2026-06-01T00:00:00.000Z") - 365 * DAY;
+
+  test("enforced availability: range entirely before FYERS window is DATE_LIMIT without a provider attempt", async () => {
+    const p = new FakeProvider("FYERS", []);
+    const h = harness([p]);
+    try {
+      const req = request({ interval: "5m", fromMs: Date.parse("2025-01-01T00:00:00Z"), toMs: Date.parse("2025-01-31T00:00:00Z") });
+      const chunk = await h.service.fetchChunk(req, { enforceAvailability: true });
+      expect(p.calls.length).toBe(0); // no HTTP attempt consumed
+      expect(chunk.providersTried).toEqual([]);
+      expect(chunk.providerOutcomes).toEqual([{ provider: "FYERS", outcome: "PERMANENT" }]);
+      expect(chunk.notes.length).toBe(1);
+      expect(chunk.notes[0]!.reasonCode).toBe("DATE_LIMIT");
+      expect(chunk.notes[0]!.rangeStartMs).toBe(req.fromMs);
+      expect(chunk.notes[0]!.rangeEndMs).toBe(req.toMs);
+      expect(chunk.unavailable[0]!.reasonCode).toBe("DATE_LIMIT");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("enforced availability: partial overlap clamps the provider request and notes the head", async () => {
+    const p = new FakeProvider("FYERS", []);
+    const h = harness([p]);
+    try {
+      const fromMs = Date.parse("2025-01-01T00:00:00Z");
+      const req = request({ interval: "5m", fromMs, toMs: Date.parse("2025-07-01T00:00:00Z") });
+      const chunk = await h.service.fetchChunk(req, { enforceAvailability: true });
+      expect(p.calls.length).toBe(1);
+      expect(p.calls[0]!.fromMs).toBe(FYERS_5M_START); // clamped to availability start
+      expect(chunk.notes.length).toBe(1);
+      expect(chunk.notes[0]!.rangeStartMs).toBe(fromMs);
+      expect(chunk.notes[0]!.rangeEndMs).toBe(FYERS_5M_START - 1);
+      expect(chunk.notes[0]!.reasonCode).toBe("DATE_LIMIT");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("availability is warn-only by default: interactive fetch attempts the provider unchanged", async () => {
+    const p = new FakeProvider("FYERS", []);
+    const h = harness([p]);
+    try {
+      const req = request({ interval: "5m", fromMs: Date.parse("2025-01-01T00:00:00Z"), toMs: Date.parse("2025-01-31T00:00:00Z") });
+      const chunk = await h.service.fetchChunk(req); // no enforceAvailability flag
+      expect(p.calls.length).toBe(1);
+      expect(p.calls[0]!.fromMs).toBe(req.fromMs);
+      expect(chunk.providersTried).toEqual(["FYERS"]);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("enforced availability: Upstox absolute intraday start (2022-01-01 IST) blocks earlier ranges", async () => {
+    const p = new FakeProvider("UPSTOX", []);
+    const h = harness([p]);
+    try {
+      const req = request({ interval: "5m", fromMs: Date.parse("2021-01-01T00:00:00Z"), toMs: Date.parse("2021-01-31T00:00:00Z") });
+      const chunk = await h.service.fetchChunk(req, { enforceAvailability: true });
+      expect(p.calls.length).toBe(0);
+      expect(chunk.providerOutcomes).toEqual([{ provider: "UPSTOX", outcome: "PERMANENT" }]);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
 });

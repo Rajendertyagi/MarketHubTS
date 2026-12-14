@@ -122,7 +122,7 @@ export interface RunnerCandleStore {
 }
 
 export interface RunnerHistoricalService {
-  fetchChunk(request: CandleRangeRequest, options?: { signal?: AbortSignal }): Promise<ChunkFetchOutcome>;
+  fetchChunk(request: CandleRangeRequest, options?: { signal?: AbortSignal; enforceAvailability?: boolean }): Promise<ChunkFetchOutcome>;
 }
 
 export interface HistoricalScheduleRunnerOptions {
@@ -337,7 +337,7 @@ export class HistoricalScheduleRunner {
       this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
       const chunkOutcome = await runWithRequestContext(
         job.kind === "BACKFILL" ? "BACKFILL" : "SCHEDULED",
-        () => this.opts.service.fetchChunk(request, { signal: controller.signal })
+        () => this.opts.service.fetchChunk(request, { signal: controller.signal, enforceAvailability: true })
       );
       // Extend the lease from the actual completion time, not the tick start,
       // and use that time for everything committed after the fetch.

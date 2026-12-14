@@ -194,6 +194,22 @@ describe("HistoricalScheduleRunner", () => {
     expect(h.calls[0]!.sessionEndMinutes).toBe(945);
   });
 
+  test("runner enforces availability on job fetches (WP5P-2 option B)", async () => {
+    const h = harness({ configs: [config({ scheduleJson: null })] });
+    h.jobs.enqueue({
+      runId: "run-avail", configId: null, canonicalId: CANON, interval: "5m", kind: "MANUAL_INCREMENTAL",
+      requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    let seenEnforce: boolean | undefined;
+    h.runner["opts"].service.fetchChunk = async (_req, opts) => {
+      seenEnforce = opts?.enforceAvailability;
+      return chunk();
+    };
+    await h.runner.runOnce(NOW);
+    expect(seenEnforce).toBe(true);
+  });
+
   test("a throwing onTick cannot skip the tick", async () => {
     const h = harness({ configs: [config({ scheduleJson: null })] });
     h.jobs.enqueue({

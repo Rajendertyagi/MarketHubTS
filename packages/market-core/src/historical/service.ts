@@ -7,6 +7,7 @@ import {
 import type { CatalogRepository } from "../types";
 import { assessGaps } from "./gaps";
 import { normalizeCandleStartMs } from "./candle-time";
+import { availabilityStartMs } from "./backfill";
 
 /** Structural seams — market-core never imports the database package. */
 export interface CandleStore {
@@ -147,7 +148,10 @@ export class HistoricalCandleService {
    * must persist. The scheduler commits this outcome atomically with its job
    * checkpoint; `fetchOnDemand` persists it immediately (same code path).
    */
-  async fetchChunk(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<ChunkFetchOutcome> {
+  async fetchChunk(
+    request: CandleRangeRequest,
+    options: { signal?: AbortSignal; enforceAvailability?: boolean } = {}
+  ): Promise<ChunkFetchOutcome> {
     const throwIfAborted = (): void => {
       if (options.signal?.aborted) throw Object.assign(new Error("Historical request aborted"), { name: "AbortError" });
     };
@@ -197,6 +201,29 @@ export class HistoricalCandleService {
         continue;
       }
 
+      // WP5P-2 option B (owner decision 2026-12-14): scheduled/backfill job
+      // fetches enforce documented provider availability at runtime. A range
+      // entirely before availability is authoritative DATE_LIMIT/PERMANENT
+      // without consuming a provider attempt (never DEFERRED: a fixed
+      // historical range can never become available later). Interactive
+      // on-demand fetches do not set the flag and stay warn-only.
+      let availabilityClampFromMs: number | null = null;
+      if (options.enforceAvailability) {
+        const start = availabilityStartMs(provider.id, request.interval, this.now());
+        if (start !== null && request.toMs < start) {
+          const detail = `Requested range ends before the documented ${provider.id} availability for ${request.interval} (from ${new Date(start).toISOString()}); not attempted`;
+          unavailable.push({
+            canonicalId: request.canonicalId, interval: request.interval,
+            fromMs: request.fromMs, toMs: request.toMs, provider: provider.id,
+            reasonCode: "DATE_LIMIT", detail
+          });
+          notes.push(this.toNote(request, provider.id, "DATE_LIMIT", detail));
+          providerOutcomes.push({ provider: provider.id, outcome: "PERMANENT" });
+          continue;
+        }
+        if (start !== null && request.fromMs < start) availabilityClampFromMs = start;
+      }
+
       let providerRequest = request;
       if (mappings !== null) {
         if (request.expired === true) {
@@ -234,6 +261,22 @@ export class HistoricalCandleService {
           }
           providerRequest = { ...request, nativeIdentifier: active.nativeIdentifier };
         }
+      }
+
+      if (availabilityClampFromMs !== null) {
+        // Partial overlap: fetch only the available remainder from this
+        // provider and record the unavailable head as evidence. Alternate
+        // providers are still tried for the head under their own windows.
+        const detail = `Requested range starts before the documented ${provider.id} availability for ${request.interval} (from ${new Date(availabilityClampFromMs).toISOString()}); earlier part not attempted`;
+        unavailable.push({
+          canonicalId: request.canonicalId, interval: request.interval,
+          fromMs: request.fromMs, toMs: availabilityClampFromMs - 1, provider: provider.id,
+          reasonCode: "DATE_LIMIT", detail
+        });
+        notes.push(this.toNote(
+          { ...request, toMs: availabilityClampFromMs - 1 }, provider.id, "DATE_LIMIT", detail
+        ));
+        providerRequest = { ...providerRequest, fromMs: availabilityClampFromMs };
       }
 
       providersTried.push(provider.id);

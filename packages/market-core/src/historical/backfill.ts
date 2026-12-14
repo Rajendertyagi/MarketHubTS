@@ -23,15 +23,17 @@ export interface ProviderAvailability {
  * Documented availability (official pages consulted 2026-12-13/14):
  * FYERS Standard active history is last ~1 year intraday and ~5 years daily;
  * Upstox V3 active history is available from Jan 2022 intraday and Jan 2000 daily.
- * These are availability hints for a warning only - the provider remains the
- * authority and any restriction is reported honestly at run time.
+ * Preview uses these as warnings only. Scheduled/backfill job fetches enforce
+ * them at runtime (owner decision WP5P-2 option B: clamp or DATE_LIMIT,
+ * never DEFERRED for fixed ranges); interactive on-demand fetches stay
+ * warn-only and the provider remains the authority there.
  */
 export const PROVIDER_HISTORY_AVAILABILITY: Record<ProviderId, ProviderAvailability> = {
   FYERS: { intradayYearsBack: 1, dailyYearsBack: 5 },
   UPSTOX: { intradayAbsoluteFrom: "2022-01-01", dailyAbsoluteFrom: "2000-01-01" }
 };
 
-function availabilityStartMs(provider: ProviderId, interval: string, nowMs: number): number | null {
+export function availabilityStartMs(provider: ProviderId, interval: string, nowMs: number): number | null {
   const a = PROVIDER_HISTORY_AVAILABILITY[provider];
   const intraday = interval !== "1D" && interval !== "1W" && interval !== "1M";
   if (intraday) {
