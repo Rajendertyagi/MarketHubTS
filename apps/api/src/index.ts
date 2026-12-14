@@ -507,10 +507,24 @@ async function main() {
   // Phase 3 worker: one app-owned loop over the durable job records. Scheduled
   // enqueue stays disabled until the owner enables the setting (Phase 4).
   const historicalJobRepo = new HistoricalSyncJobRepository(db.db, db.sqlite);
+  // Minimal structural view of the catalog for instrument-aware session profiles.
+  const catalogSessionSource = {
+    getInstrumentByCanonicalId: async (canonicalId: string) => {
+      const instrument = await catalog.getInstrumentByCanonicalId(canonicalId);
+      return instrument
+        ? {
+            segment: instrument.segment,
+            instrumentCategory: instrument.instrumentCategory,
+            ...(instrument.derivative ? { derivative: { expiryDate: instrument.derivative.expiryDate } } : {})
+          }
+        : null;
+    }
+  };
   historicalRunner = new HistoricalScheduleRunner({
     jobs: historicalJobRepo,
     configs: candleRepo,
     candles: candleRepo,
+    catalog: catalogSessionSource,
     service: historicalService,
     ownerId: `scheduler-${process.pid}`,
     scheduledEnqueueEnabled: () => appSettings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === "true",

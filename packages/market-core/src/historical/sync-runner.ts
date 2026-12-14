@@ -105,7 +105,8 @@ export interface RunnerConfigSource {
 export interface RunnerCatalogSource {
   getInstrumentByCanonicalId(canonicalId: string): Promise<{
     segment?: string;
-    derivative?: { expiryDate?: string } | null;
+    instrumentCategory?: string;
+    derivative?: { expiryDate?: string | null };
   } | null>;
 }
 
@@ -290,7 +291,7 @@ export class HistoricalScheduleRunner {
           // instead of re-fetching the same first chunk.
           if (job.nextFromMs !== null && job.nextFromMs > 0) {
             fromMs = job.nextFromMs;
-            toMs = lastCompletedCandleStart(nowMs, interval);
+            toMs = lastCompletedCandleStart(nowMs, interval, session);
             if (fromMs > toMs) {
               this.finish(job, now, "SUCCEEDED");
               return { action: "executed", runId: job.runId, outcome: "EMPTY_COMPLETED_RANGE" };
@@ -510,7 +511,7 @@ export class HistoricalScheduleRunner {
    */
   private async sessionProfileFor(canonicalId: string, interval: CandleInterval, nowMs: number): Promise<SessionProfile> {
     if (intervalStepMs(interval) === null) return CASH_SESSION; // period classes unaffected
-    let instrument: { segment?: string; derivative?: { expiryDate?: string } | null } | null = null;
+    let instrument: { segment?: string; instrumentCategory?: string; derivative?: { expiryDate?: string | null } } | null = null;
     if (this.opts.catalog) {
       try {
         instrument = await this.opts.catalog.getInstrumentByCanonicalId(canonicalId);
@@ -521,8 +522,11 @@ export class HistoricalScheduleRunner {
     if (!instrument) return CASH_SESSION;
     const isDerivative = Boolean(instrument.derivative) || instrument.segment === "FO";
     if (!isDerivative) return CASH_SESSION;
+    // Only EXPIRING INDEX derivatives keep the 15:30 close; other derivatives
+    // (incl. stock derivatives) follow the 15:45 F&O session.
+    const isIndexDerivative = instrument.instrumentCategory?.startsWith("INDEX") ?? false;
     const expiringToday = instrument.derivative?.expiryDate === istDateString(nowMs);
-    return expiringToday ? EXPIRING_INDEX_DERIVATIVE_SESSION : FNO_SESSION;
+    return expiringToday && isIndexDerivative ? EXPIRING_INDEX_DERIVATIVE_SESSION : FNO_SESSION;
   }
 
   private latestStoredMs(canonicalId: string, interval: CandleInterval): number | null {

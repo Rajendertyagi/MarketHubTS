@@ -163,14 +163,30 @@ describe("HistoricalScheduleRunner", () => {
   });
 
   test("catalog-derived session profile is sent with the request", async () => {
-    const h = harness({ catalog: { getInstrumentByCanonicalId: async () => ({ segment: "FO", derivative: { expiryDate: "2026-12-14" } }) } });
+    const h = harness({ catalog: { getInstrumentByCanonicalId: async () => ({ segment: "FO", instrumentCategory: "INDEX_OPTION", derivative: { expiryDate: "2026-12-14" } }) } });
     h.clock.now = Date.parse("2026-12-14T15:50:00+05:30");
     await h.runner.runOnce(h.clock.now);
-    expect(h.calls[0]!.sessionEndMinutes).toBe(930); // expiring today
-    const h2 = harness({ catalog: { getInstrumentByCanonicalId: async () => ({ segment: "FO", derivative: { expiryDate: "2026-12-17" } }) } });
+    expect(h.calls[0]!.sessionEndMinutes).toBe(930); // expiring INDEX derivative
+    const h2 = harness({ catalog: { getInstrumentByCanonicalId: async () => ({ segment: "FO", instrumentCategory: "INDEX_OPTION", derivative: { expiryDate: "2026-12-17" } }) } });
     h2.clock.now = Date.parse("2026-12-14T15:50:00+05:30");
     await h2.runner.runOnce(h2.clock.now);
     expect(h2.calls[0]!.sessionEndMinutes).toBe(945); // non-expiring derivatives
+    const h3 = harness({ catalog: { getInstrumentByCanonicalId: async () => ({ segment: "FO", instrumentCategory: "STOCK_OPTION", derivative: { expiryDate: "2026-12-14" } }) } });
+    h3.clock.now = Date.parse("2026-12-14T15:50:00+05:30");
+    await h3.runner.runOnce(h3.clock.now);
+    expect(h3.calls[0]!.sessionEndMinutes).toBe(945); // expiring STOCK derivative is not the index exception
+  });
+
+  test("a throwing onTick cannot skip the tick", async () => {
+    const h = harness({ configs: [config({ scheduleJson: null })] });
+    h.jobs.enqueue({
+      runId: "run-tick", configId: null, canonicalId: CANON, interval: "5m", kind: "MANUAL_INCREMENTAL",
+      requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),
+      now: new Date(NOW)
+    });
+    h.runner["opts"].onTick = () => { throw new Error("prune failed"); };
+    await h.runner.runOnce(NOW);
+    expect(h.jobs.rows[0]!.status).toBe("SUCCEEDED"); // claim/execute still ran
   });
 
   test("onTick runs once per tick (gate flush / job prune hook)", async () => {
@@ -495,6 +511,21 @@ describe("HistoricalScheduleRunner", () => {
     expect(job.pauseReason).toBe("RATE_LIMITED");
     expect(job.nextFromMs).toBe(job.requestedFromMs); // zero-data chunk never advances
     expect(job.consecutiveEmpty).toBe(0);
+
+    // Precedence: AUTH and TRANSIENT outrank DEFERRED.
+    const h3 = harness();
+    h3.runner["opts"].service.fetchChunk = async () => chunk({
+      providerOutcomes: [{ provider: "FYERS", outcome: "AUTH" }, { provider: "UPSTOX", outcome: "DEFERRED" }],
+      authRequired: true
+    });
+    await h3.runner.runOnce(NOW);
+    expect(h3.jobs.rows[0]!.pauseReason).toBe("AUTH_REQUIRED");
+    const h4 = harness();
+    h4.runner["opts"].service.fetchChunk = async () => chunk({
+      providerOutcomes: [{ provider: "FYERS", outcome: "TRANSIENT" }, { provider: "UPSTOX", outcome: "DEFERRED" }]
+    });
+    await h4.runner.runOnce(NOW);
+    expect(h4.jobs.rows[0]!.pauseReason).toBe("PROVIDER_UNAVAILABLE");
   });
 
   test("write-coordinator busy (typed code) pauses retryably without checkpointing", async () => {

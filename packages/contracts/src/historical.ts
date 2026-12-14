@@ -89,7 +89,7 @@ export const candleRangeRequestSchema = z.object({
   provider: providerIdSchema.optional(),
   nativeIdentifier: z.string().optional(),
   expired: z.boolean().optional(),
-  sessionEndMinutes: z.number().int().min(555).max(945).optional()
+  sessionEndMinutes: z.number().int().min(930).max(945).optional()
 });
 
 /** Basis of a gap assessment. M5 never asserts confirmed missing candles. */

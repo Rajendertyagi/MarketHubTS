@@ -86,7 +86,8 @@ function candleStartMs(ms: number, interval: string, sessionEndMinutes?: number)
   if (duration === null && interval !== "1M" && interval !== "1W" && interval !== "1D") return null;
   const session = {
     openMinutes: IST_SESSION_OPEN_MINUTES,
-    endMinutes: sessionEndMinutes ?? CASH_SESSION.endMinutes
+    // Trusted hint is still clamped to the known closes (cash/expiring, F&O).
+    endMinutes: Math.min(Math.max(sessionEndMinutes ?? CASH_SESSION.endMinutes, 930), 945)
   };
   return containingCandleStart(ms, interval as import("@markethub/contracts").CandleInterval, session);
 }

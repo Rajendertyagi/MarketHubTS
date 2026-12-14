@@ -235,6 +235,8 @@ describe("production composition invariants (source-level, exact index.ts)", () 
     expect(indexSource).toContain("historicalRunner.start();");
     expect(indexSource).toContain("await historicalRunner.stop();");
     expect(indexSource).toContain("scheduledEnqueueEnabled: () => appSettings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === \"true\"");
+    // The instrument-aware session profile requires the catalog at the production root.
+    expect(indexSource).toMatch(/candles: candleRepo,\r?\n\s+catalog: catalogSessionSource,\r?\n\s+service: historicalService,/);
     expect(indexSource).not.toContain('createM5ReadServices({ mode: "locked", catalog })');
   });
 
