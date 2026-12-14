@@ -300,7 +300,8 @@ describe("HistoricalSyncJobRepository", () => {
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
   });
 
-  test("additive 0015 upgrade applies cleanly to an existing 0014 database", async () => {    const dir = mkdtempSync(join(tmpdir(), "mh-jobs-upgrade-"));
+  test("additive 0015 upgrade applies cleanly to an existing 0014 database", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-jobs-upgrade-"));
     const oldMigrations = join(dir, "migrations-0014");
     const path = join(dir, "upgrade.sqlite");
     try {
