@@ -4,14 +4,15 @@ import {
   istDateString, parseIstDateRange
 } from "@markethub/contracts";
 import type {
-  CandleGap, CandleInterval, CandleRangeNote, HistoricalCandle, HistoricalJobStatus, HistoricalSyncConfig,
-  HistoricalSyncJobView, RetentionDataClass, RetentionSettingsView
+  CandleGap, CandleInterval, CandleRangeNote, HistoricalCandle, HistoricalJobStatus, HistoricalSchedulerStatus,
+  HistoricalSyncConfig, HistoricalSyncJobView, RetentionDataClass, RetentionSettingsView
 } from "@markethub/contracts";
 import {
   buildBackfillRequest, cancelHistoricalJob, createSyncConfig, deleteSyncConfig, fetchCachedCandles, fetchCoverage,
-  fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSyncConfigs, HistoricalHttpError,
-  parseScheduleMinutes, previewBackfill, resumeHistoricalJob, runRetentionCleanup, sanitizeJobError,
-  saveRetention, saveSyncConfig, scheduleJsonFromMinutes, scheduleMinutesOf, startBackfill,
+  fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSchedulerStatus, fetchSyncConfigs,
+  HistoricalHttpError, parseScheduleMinutes, previewBackfill, resetSchedulerBudget, resumeHistoricalJob,
+  runRetentionCleanup, sanitizeJobError, saveRetention, saveSchedulerSettings, saveSyncConfig,
+  scheduleJsonFromMinutes, scheduleMinutesOf, startBackfill,
   type BackfillPreview, type FetchOnDemandResult
 } from "../lib/historical";
 import {
@@ -199,6 +200,10 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
   const [scheduleErrors, setScheduleErrors] = useState<Record<string, string>>({});
   const [backfillPreview, setBackfillPreview] = useState<BackfillPreview | null>(null);
   const [backfillBusy, setBackfillBusy] = useState(false);
+  const [schedulerStatus, setSchedulerStatus] = useState<HistoricalSchedulerStatus | null>(null);
+  const [schedulerLoading, setSchedulerLoading] = useState(false);
+  const [schedulerError, setSchedulerError] = useState<string | null>(null);
+  const [schedulerBusy, setSchedulerBusy] = useState(false);
 
   const loadConfigs = () => {
     void fetchSyncConfigs().then(setConfigs).catch((cause) => setError(toError(cause)));
@@ -222,8 +227,45 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     setJobsError(null);
     void fetchHistoricalJobs().then(setJobs).catch((cause) => setJobsError(toError(cause))).finally(() => setJobsLoading(false));
   };
+  const loadScheduler = () => {
+    setSchedulerLoading(true);
+    setSchedulerError(null);
+    void fetchSchedulerStatus().then(setSchedulerStatus).catch((cause) => setSchedulerError(toError(cause))).finally(() => setSchedulerLoading(false));
+  };
 
-  useEffect(() => { loadConfigs(); loadRetention(); loadJobs(); }, []);
+  // The scheduler switch is an enqueue gate only (default OFF): toggling it
+  // never cancels already-queued scheduled jobs.
+  const toggleScheduler = async () => {
+    if (!schedulerStatus || schedulerBusy) return;
+    setSchedulerBusy(true);
+    setSchedulerError(null);
+    try {
+      await saveSchedulerSettings(!schedulerStatus.enabled);
+      loadScheduler();
+      loadJobs();
+    } catch (cause) {
+      setSchedulerError(toError(cause));
+    } finally {
+      setSchedulerBusy(false);
+    }
+  };
+
+  const resetBudget = async () => {
+    if (schedulerBusy) return;
+    setSchedulerBusy(true);
+    setSchedulerError(null);
+    try {
+      const reset = await resetSchedulerBudget();
+      setMessage(`Gate state reset for ${reset.providers.join(", ")} (${reset.istDate}).`);
+      loadScheduler();
+    } catch (cause) {
+      setSchedulerError(toError(cause));
+    } finally {
+      setSchedulerBusy(false);
+    }
+  };
+
+  useEffect(() => { loadConfigs(); loadRetention(); loadJobs(); loadScheduler(); }, []);
 
   // M6-C: prefill the historical query from an activity result reference.
   // Date inputs are India-local calendar dates, so convert with istDateString
@@ -631,6 +673,51 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
             );
           })}
         </ul>
+      </div>
+
+      <div className="mt-5 border-t border-slate-800 pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-sm font-semibold text-slate-200">Historical scheduler</h4>
+          <button type="button" className={button} onClick={loadScheduler} disabled={schedulerLoading}>Refresh scheduler</button>
+        </div>
+        {schedulerLoading && <p className="mt-1 text-xs text-slate-400" role="status">Loading scheduler…</p>}
+        {schedulerError && <p className="mt-1 text-xs text-amber-300" role="alert">{schedulerError}</p>}
+        {schedulerStatus && (
+          <div className="mt-2">
+            <p className="text-xs text-slate-300">
+              Scheduled enqueue: {schedulerStatus.enabled ? "ON" : "OFF (default)"}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">
+              This switch gates new scheduled enqueues only. It does not cancel already-queued
+              scheduled jobs and is not a kill switch.
+            </p>
+            <p className="mt-1 text-xs text-slate-400">
+              Jobs by status: {Object.entries(schedulerStatus.jobsByStatus).length === 0
+                ? "none"
+                : Object.entries(schedulerStatus.jobsByStatus).map(([status, count]) => `${status} ${count}`).join(" · ")}
+            </p>
+            <p className="mt-1 text-xs text-slate-400">
+              Backfill cap remaining today: {Object.entries(schedulerStatus.backfillCap.remainingByProvider).length === 0
+                ? "—"
+                : Object.entries(schedulerStatus.backfillCap.remainingByProvider).map(([provider, remaining]) => `${provider} ${remaining}`).join(" · ")}
+            </p>
+            {!schedulerStatus.stateValid && (
+              <p className="mt-1 text-xs text-amber-300" role="alert">
+                Persisted rate-gate state is corrupt; scheduled fetches fail closed until it is reset.
+              </p>
+            )}
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" className={button} onClick={() => void toggleScheduler()} disabled={schedulerBusy}>
+                {schedulerStatus.enabled ? "Disable scheduled enqueue" : "Enable scheduled enqueue"}
+              </button>
+              {!schedulerStatus.stateValid && (
+                <button type="button" className={button} onClick={() => void resetBudget()} disabled={schedulerBusy}>
+                  Reset corrupt gate state
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="mt-5 border-t border-slate-800 pt-4">

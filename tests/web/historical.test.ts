@@ -13,10 +13,10 @@ import {
 } from "../../packages/contracts/src/index";
 import {
   buildBackfillRequest, cancelHistoricalJob, deleteSyncConfig, fetchCachedCandles, fetchCoverage,
-  fetchHistoricalJob, fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSyncConfigs,
-  HistoricalHttpError, parseScheduleMinutes, previewBackfill, resumeHistoricalJob, runRetentionCleanup,
-  sanitizeJobError, saveRetention, saveSyncConfig, scheduleJsonFromMinutes, scheduleMinutesOf,
-  startBackfill
+  fetchHistoricalJob, fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSchedulerStatus,
+  fetchSyncConfigs, HistoricalHttpError, parseScheduleMinutes, previewBackfill, resetSchedulerBudget,
+  resumeHistoricalJob, runRetentionCleanup, sanitizeJobError, saveRetention, saveSchedulerSettings,
+  saveSyncConfig, scheduleJsonFromMinutes, scheduleMinutesOf, startBackfill
 } from "../../apps/web/src/lib/historical";
 import {
   draftFromView, parseRetentionDraft, retentionSaveDecision, retentionStatusInfo,
@@ -861,5 +861,61 @@ describe("Phase 3 WP 3c — schedule view and panel actions", () => {
     expect(startButton).toContain('disabled=""');
     expect(html).toContain("Historical jobs");
     expect(html).toContain("Refresh jobs");
+  });
+});
+
+describe("WP5P-3 — scheduler client and panel section", () => {
+  const status = {
+    enabled: false,
+    jobsByStatus: { QUEUED: 2, SUCCEEDED: 5 },
+    stateValid: true,
+    backfillCap: { remainingByProvider: { FYERS: 480, UPSTOX: 100 } }
+  };
+
+  test("fetchSchedulerStatus parses the shared status schema", async () => {
+    let seenUrl = "";
+    fakeFetch((url) => { seenUrl = url; return { status: 200, body: status }; });
+    const result = await fetchSchedulerStatus();
+    expect(seenUrl).toBe("/api/historical/scheduler");
+    expect(result.enabled).toBe(false); // default OFF preserved from server
+    expect(result.jobsByStatus).toEqual({ QUEUED: 2, SUCCEEDED: 5 });
+    expect(result.backfillCap.remainingByProvider.FYERS).toBe(480);
+  });
+
+  test("malformed scheduler status payloads are rejected", async () => {
+    fakeFetch(() => ({ status: 200, body: { enabled: "yes" } }));
+    await expect(fetchSchedulerStatus()).rejects.toBeInstanceOf(HistoricalHttpError);
+  });
+
+  test("saveSchedulerSettings PUTs the strict {enabled} body and parses the reply", async () => {
+    let seenMethod = "";
+    let seenBody = "";
+    fakeFetch((_url, init) => {
+      seenMethod = String(init?.method);
+      seenBody = String(init?.body ?? "");
+      return { status: 200, body: { enabled: true } };
+    });
+    const saved = await saveSchedulerSettings(true);
+    expect(seenMethod).toBe("PUT");
+    expect(JSON.parse(seenBody)).toEqual({ enabled: true });
+    expect(saved.enabled).toBe(true);
+  });
+
+  test("resetSchedulerBudget posts and parses; a 409 refusal surfaces honestly", async () => {
+    fakeFetch(() => ({ status: 200, body: { reset: true, providers: ["FYERS"], istDate: "2026-12-14" } }));
+    expect(await resetSchedulerBudget()).toEqual({ providers: ["FYERS"], istDate: "2026-12-14" });
+
+    fakeFetch(() => ({ status: 409, body: { error: "invalid_request", message: "No corrupt gate state to reset" } }));
+    await expect(resetSchedulerBudget()).rejects.toMatchObject({ message: "No corrupt gate state to reset" });
+  });
+
+  test("panel renders the scheduler section with the enqueue-gate copy in source", () => {
+    const html = renderToStaticMarkup(createElement(HistoricalPanel, {}));
+    expect(html).toContain("Historical scheduler");
+    expect(html).toContain("Refresh scheduler");
+    const source = readFileSync(new URL("../../apps/web/src/components/HistoricalPanel.tsx", import.meta.url), "utf8");
+    expect(source).toContain("does not cancel already-queued");
+    expect(source).toContain("not a kill switch");
+    expect(source).toContain("OFF (default)");
   });
 });

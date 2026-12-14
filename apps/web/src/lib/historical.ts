@@ -4,6 +4,8 @@ import {
   candleRangeNoteSchema,
   historicalCandleSchema,
   historicalScheduleSchema,
+  historicalSchedulerSettingsSchema,
+  historicalSchedulerStatusSchema,
   historicalSyncConfigSchema,
   historicalSyncJobViewSchema,
   parseHistoricalSchedule,
@@ -18,6 +20,8 @@ import {
   type CandleRangeRequest,
   type DataUnavailableReport,
   type HistoricalCandle,
+  type HistoricalSchedulerSettings,
+  type HistoricalSchedulerStatus,
   type HistoricalSyncConfig,
   type HistoricalSyncJobView,
   type RetentionCleanupResult,
@@ -394,6 +398,55 @@ export async function cancelHistoricalJob(runId: string): Promise<HistoricalSync
 
 export async function resumeHistoricalJob(runId: string): Promise<HistoricalSyncJobView> {
   return controlHistoricalJob(runId, "resume");
+}
+
+// --- Scheduler operational surface (WP5P-3) ---
+
+export async function fetchSchedulerStatus(): Promise<HistoricalSchedulerStatus> {
+  const response = await fetch("/api/historical/scheduler", { headers: { Accept: "application/json" } });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const parsed = historicalSchedulerStatusSchema.safeParse(payload);
+  if (!parsed.success) throw new HistoricalHttpError("internal", "Invalid scheduler status payload");
+  return parsed.data;
+}
+
+/**
+ * Persist the scheduled-enqueue switch. This is an enqueue gate only: it
+ * never cancels already-queued scheduled jobs (not a kill switch).
+ */
+export async function saveSchedulerSettings(enabled: boolean): Promise<HistoricalSchedulerSettings> {
+  const settings: HistoricalSchedulerSettings = { enabled };
+  const response = await fetch("/api/historical/scheduler", {
+    method: "PUT",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(settings)
+  });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const parsed = historicalSchedulerSettingsSchema.safeParse(payload);
+  if (!parsed.success) throw new HistoricalHttpError("internal", "Invalid scheduler settings payload");
+  return parsed.data;
+}
+
+export interface SchedulerBudgetReset {
+  providers: string[];
+  istDate: string;
+}
+
+/** Recovery for corrupt gate state only; the server refuses (409) when valid. */
+export async function resetSchedulerBudget(): Promise<SchedulerBudgetReset> {
+  const response = await fetch("/api/historical/scheduler/reset-budget", {
+    method: "POST",
+    headers: { Accept: "application/json" }
+  });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const p = payload as { reset?: unknown; providers?: unknown; istDate?: unknown };
+  if (p.reset !== true || !Array.isArray(p.providers) || p.providers.some((v) => typeof v !== "string") || typeof p.istDate !== "string") {
+    throw new HistoricalHttpError("internal", "Invalid scheduler budget reset payload");
+  }
+  return { providers: p.providers as string[], istDate: p.istDate };
 }
 
 export type ScheduleMinutesParse =
