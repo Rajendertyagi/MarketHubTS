@@ -225,8 +225,12 @@ describe("HistoricalSyncJobRepository", () => {
       expect(row.status).toBe("INTERRUPTED");
       expect(row.nextFromMs).toBe(a.requestedFromMs + 100);
       expect(row.lastErrorCode).toBe("LEASE_EXPIRED");
-      // INTERRUPTED is resumable by explicit action only.
+      // INTERRUPTED is resumable by explicit action only; resume clears the
+      // terminal marker and any pending cancel request.
       expect(repo.resume(a.runId, T0)).toBe(true);
+      const resumed = repo.get(a.runId)!;
+      expect(resumed.finishedAt).toBeNull();
+      expect(resumed.cancelRequestedAtMs).toBeNull();
       expect(repo.claimDue({ owner: "w2", now: T0 })?.runId).toBe(a.runId);
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
   });
@@ -260,6 +264,8 @@ describe("HistoricalSyncJobRepository", () => {
       const base = a.requestedFromMs;
       expect(repo.checkpoint({ runId: a.runId, owner: "w", now: T0, nextFromMs: base + 5000, outcome: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } })).toBe(true);
       expect(repo.checkpoint({ runId: a.runId, owner: "w", now: T0, nextFromMs: base + 4000, outcome: { inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 } })).toBe(false);
+      // Equal cursor = no progress: an exact replay must not double-count.
+      expect(repo.checkpoint({ runId: a.runId, owner: "w", now: T0, nextFromMs: base + 5000, outcome: { inserted: 3, unchanged: 0, conflicts: 0, refreshed: 0 } })).toBe(false);
       expect(repo.get(a.runId)!.nextFromMs).toBe(base + 5000);
       expect(repo.get(a.runId)!.candlesInserted).toBe(0); // rejected update changed nothing
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }

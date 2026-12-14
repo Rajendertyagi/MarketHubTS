@@ -272,7 +272,7 @@ export class HistoricalSyncJobRepository {
          unavailable_json = COALESCE(?, unavailable_json),
          updated_at = ?
        WHERE run_id = ? AND lease_owner = ? AND status = 'RUNNING'
-         AND (next_from_ms IS NULL OR ? >= next_from_ms)`
+         AND (next_from_ms IS NULL OR ? > next_from_ms)`
     ).run(
       input.nextFromMs, o.inserted, o.unchanged, o.conflicts, o.refreshed,
       input.providerRequests ?? 0,
@@ -323,7 +323,8 @@ export class HistoricalSyncJobRepository {
           .run(now.getTime(), nowIso, runId);
       } else {
         this.sqlite.query(
-          `UPDATE historical_sync_jobs SET cancel_requested_at_ms = ?, status = 'CANCELLED', finished_at = ?, updated_at = ?
+          `UPDATE historical_sync_jobs SET cancel_requested_at_ms = ?, status = 'CANCELLED', pause_reason = NULL,
+             next_attempt_at_ms = NULL, finished_at = ?, updated_at = ?
            WHERE run_id = ?`
         ).run(now.getTime(), nowIso, nowIso, runId);
       }
@@ -338,12 +339,14 @@ export class HistoricalSyncJobRepository {
   /**
    * Explicit owner/runner resume for a parked or interrupted job: PAUSED or
    * INTERRUPTED becomes QUEUED with its cursor intact (the only path that can
-   * un-park an owner-gated pause).
+   * un-park an owner-gated pause). An explicit resume is an owner intent, so it
+   * also clears a pending cancellation request.
    */
   resume(runId: string, now: Date): boolean {
     const result = this.sqlite.query(
       `UPDATE historical_sync_jobs SET status = 'QUEUED', next_attempt_at_ms = NULL, pause_reason = NULL,
-         finished_at = NULL, lease_owner = NULL, lease_expires_at_ms = NULL, heartbeat_at_ms = NULL, updated_at = ?
+         cancel_requested_at_ms = NULL, finished_at = NULL, lease_owner = NULL, lease_expires_at_ms = NULL,
+         heartbeat_at_ms = NULL, updated_at = ?
        WHERE run_id = ? AND status IN ('PAUSED','INTERRUPTED')`
     ).run(now.toISOString(), runId) as { changes: number };
     return result.changes > 0;
