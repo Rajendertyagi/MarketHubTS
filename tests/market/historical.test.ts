@@ -210,6 +210,24 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  test("abort stops the provider loop and is not reported as a provider error", async () => {
+    const controller = new AbortController();
+    let secondCalls = 0;
+    const aborting: HistoricalProvider = {
+      id: "FYERS",
+      async fetchCandles() { controller.abort(); return { candles: [] }; }
+    };
+    const second: HistoricalProvider = {
+      id: "UPSTOX",
+      async fetchCandles() { secondCalls++; return { candles: [] }; }
+    };
+    const h = harness([aborting, second]);
+    try {
+      await expect(h.service.fetchOnDemand(request(), { signal: controller.signal })).rejects.toThrow(/abort/i);
+      expect(secondCalls).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("alternate provider fills a gap; original UNAVAILABLE note retained; no overwrite", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");

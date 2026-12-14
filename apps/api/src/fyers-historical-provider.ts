@@ -187,7 +187,7 @@ export class FyersHistoricalProvider implements HistoricalProvider {
     this.now = options.now ?? (() => Date.now());
   }
 
-  async fetchCandles(request: CandleRangeRequest): Promise<HistoricalFetchOutcome> {
+  async fetchCandles(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<HistoricalFetchOutcome> {
     // Request-time credential retrieval (§7.2.1): never freeze a token in a
     // constructor. The settings/credential stores are the single source of
     // truth for the current values. Read all three for this request so the
@@ -256,7 +256,7 @@ export class FyersHistoricalProvider implements HistoricalProvider {
         now: this.now,
         cooldown: this.cooldown
       });
-      return adapter.fetchCandles(request);
+      return adapter.fetchCandles(request, options);
     }
 
     if (this.cachedAdapter === null || this.cachedToken !== token) {
@@ -276,7 +276,7 @@ export class FyersHistoricalProvider implements HistoricalProvider {
     // cooldown/error classification, parsing, provenance) remains the
     // adapter's single responsibility. Per-request window limits are not
     // enforced locally; chunking/window enforcement is caller/G4 responsibility.
-    return this.cachedAdapter.fetchCandles(request);
+    return this.cachedAdapter.fetchCandles(request, options);
   }
 
   /**

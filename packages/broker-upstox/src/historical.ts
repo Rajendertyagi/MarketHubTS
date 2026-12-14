@@ -193,7 +193,11 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
 
   getCooldown(): UpstoxCooldown { return { ...this.cooldown }; }
 
-  async fetchCandles(request: CandleRangeRequest): Promise<HistoricalFetchOutcome> {
+  async fetchCandles(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<HistoricalFetchOutcome> {
+    const throwIfAborted = (): void => {
+      if (options.signal?.aborted) throw Object.assign(new Error("Historical request aborted"), { name: "AbortError" });
+    };
+    throwIfAborted();
     const blocked = this.cooldown.notBeforeMs !== null && this.now() < this.cooldown.notBeforeMs;
     if (blocked) throw new Error("UPSTOX_HISTORICAL_COOLDOWN");
 
@@ -211,9 +215,10 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     const chunkCandles: HistoricalCandle[][] = [];
 
     for (const chunk of chunks) {
+      throwIfAborted();
       const chunkBlocked = this.cooldown.notBeforeMs !== null && this.now() < this.cooldown.notBeforeMs;
       if (chunkBlocked) throw new Error("UPSTOX_HISTORICAL_COOLDOWN");
-      const candles = await this.fetchSingleChunk(request, chunk.fromMs, chunk.toMs, native, expiredToken, mapped);
+      const candles = await this.fetchSingleChunk(request, chunk.fromMs, chunk.toMs, native, expiredToken, mapped, options.signal);
       chunkCandles.push(candles);
     }
 
@@ -226,7 +231,8 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     toMs: number,
     native: string,
     expiredToken: string | null,
-    mapped: { unit: string; value: string } | null
+    mapped: { unit: string; value: string } | null,
+    signal?: AbortSignal
   ): Promise<HistoricalCandle[]> {
     const to = datePart(toMs);
     const from = datePart(fromMs);
@@ -237,9 +243,9 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     const response = await fetchWithRetry(
       (u, init, t) => this.fetchImpl(u, init, t),
       url,
-      { headers: { Accept: "application/json", Authorization: `Bearer ${this.options.token}` } },
+      { headers: { Accept: "application/json", Authorization: `Bearer ${this.options.token}` }, ...(signal ? { signal } : {}) },
       this.timeoutMs,
-      { now: this.now }
+      { now: this.now, ...(signal ? { signal } : {}) }
     );
 
     if (response.status === 429 || response.status === 503) {

@@ -205,7 +205,11 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
     return snapshotFyersRestCooldown(this.cooldown);
   }
 
-  async fetchCandles(request: CandleRangeRequest): Promise<HistoricalFetchOutcome> {
+  async fetchCandles(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<HistoricalFetchOutcome> {
+    const throwIfAborted = (): void => {
+      if (options.signal?.aborted) throw Object.assign(new Error("Historical request aborted"), { name: "AbortError" });
+    };
+    throwIfAborted();
     const blocked = fyersBlockReason(this.cooldown, this.now());
     if (blocked === "ACCOUNT_BLOCK") throw new Error("FYERS_ACCOUNT_BLOCK");
     if (blocked === "DATA_API_COOLDOWN") throw new Error("FYERS_DATA_API_COOLDOWN");
@@ -225,11 +229,12 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
     let allNoData = true;
 
     for (const chunk of chunks) {
+      throwIfAborted();
       const chunkBlocked = fyersBlockReason(this.cooldown, this.now());
       if (chunkBlocked === "ACCOUNT_BLOCK") throw new Error("FYERS_ACCOUNT_BLOCK");
       if (chunkBlocked === "DATA_API_COOLDOWN") throw new Error("FYERS_DATA_API_COOLDOWN");
 
-      const outcome = await this.fetchSingleChunk(request, chunk.fromMs, chunk.toMs, native, resolution);
+      const outcome = await this.fetchSingleChunk(request, chunk.fromMs, chunk.toMs, native, resolution, options.signal);
       chunkCandles.push(outcome.candles);
       if (outcome.noData !== true) allNoData = false;
     }
@@ -243,7 +248,8 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
     fromMs: number,
     toMs: number,
     native: string,
-    resolution: string
+    resolution: string,
+    signal?: AbortSignal
   ): Promise<HistoricalFetchOutcome> {
     const path = request.expired ? "/history/fno/expired/historical-data" : "/history";
     const params = new URLSearchParams({
@@ -268,10 +274,11 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
       `${DATA_BASE}${path}?${params.toString()}`,
       {
         method: "GET",
-        headers: { Accept: "application/json", Authorization: this.options.token }
+        headers: { Accept: "application/json", Authorization: this.options.token },
+        ...(signal ? { signal } : {})
       },
       this.timeoutMs,
-      { now: this.now }
+      { now: this.now, ...(signal ? { signal } : {}) }
     );
 
     if (response.status === 429 || response.status === 503) {

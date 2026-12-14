@@ -31,7 +31,7 @@ export interface HistoricalFetchOutcome {
 /** Provider seam implemented by broker adapters; no apps/api imports. */
 export interface HistoricalProvider {
   readonly id: ProviderId;
-  fetchCandles(request: CandleRangeRequest): Promise<HistoricalFetchOutcome>;
+  fetchCandles(request: CandleRangeRequest, options?: { signal?: AbortSignal }): Promise<HistoricalFetchOutcome>;
 }
 
 export interface HistoricalServiceOptions {
@@ -117,7 +117,11 @@ export class HistoricalCandleService {
    * historical_sync_configs. Successful candles may be cached; provider
    * restrictions are reported, never fabricated into candles.
    */
-  async fetchOnDemand(request: CandleRangeRequest): Promise<HistoricalFetchResult> {
+  async fetchOnDemand(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<HistoricalFetchResult> {
+    const throwIfAborted = (): void => {
+      if (options.signal?.aborted) throw Object.assign(new Error("Historical request aborted"), { name: "AbortError" });
+    };
+    throwIfAborted();
     const providers = this.selectProviders(request);
     const providersTried: ProviderId[] = [];
     const unavailable: DataUnavailableReport[] = [];
@@ -139,6 +143,7 @@ export class HistoricalCandleService {
     }
 
     for (const provider of providers) {
+      throwIfAborted(); // cancellation is checked between providers
       // Authoritative UNAVAILABLE notes are permanent: do not retry the same
       // provider for a range it already reported as permanently unavailable
       // (no config/entitlement-change signal exists in M5). Skip only when a
@@ -194,7 +199,8 @@ export class HistoricalCandleService {
 
       providersTried.push(provider.id);
       try {
-        const outcome = await provider.fetchCandles(providerRequest);
+        const outcome = await provider.fetchCandles(providerRequest, options);
+        throwIfAborted();
         // Canonicalize period-class candle starts (exchange-local) before any
         // filtering/persistence: providers disagree on daily/weekly/monthly
         // timestamp conventions for the same IST trading date. Dedupe by
@@ -240,6 +246,9 @@ export class HistoricalCandleService {
           this.options.candles.addRangeNote(this.toNote(request, provider.id, "NO_DATA", report.detail));
         }
       } catch (error) {
+        // Cancellation is not a provider failure: never classify it as
+        // REQUEST_ERROR or continue to the next provider.
+        if (options.signal?.aborted || (error as Error | null)?.name === "AbortError") throw error;
         const report = this.toUnavailable(request, provider.id, error);
         if (report) {
           unavailable.push(report);
@@ -277,7 +286,7 @@ export class HistoricalCandleService {
   }
 
   /** User-configured synchronization reads the saved config; on-demand does not. */
-  async runSync(config: HistoricalSyncConfig): Promise<HistoricalFetchResult> {
+  async runSync(config: HistoricalSyncConfig, options: { signal?: AbortSignal } = {}): Promise<HistoricalFetchResult> {
     // G0-C #22: background work skips (never queues, never claims success) when
     // the refresh owns the write permit. The scheduler retries on its next tick.
     if (this.options.writeGuard?.assertWritable("B") === "SKIP") {
@@ -327,7 +336,7 @@ export class HistoricalCandleService {
       canonicalId: config.canonicalId, interval: config.interval, fromMs, toMs,
       ...(preferredProvider ? { provider: preferredProvider } : {})
     };
-    return this.fetchOnDemand(request);
+    return this.fetchOnDemand(request, options);
   }
 
   /**

@@ -52,7 +52,7 @@ export class UpstoxHistoricalProvider implements HistoricalProvider {
 
   constructor(private readonly options: UpstoxHistoricalProviderOptions) {}
 
-  async fetchCandles(request: CandleRangeRequest): Promise<HistoricalFetchOutcome> {
+  async fetchCandles(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<HistoricalFetchOutcome> {
     // Request-time credential retrieval (§7.2.1): never freeze a token in a
     // constructor. The store is the single source of truth for the current value.
     const token = await this.options.credentials.get("UPSTOX", UPSTOX_TOKEN_CREDENTIAL);
@@ -88,6 +88,6 @@ export class UpstoxHistoricalProvider implements HistoricalProvider {
     // Remaining protocol work (interval mapping, active-history restrictions,
     // retry/throttle, parsing, provenance) stays the adapter's single
     // responsibility. The wrapper only enforces the WP5A expired-interval gate.
-    return this.cachedAdapter.fetchCandles(request);
+    return this.cachedAdapter.fetchCandles(request, options);
   }
 }

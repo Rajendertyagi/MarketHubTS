@@ -285,3 +285,47 @@ describe("fetchWithRetry Retry-After (429 and 503)", () => {
     expect(slept.length).toBe(2);
   });
 });
+
+describe("cancellation (AbortSignal)", () => {
+  test("fetchWithTimeout forwards the caller signal instead of overwriting it", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let name = "";
+    try {
+      await fetchWithTimeout("http://127.0.0.1:9/never", { signal: controller.signal }, 5000);
+    } catch (error) {
+      name = (error as Error).name;
+    }
+    expect(name).toContain("Abort"); // pre-fix: connection error, caller signal ignored
+  });
+
+  test("fetchWithRetry aborts an in-flight attempt without retrying", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const hanging = (_url: string, init?: RequestInit) => new Promise<Response>((_, reject) => {
+      calls++;
+      init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("Aborted"), { name: "AbortError" })));
+    });
+    const pending = fetchWithRetry(hanging, "http://x", { signal: controller.signal }, 1000, {
+      signal: controller.signal, sleep: async () => {}
+    });
+    setTimeout(() => controller.abort(), 10);
+    await expect(pending).rejects.toThrow(/abort/i);
+    expect(calls).toBe(1);
+  });
+
+  test("fetchWithRetry aborts a retry wait instead of sleeping it out", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const pending = fetchWithRetry(
+      async () => { calls++; return new Response("{}", { status: 500 }); },
+      "http://x", {}, 1000,
+      { signal: controller.signal, attempts: 3, baseDelayMs: 5000, maxDelayMs: 5000 }
+    );
+    setTimeout(() => controller.abort(), 20);
+    const started = Date.now();
+    await expect(pending).rejects.toThrow(/abort/i);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(calls).toBe(1);
+  });
+});

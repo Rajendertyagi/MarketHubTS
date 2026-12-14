@@ -494,6 +494,28 @@ describe("UpstoxHistoricalAdapter", () => {
     expect(candles[0]!.tsMs).toBe(day);
   });
 
+  test("caller AbortSignal reaches the physical request and is not retried", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    let sawSignal = false;
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async (_u, init) => {
+        calls++;
+        sawSignal = init?.signal !== undefined && init.signal !== null;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("Aborted"), { name: "AbortError" })));
+        });
+      }
+    });
+    const pending = adapter.fetchCandles(request(), { signal: controller.signal });
+    setTimeout(() => controller.abort(), 10);
+    await expect(pending).rejects.toThrow(/abort/i);
+    expect(sawSignal).toBe(true);
+    expect(calls).toBe(1);
+  });
+
   test("filters returned candles to the exact requested intraday window (inclusive boundaries)", async () => {
     // Upstox V3 accepts only calendar dates, so a 1-hour intraday request
     // returns the full day. The adapter must restore the exact requested
