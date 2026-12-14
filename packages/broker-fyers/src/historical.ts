@@ -2,9 +2,9 @@ import type {
   CandleRangeRequest, HistoricalCandle, ProviderId
 } from "@markethub/contracts";
 import {
-  CASH_SESSION, IST_SESSION_OPEN_MINUTES, containingCandleStart,
+  CASH_SESSION, IST_SESSION_OPEN_MINUTES, containingCandleStart, lastCompletedCandleStart,
   fetchWithTimeout, fetchWithRetry,
-  type FetchLike, type HistoricalProvider, type HistoricalFetchOutcome
+  type FetchLike, type HistoricalProvider, type HistoricalFetchOutcome, type SessionProfile
 } from "@markethub/market-core";
 import {
   applyFyersDataThrottle, clearFyersDataThrottle, createFyersRestCooldown, fyersBlockReason,
@@ -75,21 +75,24 @@ function resolutionDurationMs(interval: string): number | null {
   return null; // 1M is a calendar month, handled separately
 }
 
+/** Session profile for the IST grid; the trusted hint is still clamped to the known closes (cash/expiring 15:30, F&O 15:45). */
+function sessionFor(sessionEndMinutes?: number): SessionProfile {
+  return {
+    openMinutes: IST_SESSION_OPEN_MINUTES,
+    endMinutes: Math.min(Math.max(sessionEndMinutes ?? CASH_SESSION.endMinutes, 930), 945)
+  };
+}
+
 /**
  * Start (epoch ms) of the candle containing `ms` for `interval`, on the SAME
- * IST session grid as the scheduler (09:15 open, 375-minute session; day/week/
- * month start for period intervals). Returns null for intervals with no
- * defined candle boundary here.
+ * IST session grid as the scheduler (09:15 open; day/week/month start for
+ * period intervals). Returns null for intervals with no defined candle
+ * boundary here.
  */
 function candleStartMs(ms: number, interval: string, sessionEndMinutes?: number): number | null {
   const duration = interval === "1M" || interval === "1W" || interval === "1D" ? null : resolutionDurationMs(interval);
   if (duration === null && interval !== "1M" && interval !== "1W" && interval !== "1D") return null;
-  const session = {
-    openMinutes: IST_SESSION_OPEN_MINUTES,
-    // Trusted hint is still clamped to the known closes (cash/expiring, F&O).
-    endMinutes: Math.min(Math.max(sessionEndMinutes ?? CASH_SESSION.endMinutes, 930), 945)
-  };
-  return containingCandleStart(ms, interval as import("@markethub/contracts").CandleInterval, session);
+  return containingCandleStart(ms, interval as import("@markethub/contracts").CandleInterval, sessionFor(sessionEndMinutes));
 }
 
 /** `ms` minus one resolution: fixed durations, or one IST calendar month for 1M. */
@@ -112,17 +115,27 @@ function subtractResolution(ms: number, interval: string): number {
  * must end before the current incomplete candle — for 1-minute requests use
  * the previous minute, for other resolutions subtract the resolution. When
  * `rangeToMs` falls inside the candle that contains `nowMs` or in any future
- * candle (`toStart >= nowStart`), clamp into the last completed candle
- * preserving the intra-candle offset:
- * `effectiveTo = prevCandleStart + (rangeToMs - toStart)` where
+ * candle, clamp into the last completed candle preserving the intra-candle
+ * offset: `effectiveTo = prevCandleStart + (rangeToMs - toStart)` where
  * `prevCandleStart = subtractResolution(nowStart, interval)`. For the
  * same-candle case this reduces to subtracting one resolution from
  * `rangeToMs`. A `rangeToMs` already in a completed candle is unchanged.
+ *
+ * Completion is judged against `lastCompletedCandleStart`, NOT the containing
+ * candle of `nowMs`: at/after session close (and before the next open)
+ * `containingCandleStart` caps `nowStart` at the session's last full candle,
+ * which IS completed — treating equality as "in progress" would subtract one
+ * interval and omit the final completed candle (e.g. F&O 1m at 15:50 with
+ * `toMs` 15:44 clamped to 15:43).
  */
 function clampToCompletedCandle(rangeToMs: number, interval: string, nowMs: number, sessionEndMinutes?: number): number {
   const nowStart = candleStartMs(nowMs, interval, sessionEndMinutes);
   const toStart = candleStartMs(rangeToMs, interval, sessionEndMinutes);
-  if (nowStart === null || toStart === null || toStart < nowStart) return rangeToMs;
+  if (nowStart === null || toStart === null) return rangeToMs;
+  const lastCompleted = lastCompletedCandleStart(
+    nowMs, interval as import("@markethub/contracts").CandleInterval, sessionFor(sessionEndMinutes)
+  );
+  if (toStart <= lastCompleted) return rangeToMs;
   const prevCandleStart = subtractResolution(nowStart, interval);
   return prevCandleStart + (rangeToMs - toStart);
 }

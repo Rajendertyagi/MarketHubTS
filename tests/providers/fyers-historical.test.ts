@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { CandleRangeRequest } from "../../packages/contracts/src/index";
 import { createFyersRestAdapters, createFyersRestCooldown, FyersHistoricalAdapter, FyersOptionChainAdapter } from "../../packages/broker-fyers/src/index";
+import {
+  CASH_SESSION, EXPIRING_INDEX_DERIVATIVE_SESSION, FNO_SESSION, lastCompletedCandleStart
+} from "../../packages/market-core/src/index";
 
 const NOW = Date.parse("2026-01-10T00:00:00.000Z");
 const request = (overrides: Partial<CandleRangeRequest> = {}): CandleRangeRequest => ({
@@ -61,7 +64,84 @@ describe("FyersHistoricalAdapter", () => {
       return Number(rangeTo) * 1000;
     };
     expect(await rangeToFor(945)).toBe(toMs); // F&O grid: 15:05 is in a completed candle
-    expect(await rangeToFor()).toBe(Date.parse("2026-12-14T14:45:00+05:30")); // cash grid clamps
+    // Cash session closed at 15:30, before `now` (15:40): 15:05 lies inside the
+    // completed 14:55 candle, so range_to is unchanged. (Pre-fix this clamped
+    // to 14:45, wrongly omitting the completed 14:55 candle.)
+    expect(await rangeToFor()).toBe(toMs);
+  });
+
+  test("sessionEndMinutes discriminates during the session (1m at 15:35)", async () => {
+    const now = Date.parse("2026-12-14T15:35:00+05:30"); // cash closed, F&O open until 15:45
+    const toMs = Date.parse("2026-12-14T15:35:00+05:30"); // inside the forming F&O 1m candle
+    const rangeToFor = async (sessionEndMinutes?: number): Promise<number> => {
+      let rangeTo = "";
+      const adapter = new FyersHistoricalAdapter({
+        token: "t", now: () => now,
+        fetchImpl: async (u) => { rangeTo = new URL(String(u)).searchParams.get("range_to") ?? ""; return json({ s: "ok", candles: [] }); }
+      });
+      await adapter.fetchCandles(request({
+        interval: "1m",
+        fromMs: Date.parse("2026-12-14T09:16:00+05:30"),
+        toMs,
+        ...(sessionEndMinutes ? { sessionEndMinutes } : {})
+      }));
+      return Number(rangeTo) * 1000;
+    };
+    // F&O: 15:35 candle is still forming -> clamp into the completed 15:34 candle.
+    expect(await rangeToFor(945)).toBe(Date.parse("2026-12-14T15:34:00+05:30"));
+    // Cash: session already closed, no candle is forming -> unchanged.
+    expect(await rangeToFor()).toBe(toMs);
+  });
+
+  test("at/after session close the last completed candle is not clamped away (cash, F&O, expiring index)", async () => {
+    // Regression: containingCandleStart caps nowStart at the last full candle
+    // after close, so equality with toStart must NOT be treated as in-progress
+    // (pre-fix: F&O 1m at 15:50 with toMs 15:44 was reduced to 15:43, omitting
+    // the final completed candle). Bounds are the exact
+    // lastCompletedCandleStart values the scheduler requests with.
+    const rangeToFor = async (nowMs: number, interval: "1m" | "20m", toMs: number, sessionEndMinutes?: number): Promise<number> => {
+      let rangeTo = "";
+      const adapter = new FyersHistoricalAdapter({
+        token: "t", now: () => nowMs,
+        fetchImpl: async (u) => { rangeTo = new URL(String(u)).searchParams.get("range_to") ?? ""; return json({ s: "ok", candles: [] }); }
+      });
+      await adapter.fetchCandles(request({
+        interval,
+        fromMs: Date.parse("2026-12-14T09:16:00+05:30"),
+        toMs,
+        ...(sessionEndMinutes ? { sessionEndMinutes } : {})
+      }));
+      return Number(rangeTo) * 1000;
+    };
+
+    // Cash (15:30 close), after close: last completed 1m candle starts 15:29.
+    const cashNow = Date.parse("2026-12-14T15:35:00+05:30");
+    const cashTo = lastCompletedCandleStart(cashNow, "1m", CASH_SESSION);
+    expect(cashTo).toBe(Date.parse("2026-12-14T15:29:00+05:30"));
+    expect(await rangeToFor(cashNow, "1m", cashTo)).toBe(cashTo);
+
+    // Regular F&O (15:45 close), after close: last completed 1m candle 15:44.
+    const fnoNow = Date.parse("2026-12-14T15:50:00+05:30");
+    const fnoTo = lastCompletedCandleStart(fnoNow, "1m", FNO_SESSION);
+    expect(fnoTo).toBe(Date.parse("2026-12-14T15:44:00+05:30"));
+    expect(await rangeToFor(fnoNow, "1m", fnoTo, 945)).toBe(fnoTo);
+
+    // Expiring index derivatives (15:30 close), after close: last completed 15:29.
+    const expNow = Date.parse("2026-12-14T15:35:00+05:30");
+    const expTo = lastCompletedCandleStart(expNow, "1m", EXPIRING_INDEX_DERIVATIVE_SESSION);
+    expect(expTo).toBe(Date.parse("2026-12-14T15:29:00+05:30"));
+    expect(await rangeToFor(expNow, "1m", expTo, 930)).toBe(expTo);
+
+    // Exactly at the F&O close instant the 15:44 candle is complete.
+    const atClose = Date.parse("2026-12-14T15:45:00+05:30");
+    const atCloseTo = lastCompletedCandleStart(atClose, "1m", FNO_SESSION);
+    expect(atCloseTo).toBe(Date.parse("2026-12-14T15:44:00+05:30"));
+    expect(await rangeToFor(atClose, "1m", atCloseTo, 945)).toBe(atCloseTo);
+
+    // Non-dividing interval after cash close: last full 20m candle starts 14:55.
+    const cash20To = lastCompletedCandleStart(cashNow, "20m", CASH_SESSION);
+    expect(cash20To).toBe(Date.parse("2026-12-14T14:55:00+05:30"));
+    expect(await rangeToFor(cashNow, "20m", cash20To)).toBe(cash20To);
   });
 
   test("session-grid boundary is discriminating for a non-dividing interval (20m)", async () => {
@@ -191,7 +271,7 @@ describe("FyersHistoricalAdapter", () => {
   });
 
   test("completed-candle boundary: range_to inside current 5m candle is clamped by one resolution", async () => {
-    const now = Date.parse("2026-01-10T10:30:45.000Z");
+    const now = Date.parse("2026-01-05T10:30:45+05:30"); // Monday, session open
     let rangeTo = "";
     const adapter = new FyersHistoricalAdapter({
       token: "t", now: () => now,
@@ -199,10 +279,10 @@ describe("FyersHistoricalAdapter", () => {
     });
     await adapter.fetchCandles(request({
       interval: "5m",
-      fromMs: Date.parse("2026-01-10T09:00:00.000Z"),
-      toMs: Date.parse("2026-01-10T10:32:00.000Z") // inside the 10:30-10:35 IST-aligned candle containing now
+      fromMs: Date.parse("2026-01-05T09:00:00+05:30"),
+      toMs: Date.parse("2026-01-05T10:32:00+05:30") // inside the forming 10:30-10:35 candle containing now
     }));
-    expect(rangeTo).toBe(String(Math.floor(Date.parse("2026-01-10T10:27:00.000Z") / 1000)));
+    expect(rangeTo).toBe(String(Math.floor(Date.parse("2026-01-05T10:27:00+05:30") / 1000)));
   });
 
   test("completed-candle boundary: range_to already in a completed candle is unchanged", async () => {
@@ -237,7 +317,7 @@ describe("FyersHistoricalAdapter", () => {
   });
 
   test("completed-candle boundary: 5m range wholly inside current candle throws RANGE_ENDS_IN_INCOMPLETE_CANDLE without fetching", async () => {
-    const now = Date.parse("2026-01-10T10:33:00.000Z");
+    const now = Date.parse("2026-01-05T10:33:00+05:30"); // Monday, session open
     let calls = 0;
     const adapter = new FyersHistoricalAdapter({
       token: "t", now: () => now,
@@ -245,8 +325,8 @@ describe("FyersHistoricalAdapter", () => {
     });
     await expect(adapter.fetchCandles(request({
       interval: "5m",
-      fromMs: Date.parse("2026-01-10T10:30:00.000Z"),
-      toMs: Date.parse("2026-01-10T10:32:00.000Z") // inside the current 10:30-10:35 IST-aligned candle
+      fromMs: Date.parse("2026-01-05T10:30:00+05:30"),
+      toMs: Date.parse("2026-01-05T10:32:00+05:30") // inside the forming 10:30-10:35 candle
     }))).rejects.toThrow("RANGE_ENDS_IN_INCOMPLETE_CANDLE");
     expect(calls).toBe(0);
   });

@@ -180,7 +180,10 @@ describe("gated fetch", () => {
       provider: "FYERS", bucket: "data", store,
       now: () => clock.now, istDate: () => clock.ist, sleep: async () => {}
     });
-    for (let i = 0; i < 3; i++) await runWithRequestContext("INTERACTIVE", () => fetch("http://x"));
+    for (let i = 0; i < 3; i++) {
+      clock.now = NOW + i * 2000; // distinct stamps (merge dedupes identical ms)
+      await runWithRequestContext("INTERACTIVE", () => fetch("http://x"));
+    }
     // Next IST day: persistence works again and the shadow flushes.
     clock.ist = "2026-12-15";
     clock.now = NOW + 24 * 60 * MIN;
@@ -188,6 +191,11 @@ describe("gated fetch", () => {
     await runWithRequestContext("INTERACTIVE", () => fetch("http://y"));
     expect(store.state.day.istDate).toBe("2026-12-15");
     expect(store.state.day.requests).toBe(1); // yesterday's 3 were discarded, not max-merged
+    // Rolling-window timestamps are absolute and DO survive the day change:
+    // all three day-1 stamps plus today's request remain in the bucket.
+    expect(store.state.buckets.data!.timestamps).toEqual([
+      NOW, NOW + 2000, NOW + 4000, NOW + 24 * 60 * MIN
+    ]);
   });
 
   test("saved state is pruned by the window and bounded by the ceiling", async () => {
