@@ -537,9 +537,10 @@ describe("G0 integration fixes (commit 2c22402)", () => {
       const snapshots = new SnapshotRepository(handle.db, handle.sqlite, coordinator);
 
       const historicalGate = deferred<HistoricalFetchOutcome>();
+      let historicalStarted = false;
       const historical = new HistoricalCandleService({
         candles, settings, writeGuard: coordinator,
-        providers: [{ id: "UPSTOX", fetchCandles: async () => historicalGate.promise }]
+        providers: [{ id: "UPSTOX", fetchCandles: async () => { historicalStarted = true; return historicalGate.promise; } }]
       });
       const snapshotGate = deferred<import("../../packages/contracts/src/index").OptionChainSnapshotEnvelope>();
       const snapshotCatalog = {
@@ -587,16 +588,21 @@ describe("G0 integration fixes (commit 2c22402)", () => {
       expect(ownership.reserve({ runId: "f5-hist", provider: "UPSTOX", pid: process.pid, startedAt: NOW }))
         .toEqual({ ok: true, generation: 1 });
       const histOp = mcp.fetchHistorical!({
-        canonicalId: "NSE_EQ|TEST", interval: "1d", fromMs: 1, toMs: 2
+        canonicalId: "NSE_EQ|TEST", interval: "1D", fromMs: 1, toMs: 2
       } as never);
-      await Bun.sleep(10);
+      await waitFor(() => historicalStarted);
       // R6b: the provider fetch holds NO write scope (the preflight check is
       // transient), so a grant proceeds immediately instead of draining.
       expect(coordinator.activeScopeCount).toBe(0);
       const histGrant = ownership.grant();
       expect(await histGrant).toEqual({ granted: true, generation: 1 });
       expect(ownership.currentState).toBe("OWNED");
-      historicalGate.resolve({ candles: [] });
+      historicalGate.resolve({ candles: [{
+        canonicalId: "NSE_EQ|TEST", interval: "1D", tsMs: 1, open: 1, high: 2, low: 0.5, close: 1.5,
+        volume: 10, oi: null, provider: "UPSTOX",
+        provenance: { source: "provider-rest", provider: "UPSTOX", receivedAt: NOW },
+        receivedAtMs: Date.parse(NOW)
+      }] });
       const histResult = await histOp;
       // The fetch completed, but persistence was refused retryably: no split write.
       expect(histResult.ok).toBe(false);
@@ -604,7 +610,7 @@ describe("G0 integration fixes (commit 2c22402)", () => {
       expect(candles.getCandles("NSE_EQ|TEST", "1D", 0, 9999999999999)).toEqual([]);
       ownership.release();
       // Retry after the permit is free succeeds.
-      const retried = await mcp.fetchHistorical!({ canonicalId: "NSE_EQ|TEST", interval: "1d", fromMs: 1, toMs: 2 } as never);
+      const retried = await mcp.fetchHistorical!({ canonicalId: "NSE_EQ|TEST", interval: "1D", fromMs: 1, toMs: 2 } as never);
       expect(retried.ok).toBe(true);
 
       // --- captureSnapshot ---

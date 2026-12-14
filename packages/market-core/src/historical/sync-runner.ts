@@ -307,8 +307,11 @@ export class HistoricalScheduleRunner {
         job.kind === "BACKFILL" ? "BACKFILL" : "SCHEDULED",
         () => this.opts.service.fetchChunk(request, { signal: controller.signal })
       );
-      // Extend the lease from the actual completion time, not the tick start.
-      this.opts.jobs.heartbeat?.(job.runId, this.ownerId, new Date(this.now()));
+      // Extend the lease from the actual completion time, not the tick start,
+      // and use that time for everything committed after the fetch.
+      const commitNow = new Date(this.now());
+      const commitMs = commitNow.getTime();
+      this.opts.jobs.heartbeat?.(job.runId, this.ownerId, commitNow);
 
       // A durable cancel request can land mid-flight: re-read it and never
       // checkpoint/succeed after the owner asked to cancel.
@@ -316,7 +319,7 @@ export class HistoricalScheduleRunner {
       if (controller.signal.aborted || fresh.cancelRequestedAtMs !== null) {
         // Cancelled or shutting down mid-flight: no checkpoint; the confirmed
         // cursor is unchanged and the job is resumable/cancelled explicitly.
-        this.finish(job, now, fresh.cancelRequestedAtMs !== null ? "CANCELLED" : "INTERRUPTED");
+        this.finish(job, commitNow, fresh.cancelRequestedAtMs !== null ? "CANCELLED" : "INTERRUPTED");
         return { action: "executed", runId: job.runId, outcome: "ABORTED" };
       }
 
@@ -333,7 +336,12 @@ export class HistoricalScheduleRunner {
       // No eligible provider at all (no mapping): never treat as an empty
       // window or consume the empty-park budget.
       if (outcomes.length === 0) {
-        this.finish(job, now, "PAUSED", { pauseReason: "PROVIDER_UNAVAILABLE", nextAttemptAtMs: nowMs + 60_000 });
+        this.finish(job, commitNow, "PAUSED", {
+          pauseReason: "PROVIDER_UNAVAILABLE", nextAttemptAtMs: commitMs + 60_000,
+          providersTriedJson: JSON.stringify(chunkOutcome.providersTried),
+          unavailableJson: JSON.stringify(chunkOutcome.unavailable),
+          providerRequests: chunkOutcome.providersTried.length
+        });
         return { action: "executed", runId: job.runId, outcome: "PROVIDER_UNAVAILABLE" };
       }
       const nextFrom = chunk.toMs + 1;
@@ -345,7 +353,7 @@ export class HistoricalScheduleRunner {
         for (const note of chunkOutcome.notes) this.opts.candles.addRangeNote(note);
         if (!canAdvance) return; // candles are kept; the cursor must not move
         const ok = this.opts.jobs.checkpoint({
-          runId: job.runId, owner: this.ownerId, now,
+          runId: job.runId, owner: this.ownerId, now: commitNow,
           nextFromMs: nextFrom,
           outcome: {
             inserted: up.inserted ?? 0, unchanged: up.unchanged ?? 0,
@@ -363,13 +371,12 @@ export class HistoricalScheduleRunner {
         ? this.opts.candles.withWriteTransaction(applyChunk)
         : { committed: true as const, value: applyChunk() };
       if (!tx.committed) {
-        this.finish(job, now, "PAUSED", { pauseReason: "WRITE_COORDINATOR_BUSY", nextAttemptAtMs: nowMs + 2_000 });
+        this.finish(job, commitNow, "PAUSED", { pauseReason: "WRITE_COORDINATOR_BUSY", nextAttemptAtMs: commitMs + 2_000 });
         return { action: "executed", runId: job.runId, outcome: "WRITE_COORDINATOR_BUSY" };
       }
 
       if (!canAdvance) {
         const hasTransient = outcomes.some((o) => o.outcome === "TRANSIENT");
-        const hasEmpty = outcomes.some((o) => o.outcome === "EMPTY");
         const schedule = parseHistoricalSchedule(config.scheduleJson);
         const baseMs = schedule.ok && schedule.schedule ? schedule.schedule.everyMinutes * 60_000 : 60_000;
         // A non-checkpointing chunk still persists its diagnostics (G4).
@@ -379,34 +386,34 @@ export class HistoricalScheduleRunner {
           providerRequests: chunkOutcome.providersTried.length
         };
         if (hasAuth) {
-          this.finish(job, now, "PAUSED", { ...diagnostics, pauseReason: "AUTH_REQUIRED", errorCode: "AUTH_REQUIRED" });
+          this.finish(job, commitNow, "PAUSED", { ...diagnostics, pauseReason: "AUTH_REQUIRED", errorCode: "AUTH_REQUIRED" });
           return { action: "executed", runId: job.runId, outcome: "AUTH_REQUIRED" };
         }
         if (hasTransient) {
           // A transient outage is NOT an empty window: retry with backoff and
           // never consume the empty-park budget.
           const backoff = Math.min(60_000 * 2 ** Math.min(job.attemptCount, 10), DAY_MS);
-          this.finish(job, now, "PAUSED", { ...diagnostics, pauseReason: "PROVIDER_UNAVAILABLE", nextAttemptAtMs: nowMs + backoff });
+          this.finish(job, commitNow, "PAUSED", { ...diagnostics, pauseReason: "PROVIDER_UNAVAILABLE", nextAttemptAtMs: commitMs + backoff });
           return { action: "executed", runId: job.runId, outcome: "PROVIDER_UNAVAILABLE" };
         }
-        // Only genuine EMPTY outcomes increment (mixed NO_DATA+EMPTY still counts once).
-        void hasEmpty;
+        // Only genuine EMPTY outcomes reach here and increment (mixed
+        // NO_DATA+EMPTY still counts once).
         const consecutive = job.consecutiveEmpty + 1;
         const capped = consecutive >= 5;
-        this.finish(job, now, "PAUSED", {
+        this.finish(job, commitNow, "PAUSED", {
           ...diagnostics,
           pauseReason: "PROVIDER_EMPTY",
           consecutiveEmpty: consecutive,
-          ...(capped ? {} : { nextAttemptAtMs: nowMs + Math.min(baseMs * 2 ** (consecutive - 1), DAY_MS) })
+          ...(capped ? {} : { nextAttemptAtMs: commitMs + Math.min(baseMs * 2 ** (consecutive - 1), DAY_MS) })
         });
         return { action: "executed", runId: job.runId, outcome: "PROVIDER_EMPTY" };
       }
 
       if (nextFrom > toMs) {
-        this.finish(job, now, "SUCCEEDED");
+        this.finish(job, commitNow, "SUCCEEDED");
         return { action: "executed", runId: job.runId, outcome: "SUCCEEDED" };
       }
-      this.finish(job, now, "PAUSED", { nextAttemptAtMs: nowMs + this.tickIntervalMs });
+      this.finish(job, commitNow, "PAUSED", { nextAttemptAtMs: commitMs + this.tickIntervalMs });
       return { action: "executed", runId: job.runId, outcome: "PAUSED_MORE_CHUNKS" };
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;

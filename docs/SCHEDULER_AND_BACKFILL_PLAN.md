@@ -436,7 +436,7 @@ Large relative to earlier increments: one additive migration + job repository, c
 
 ## 17. R6 remediation for the independent audit of 2026-12-14 (binding once approved)
 
-> **Status:** PROPOSED 2026-12-14. Owner has not yet chosen the implementation set; R6f needs an owner decision and R6g is a Phase 4 gate. Authorizes nothing. R6b refines §16.3's scope-lifetime wording (the scope wraps persistence only, never provider HTTP).
+> **Status:** APPROVED and IMPLEMENTED 2026-12-14 (owner: R6a–R6f; R6g deferred to Phase 4). The R6 audit loop is closed by the focused re-audit after `0ddb912`; this section remains a design record.
 > **Audit:** independent read-only audit at `8ca7f0a` — Phase 1 READY; Phase 2 NOT READY (2 P1, 4 P2, 1 Phase 4 gate). The cross-bucket lost-update concern was withdrawn by the auditor (single event loop).
 
 ### 17.1 Findings (verified against code)
@@ -453,9 +453,9 @@ Large relative to earlier increments: one additive migration + job repository, c
 
 ### 17.2 Scope decisions
 
-- **R6a–R6e proposed for implementation** (correctness/safety/diagnostics), pending owner selection.
-- **R6f (IST session anchoring)** requires an owner decision: anchor intraday candle starts to the 09:15 IST session grid. The session is **375 minutes** (09:15–15:30), whose divisors are 1, 3, 5, 15, 25, 75, 125, 375; steps that do not divide it can place the final candle across the session edge, so the planner must exclude any candle whose end exceeds the session close (never request or store a partial session candle). Recommendation: do it. Alternative: document the limitation and restrict intraday intervals to divisors of 375.
-- **R6g stays a Phase 4 gate** before production scheduler activation (as the auditor stated).
+- **R6a–R6f approved and implemented** (2026-12-14), each with a regression test for its audited failure.
+- **R6f (IST session anchoring)** decided by the owner: include it now. The session is **375 minutes** (09:15–15:30), whose divisors are 1, 3, 5, 15, 25, 75, 125, 375; steps that do not divide it can place the final candle across the session edge, so the planner excludes any candle whose end exceeds the 15:30 close.
+- **R6g stays a Phase 4 gate** before production scheduler activation.
 
 ### 17.3 Work packages
 
@@ -466,7 +466,7 @@ Large relative to earlier increments: one additive migration + job repository, c
 | R6c | Normalize auth: Upstox HTTP 401 → auth outcome; FYERS HTTP 401 and body codes `-8/-15/-16/-17` → auth outcome (403 stays entitlement/permanent). Classified in adapters (provider-specific codes) and mapped to `AUTH` by the service | `packages/broker-upstox/src/historical.ts`, `packages/broker-fyers/src/historical.ts`, `packages/market-core/src/historical/service.ts` | each code → AUTH latch, no retry storm, no false no-data note; 403 remains PERMANENT | Full suite |
 | R6d | Persist diagnostics on a non-advancing chunk: `finish` accepts providers tried / unavailable / attempt count so a paused row keeps its failure details | `packages/database/src/repositories/historical-sync-jobs.ts`, `packages/market-core/src/historical/sync-runner.ts` | failed chunk retains diagnostics; terminal/paused views show them | Full suite |
 | R6e | Heartbeat after the fetch uses the actual completion time | `sync-runner.ts` | lease expiry extended from completion time | Full suite |
-| R6f | (pending owner decision) IST-session-anchored completed-candle grid: anchor = IST day start + 09:15, step grid from the anchor, never the in-progress candle, and exclude any candle whose end exceeds the 15:30 session close | `packages/market-core/src/historical/schedule.ts` | 20m/45m/60m/240m boundaries at 09:15 IST; session edge exclusion | Owner decision |
+| R6f | IST-session-anchored completed-candle grid: anchor = IST day start + 09:15, step grid from the anchor, never the in-progress candle, and exclude any candle whose end exceeds the 15:30 session close | `packages/market-core/src/historical/schedule.ts` | 20m/45m/60m/240m boundaries at 09:15 IST; session edge exclusion | Full suite |
 | R6g | (Phase 4 gate, not this round) interactive-first queue with aging | `rate-gate-runtime.ts` | priority + starvation bound | Phase 4 |
 
 ### 17.4 STOP conditions
@@ -477,7 +477,7 @@ Large relative to earlier increments: one additive migration + job repository, c
 
 ### 17.5 Acceptance
 
-- R6a–R6e: targeted RED→GREEN tests, full suite green, CI green, focused independent re-audit READY.
+- R6a–R6f: targeted RED→GREEN tests, full suite green, CI green, focused independent re-audit READY.
 - No behavior change for interactive callers beyond not holding the scope over HTTP (busy at persist still returns 503 as today).
 - Scheduler remains uncomposed; no live calls.
 

@@ -6,6 +6,7 @@ import { createApp } from "../../apps/api/src/app";
 import { createHttpMcpServices } from "../../apps/api/src/mcp-services";
 import { createLogger } from "../../apps/api/src/lib/logger";
 import { composeProviderStatuses } from "../../apps/api/src/provider-routes";
+import { currentRequestContext } from "../../packages/market-core/src/index";
 import { createStdioServices } from "../../apps/mcp-server/src/services";
 import { loadConfig, resetConfigCache } from "../../packages/config/src/index";
 import { defaultMigrationsFolder, openDatabase, runMigrations } from "../../packages/database/src/index";
@@ -209,7 +210,7 @@ function fakeDeps() {
     },
     getSnapshot: (id: string) => { calls.push(`getSnapshot:${id}`); return id === "missing" ? null : { id, configId: null, capturedAt: "2026-01-01T00:00:00.000Z", provider: "UPSTOX", envelope: { strikes: [] }, provenance: {} }; },
     captureOnDemand: async (req: { underlyingCanonicalId: string }) => { calls.push(`captureOnDemand:${req.underlyingCanonicalId}`); return { snapshot: null, error: "no provider available" }; },
-    prepareCapture: async (req: { underlyingCanonicalId: string }) => { calls.push(`captureOnDemand:${req.underlyingCanonicalId}`); return { snapshot: null, error: "no provider available" }; },
+    prepareCapture: async (req: { underlyingCanonicalId: string }) => { calls.push(`captureOnDemand:${req.underlyingCanonicalId}`); calls.push(`captureContext:${currentRequestContext() ?? "NONE"}`); return { snapshot: null, error: "no provider available" }; },
     storeCapture: (snapshot: unknown) => ({ snapshot, error: null })
   } as never;
   return { services: createHttpMcpServices(config, db, catalog, hub, registry, service, historicalService, snapshotService, {} as never), calls, auth };
@@ -232,6 +233,8 @@ describe("M6-B2 HTTP adapter (direct factory)", () => {
     expect(calls).toContain("listSnapshots:cfg");
     expect(calls).toContain("getSnapshot:snap-1");
     expect(calls).toContain(`captureOnDemand:${A}`);
+    // A live user capture must run as INTERACTIVE, not as scheduled traffic.
+    expect(calls).toContain("captureContext:INTERACTIVE");
   });
 
   test("captureSnapshot returns ok:true with null snapshot (service boundary)", async () => {

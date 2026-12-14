@@ -145,15 +145,16 @@ export function createHttpMcpServices(
     },
     captureSnapshot: async (req) => {
       if (writeBusyResponse(writeGuard) !== null) return busy(); // preflight
-      // Provider fetch outside the write scope; the scope covers only the
-      // snapshot store write.
+      // Provider fetch outside the write scope (and explicitly INTERACTIVE:
+      // the gate treats unclassified callers as scheduled); the scope covers
+      // only the snapshot store write.
       if (!writeGuard) {
-        const prepared = await snapshotService.prepareCapture(req, null);
+        const prepared = await runWithRequestContext("INTERACTIVE", () => snapshotService.prepareCapture(req, null));
         if (!prepared.snapshot) return { ok: true, value: prepared };
         return { ok: true, value: snapshotService.storeCapture(prepared.snapshot) };
       }
       try {
-        const prepared = await snapshotService.prepareCapture(req, null);
+        const prepared = await runWithRequestContext("INTERACTIVE", () => snapshotService.prepareCapture(req, null));
         if (!prepared.snapshot) return { ok: true, value: prepared };
         const snapshot = prepared.snapshot;
         return { ok: true, value: await writeGuard.withScope("I", () => snapshotService.storeCapture(snapshot)) };

@@ -376,6 +376,23 @@ describe("HistoricalSyncJobRepository", () => {
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
   });
 
+  test("finish persists chunk diagnostics for a non-advancing attempt", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const a = repo.enqueue(job()).job;
+      repo.claimDue({ owner: "w", now: T0 });
+      expect(repo.finish({
+        runId: a.runId, owner: "w", now: T0, status: "PAUSED", pauseReason: "PROVIDER_UNAVAILABLE",
+        nextAttemptAtMs: T0.getTime() + 60_000,
+        providersTriedJson: '["FYERS"]', unavailableJson: '[{"provider":"FYERS"}]', providerRequests: 1
+      })).toBe(true);
+      const row = repo.get(a.runId)!;
+      expect(row.providersTriedJson).toBe('["FYERS"]');
+      expect(row.unavailableJson).toBe('[{"provider":"FYERS"}]');
+      expect(row.providerRequests).toBe(1);
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
   test("additive 0015 upgrade applies cleanly to an existing 0014 database", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mh-jobs-upgrade-"));
     const oldMigrations = join(dir, "migrations-0014");
