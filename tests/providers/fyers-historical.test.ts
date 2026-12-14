@@ -144,6 +144,24 @@ describe("FyersHistoricalAdapter", () => {
     expect(await rangeToFor(cashNow, "20m", cash20To)).toBe(cash20To);
   });
 
+  test("future range_to aligned to a candle start after close keeps the final completed candle", async () => {
+    // Pre-fix: anchored on nowStart-step (15:43) instead of lastCompleted
+    // (15:44), omitting the final completed F&O candle.
+    const now = Date.parse("2026-12-14T15:50:00+05:30");
+    let rangeTo = "";
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => now,
+      fetchImpl: async (u) => { rangeTo = new URL(String(u)).searchParams.get("range_to") ?? ""; return json({ s: "ok", candles: [] }); }
+    });
+    await adapter.fetchCandles(request({
+      interval: "1m",
+      fromMs: Date.parse("2026-12-14T09:16:00+05:30"),
+      toMs: Date.parse("2026-12-15T09:15:00+05:30"), // tomorrow's open, aligned to a candle start
+      sessionEndMinutes: 945
+    }));
+    expect(rangeTo).toBe(String(Math.floor(Date.parse("2026-12-14T15:44:00+05:30") / 1000)));
+  });
+
   test("session-grid boundary is discriminating for a non-dividing interval (20m)", async () => {
     const now = Date.parse("2026-01-05T10:05:00+05:30");
     let rangeTo = "";

@@ -64,7 +64,6 @@ function mapFyersResolution(interval: string, expired: boolean): string | null {
   return null;
 }
 
-const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function resolutionDurationMs(interval: string): number | null {
@@ -95,31 +94,18 @@ function candleStartMs(ms: number, interval: string, sessionEndMinutes?: number)
   return containingCandleStart(ms, interval as import("@markethub/contracts").CandleInterval, sessionFor(sessionEndMinutes));
 }
 
-/** `ms` minus one resolution: fixed durations, or one IST calendar month for 1M. */
-function subtractResolution(ms: number, interval: string): number {
-  if (interval === "1M") {
-    const ist = new Date(ms + IST_OFFSET_MS);
-    const target = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth() - 1, 1));
-    const ty = target.getUTCFullYear();
-    const tm = target.getUTCMonth();
-    const maxDay = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
-    const day = Math.min(ist.getUTCDate(), maxDay);
-    return Date.UTC(ty, tm, day, ist.getUTCHours(), ist.getUTCMinutes(), ist.getUTCSeconds(), ist.getUTCMilliseconds()) - IST_OFFSET_MS;
-  }
-  const duration = resolutionDurationMs(interval);
-  return duration === null ? ms : ms - duration;
-}
-
 /**
  * Completed-candle boundary (WP 4B-1a, official FYERS guidance): `range_to`
  * must end before the current incomplete candle — for 1-minute requests use
  * the previous minute, for other resolutions subtract the resolution. When
  * `rangeToMs` falls inside the candle that contains `nowMs` or in any future
  * candle, clamp into the last completed candle preserving the intra-candle
- * offset: `effectiveTo = prevCandleStart + (rangeToMs - toStart)` where
- * `prevCandleStart = subtractResolution(nowStart, interval)`. For the
+ * offset: `effectiveTo = lastCompleted + (rangeToMs - toStart)`. For the
  * same-candle case this reduces to subtracting one resolution from
  * `rangeToMs`. A `rangeToMs` already in a completed candle is unchanged.
+ * Anchoring on `lastCompleted` (not `nowStart − step`) also keeps a future
+ * `range_to` aligned to a candle start from omitting the final completed
+ * candle after close.
  *
  * Completion is judged against `lastCompletedCandleStart`, NOT the containing
  * candle of `nowMs`: at/after session close (and before the next open)
@@ -136,8 +122,7 @@ function clampToCompletedCandle(rangeToMs: number, interval: string, nowMs: numb
     nowMs, interval as import("@markethub/contracts").CandleInterval, sessionFor(sessionEndMinutes)
   );
   if (toStart <= lastCompleted) return rangeToMs;
-  const prevCandleStart = subtractResolution(nowStart, interval);
-  return prevCandleStart + (rangeToMs - toStart);
+  return lastCompleted + (rangeToMs - toStart);
 }
 
 /**

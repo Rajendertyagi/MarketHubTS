@@ -33,6 +33,8 @@ Today `PROVIDER_HISTORY_AVAILABILITY` (`backfill.ts`) produces preview warnings 
 
 **Blocking:** WP5P-2 implementation waits for the owner's choice. The plan recommends **B** for scheduled and backfill jobs, warn-only retained for interactive on-demand fetches (user explicitly asked; provider remains authority).
 
+**Decision (owner, 2026-12-14): Option B** — runtime clamp/`UNAVAILABLE` for scheduled and backfill jobs; interactive on-demand fetches remain warn-only.
+
 ### WP5P-3 — WebUI scheduler switch and status section
 
 The API surface exists (`GET`/`PUT /api/historical/scheduler`, `POST .../reset-budget`); the WebUI has no scheduler section. Add to `HistoricalPanel` (or a dedicated section):

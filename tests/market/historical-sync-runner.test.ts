@@ -177,6 +177,23 @@ describe("HistoricalScheduleRunner", () => {
     expect(h3.calls[0]!.sessionEndMinutes).toBe(945); // expiring STOCK derivative is not the index exception
   });
 
+  test("sentinel resume plans toMs on the F&O session grid", async () => {
+    const h = harness({ catalog: { getInstrumentByCanonicalId: async () => ({ segment: "FO", instrumentCategory: "INDEX_OPTION", derivative: { expiryDate: "2026-12-17" } }) } });
+    const cursor = Date.parse("2026-12-14T15:00:00+05:30");
+    h.jobs.enqueue({
+      runId: "run-sentinel", configId: null, canonicalId: CANON, interval: "1m", kind: "SCHEDULED_INCREMENTAL",
+      requestedFromMs: 0, requestedToMs: 0, configSnapshotJson: JSON.stringify(config({ interval: "1m" })),
+      now: new Date(cursor)
+    });
+    h.jobs.rows[0]!.nextFromMs = cursor; // a previous sentinel attempt already advanced the cursor
+    h.clock.now = Date.parse("2026-12-14T15:50:00+05:30");
+    await h.runner.runOnce(h.clock.now);
+    expect(h.calls[0]!.fromMs).toBe(cursor);
+    // F&O grid last completed 1m candle (15:44), not the cash-grid 15:29.
+    expect(h.calls[0]!.toMs).toBe(Date.parse("2026-12-14T15:44:00+05:30"));
+    expect(h.calls[0]!.sessionEndMinutes).toBe(945);
+  });
+
   test("a throwing onTick cannot skip the tick", async () => {
     const h = harness({ configs: [config({ scheduleJson: null })] });
     h.jobs.enqueue({
