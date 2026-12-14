@@ -83,6 +83,8 @@ describe("HistoricalSyncJobRepository", () => {
         runId: a.runId, owner: "worker-1", now: T0, status: "PAUSED",
         pauseReason: "RATE_LIMITED", nextAttemptAtMs: T0.getTime() + 60_000
       })).toBe(true);
+      const pausedRow = repo.get(a.runId)!;
+      expect(pausedRow.finishedAt).toBeNull(); // PAUSED stays resumable
       expect(repo.claimDue({ owner: "worker-2", now: T0 })).toBeNull();
       const later = new Date(T0.getTime() + 61_000);
       expect(repo.claimDue({ owner: "worker-2", now: later })?.runId).toBe(a.runId);
@@ -96,21 +98,22 @@ describe("HistoricalSyncJobRepository", () => {
       repo.claimDue({ owner: "worker-1", now: T0 });
       expect(repo.heartbeat(a.runId, "worker-2", T0)).toBe(false);
       expect(repo.heartbeat(a.runId, "worker-1", T0)).toBe(true);
+      const base = a.requestedFromMs;
       expect(repo.checkpoint({
-        runId: a.runId, owner: "worker-2", now: T0, nextFromMs: 2000,
+        runId: a.runId, owner: "worker-2", now: T0, nextFromMs: base + 2000,
         outcome: { inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 }
       })).toBe(false);
       expect(repo.checkpoint({
-        runId: a.runId, owner: "worker-1", now: T0, nextFromMs: 2000,
+        runId: a.runId, owner: "worker-1", now: T0, nextFromMs: base + 2000,
         outcome: { inserted: 3, unchanged: 1, conflicts: 2, refreshed: 0 }, providerRequests: 2,
         providersTriedJson: '["FYERS"]'
       })).toBe(true);
       expect(repo.checkpoint({
-        runId: a.runId, owner: "worker-1", now: T0, nextFromMs: 3000,
+        runId: a.runId, owner: "worker-1", now: T0, nextFromMs: base + 3000,
         outcome: { inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 }, providerRequests: 1
       })).toBe(true);
       const row = repo.get(a.runId)!;
-      expect(row.nextFromMs).toBe(3000);
+      expect(row.nextFromMs).toBe(base + 3000);
       expect(row.candlesInserted).toBe(4);
       expect(row.candlesUnchanged).toBe(1);
       expect(row.conflicts).toBe(2);
@@ -124,11 +127,11 @@ describe("HistoricalSyncJobRepository", () => {
     try {
       const a = repo.enqueue(job()).job;
       repo.claimDue({ owner: "worker-1", now: T0 });
-      repo.checkpoint({ runId: a.runId, owner: "worker-1", now: T0, nextFromMs: 5000, outcome: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } });
+      repo.checkpoint({ runId: a.runId, owner: "worker-1", now: T0, nextFromMs: a.requestedFromMs + 5000, outcome: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } });
       expect(repo.finish({ runId: a.runId, owner: "worker-1", now: T0, status: "SUCCEEDED" })).toBe(true);
       const row = repo.get(a.runId)!;
       expect(row.status).toBe("SUCCEEDED");
-      expect(row.nextFromMs).toBe(5000); // floor retained
+      expect(row.nextFromMs).toBe(a.requestedFromMs + 5000); // floor retained
       expect(row.leaseOwner).toBeNull();
       expect(row.finishedAt).not.toBeNull();
       expect(repo.claimDue({ owner: "worker-2", now: new Date(T0.getTime() + 10 * 60_000) })).toBeNull();
@@ -140,14 +143,14 @@ describe("HistoricalSyncJobRepository", () => {
     try {
       const a = repo.enqueue(job()).job;
       repo.claimDue({ owner: "worker-1", now: T0, leaseTtlMs: 1000 });
-      repo.checkpoint({ runId: a.runId, owner: "worker-1", now: T0, nextFromMs: 7000, outcome: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } });
+      repo.checkpoint({ runId: a.runId, owner: "worker-1", now: T0, nextFromMs: a.requestedFromMs + 7000, outcome: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } });
       expect(repo.cancel(a.runId, T0)).toBe(true);
       expect(repo.get(a.runId)!.cancelRequestedAtMs).toBe(T0.getTime());
       expect(repo.recoverStale(new Date(T0.getTime() + 500))).toBe(0); // lease still valid
       expect(repo.recoverStale(new Date(T0.getTime() + 2000))).toBe(1);
       const row = repo.get(a.runId)!;
       expect(row.status).toBe("INTERRUPTED");
-      expect(row.nextFromMs).toBe(7000);
+      expect(row.nextFromMs).toBe(a.requestedFromMs + 7000);
       expect(row.leaseOwner).toBeNull();
       expect(row.lastErrorCode).toBe("LEASE_EXPIRED");
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
@@ -155,38 +158,110 @@ describe("HistoricalSyncJobRepository", () => {
 
   test("prune keeps active jobs, applies 90/180-day windows and keeps the latest 5 per config", () => {
     const { dir, handle, repo } = fresh();
+    const day = 24 * 60 * 60 * 1000;
+    const age = (runId: string, days: number) => handle.sqlite.query(
+      "UPDATE historical_sync_jobs SET created_at = ? WHERE run_id = ?"
+    ).run(new Date(T0.getTime() - days * day).toISOString(), runId);
     try {
-      const ids: string[] = [];
       for (let i = 0; i < 7; i++) {
         const j = repo.enqueue(job({ configId: "cfg-prune", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 1000 + i })).job;
         repo.claimDue({ owner: "w", now: T0 });
         repo.finish({ runId: j.runId, owner: "w", now: T0, status: "SUCCEEDED" });
-        handle.sqlite.query("UPDATE historical_sync_jobs SET created_at = ? WHERE run_id = ?").run(
-          new Date(T0.getTime() - (100 + i) * 24 * 60 * 60 * 1000).toISOString(), j.runId
-        );
-        ids.push(j.runId);
+        age(j.runId, 100 + i);
       }
-      const failed = repo.enqueue(job({ kind: "MANUAL_INCREMENTAL" })).job;
+      const failedOld = repo.enqueue(job({ kind: "MANUAL_INCREMENTAL" })).job;
       repo.claimDue({ owner: "w", now: T0 });
-      repo.finish({ runId: failed.runId, owner: "w", now: T0, status: "FAILED" });
-      handle.sqlite.query("UPDATE historical_sync_jobs SET created_at = ? WHERE run_id = ?").run(
-        new Date(T0.getTime() - 100 * 24 * 60 * 60 * 1000).toISOString(), failed.runId
-      );
+      repo.finish({ runId: failedOld.runId, owner: "w", now: T0, status: "FAILED" });
+      age(failedOld.runId, 200);
+
+      const failedRecent = repo.enqueue(job({ kind: "MANUAL_INCREMENTAL" })).job;
+      repo.claimDue({ owner: "w", now: T0 });
+      repo.finish({ runId: failedRecent.runId, owner: "w", now: T0, status: "FAILED" });
+      age(failedRecent.runId, 100);
+
+      const interruptedOld = repo.enqueue(job({ kind: "MANUAL_INCREMENTAL" })).job;
+      repo.claimDue({ owner: "w", now: T0, leaseTtlMs: 1 });
+      handle.sqlite.query("UPDATE historical_sync_jobs SET created_at = ? WHERE run_id = ?")
+        .run(new Date(T0.getTime() - 200 * day).toISOString(), interruptedOld.runId);
+      expect(repo.recoverStale(new Date(T0.getTime() + 10))).toBe(1);
+
+      const cancelledRecent = repo.enqueue(job({ configId: "cfg-c", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 1 })).job;
+      repo.cancel(cancelledRecent.runId, T0);
+      age(cancelledRecent.runId, 100);
+
       const paused = repo.enqueue(job()).job;
       repo.claimDue({ owner: "w", now: T0 });
-      repo.finish({ runId: paused.runId, owner: "w", now: T0, status: "PAUSED", nextAttemptAtMs: T0.getTime() - 1 });
-      handle.sqlite.query("UPDATE historical_sync_jobs SET created_at = ? WHERE run_id = ?").run(
-        new Date(T0.getTime() - 400 * 24 * 60 * 60 * 1000).toISOString(), paused.runId
-      );
+      repo.finish({ runId: paused.runId, owner: "w", now: T0, status: "PAUSED", pauseReason: "AUTH_REQUIRED" });
+      age(paused.runId, 400);
 
       const { deleted } = repo.prune(T0);
-      expect(deleted).toBe(2); // 7 succeeded -> latest 5 kept; 1 failed (<180d) kept
+      expect(deleted).toBe(4); // 2 old succeeded beyond the latest 5 + 1 failed >180d + 1 interrupted >180d
       const remaining = repo.list({ limit: 500 });
       expect(remaining.filter((r) => r.status === "SUCCEEDED").length).toBe(5);
-      expect(remaining.some((r) => r.runId === failed.runId)).toBe(true);
+      expect(remaining.some((r) => r.runId === failedRecent.runId)).toBe(true);
+      expect(remaining.some((r) => r.runId === cancelledRecent.runId)).toBe(true);
       expect(remaining.some((r) => r.runId === paused.runId)).toBe(true);
-      // Highest scheduled occurrence survives (latest by created_at was rewritten uniformly).
-      expect(ids.length).toBe(7);
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("owner-gated pauses stay parked until explicit resume; stale RUNNING leases recover on claim", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const a = repo.enqueue(job()).job;
+      repo.claimDue({ owner: "w", now: T0, leaseTtlMs: 1000 });
+      repo.finish({ runId: a.runId, owner: "w", now: T0, status: "PAUSED", pauseReason: "AUTH_REQUIRED" });
+      // No retry time: never claimed implicitly (would erase the reason).
+      expect(repo.claimDue({ owner: "w", now: new Date(T0.getTime() + 10 * 60_000) })).toBeNull();
+      expect(repo.get(a.runId)!.pauseReason).toBe("AUTH_REQUIRED");
+      // Explicit resume is the only un-park path.
+      expect(repo.resume(a.runId, T0)).toBe(true);
+      expect(repo.claimDue({ owner: "w", now: T0, leaseTtlMs: 1000 })?.runId).toBe(a.runId);
+
+      // Expired lease is recovered inside claimDue, not claimed.
+      repo.checkpoint({ runId: a.runId, owner: "w", now: T0, nextFromMs: a.requestedFromMs + 100, outcome: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } });
+      const recovered = repo.claimDue({ owner: "w2", now: new Date(T0.getTime() + 2000) });
+      expect(recovered).toBeNull();
+      const row = repo.get(a.runId)!;
+      expect(row.status).toBe("INTERRUPTED");
+      expect(row.nextFromMs).toBe(a.requestedFromMs + 100);
+      expect(row.lastErrorCode).toBe("LEASE_EXPIRED");
+      // INTERRUPTED is resumable by explicit action only.
+      expect(repo.resume(a.runId, T0)).toBe(true);
+      expect(repo.claimDue({ owner: "w2", now: T0 })?.runId).toBe(a.runId);
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("cancel is terminal for queued/paused jobs and flag-only for running jobs", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const queued = repo.enqueue(job()).job;
+      expect(repo.cancel(queued.runId, T0)).toBe(true);
+      const cancelled = repo.get(queued.runId)!;
+      expect(cancelled.status).toBe("CANCELLED");
+      expect(cancelled.finishedAt).not.toBeNull();
+      expect(cancelled.cancelRequestedAtMs).toBe(T0.getTime());
+      expect(repo.cancel(queued.runId, T0)).toBe(false); // terminal: no-op
+      expect(repo.claimDue({ owner: "w", now: T0 })).toBeNull();
+
+      const running = repo.enqueue(job()).job;
+      repo.claimDue({ owner: "w", now: T0 });
+      expect(repo.cancel(running.runId, T0)).toBe(true);
+      const stillRunning = repo.get(running.runId)!;
+      expect(stillRunning.status).toBe("RUNNING"); // worker observes the flag
+      expect(stillRunning.cancelRequestedAtMs).toBe(T0.getTime());
+    } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
+  });
+
+  test("checkpoint rejects a cursor rewind", () => {
+    const { dir, handle, repo } = fresh();
+    try {
+      const a = repo.enqueue(job()).job;
+      repo.claimDue({ owner: "w", now: T0 });
+      const base = a.requestedFromMs;
+      expect(repo.checkpoint({ runId: a.runId, owner: "w", now: T0, nextFromMs: base + 5000, outcome: { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 } })).toBe(true);
+      expect(repo.checkpoint({ runId: a.runId, owner: "w", now: T0, nextFromMs: base + 4000, outcome: { inserted: 1, unchanged: 0, conflicts: 0, refreshed: 0 } })).toBe(false);
+      expect(repo.get(a.runId)!.nextFromMs).toBe(base + 5000);
+      expect(repo.get(a.runId)!.candlesInserted).toBe(0); // rejected update changed nothing
     } finally { closeDatabaseHandle(handle); removeTempDir(dir); }
   });
 

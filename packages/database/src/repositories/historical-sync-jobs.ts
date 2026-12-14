@@ -148,13 +148,18 @@ export class HistoricalSyncJobRepository {
    */
   enqueue(input: EnqueueHistoricalJobInput): { job: HistoricalSyncJobRow; created: boolean } {
     const nowIso = input.now.toISOString();
-    if (input.scheduledForMs !== null && input.scheduledForMs !== undefined && input.configId !== null) {
-      const existing = this.sqlite.query(
-        "SELECT * FROM historical_sync_jobs WHERE config_id = ? AND scheduled_for_ms = ?"
-      ).get(input.configId, input.scheduledForMs) as Record<string, unknown> | null;
-      if (existing) return { job: rowFromSqlite(existing), created: false };
-    }
-    this.db.insert(historicalSyncJobs).values({
+    this.sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      if (input.scheduledForMs !== null && input.scheduledForMs !== undefined && input.configId !== null) {
+        const existing = this.sqlite.query(
+          "SELECT * FROM historical_sync_jobs WHERE config_id = ? AND scheduled_for_ms = ?"
+        ).get(input.configId, input.scheduledForMs) as Record<string, unknown> | null;
+        if (existing) {
+          this.sqlite.exec("COMMIT");
+          return { job: rowFromSqlite(existing), created: false };
+        }
+      }
+      this.db.insert(historicalSyncJobs).values({
       runId: input.runId,
       configId: input.configId,
       canonicalId: input.canonicalId,
@@ -189,22 +194,31 @@ export class HistoricalSyncJobRepository {
       updatedAt: nowIso
     }).run();
     const row = this.sqlite.query("SELECT * FROM historical_sync_jobs WHERE run_id = ?").get(input.runId) as Record<string, unknown>;
+    this.sqlite.exec("COMMIT");
     return { job: rowFromSqlite(row), created: true };
+    } catch (error) {
+      try { this.sqlite.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
   }
 
   /**
-   * Atomically claim one due job (QUEUED, or PAUSED whose next_attempt_at_ms
-   * has elapsed) for `owner`. Returns null when nothing is due.
+   * Atomically claim one due job for `owner`. QUEUED jobs are always due;
+   * PAUSED jobs only when a retry time is set and has elapsed (owner-gated
+   * pauses such as AUTH_REQUIRED/INITIAL_BACKFILL_REQUIRED stay parked until
+   * `resume`). Expired RUNNING leases are recovered first (§5.4). Returns null
+   * when nothing is due.
    */
   claimDue(input: ClaimHistoricalJobInput): HistoricalSyncJobRow | null {
     const nowMs = input.now.getTime();
     const leaseTtl = input.leaseTtlMs ?? HISTORICAL_JOB_LEASE_TTL_MS;
     this.sqlite.exec("BEGIN IMMEDIATE");
     try {
+      this.recoverStale(input.now);
       const candidate = this.sqlite.query(
         `SELECT run_id FROM historical_sync_jobs
          WHERE status = 'QUEUED'
-            OR (status = 'PAUSED' AND (next_attempt_at_ms IS NULL OR next_attempt_at_ms <= ?))
+            OR (status = 'PAUSED' AND next_attempt_at_ms IS NOT NULL AND next_attempt_at_ms <= ?)
          ORDER BY COALESCE(next_attempt_at_ms, 0) ASC, created_at ASC
          LIMIT 1`
       ).get(nowMs) as { run_id: string } | null;
@@ -257,14 +271,15 @@ export class HistoricalSyncJobRepository {
          consecutive_empty = COALESCE(?, consecutive_empty),
          unavailable_json = COALESCE(?, unavailable_json),
          updated_at = ?
-       WHERE run_id = ? AND lease_owner = ? AND status = 'RUNNING'`
+       WHERE run_id = ? AND lease_owner = ? AND status = 'RUNNING'
+         AND (next_from_ms IS NULL OR ? >= next_from_ms)`
     ).run(
       input.nextFromMs, o.inserted, o.unchanged, o.conflicts, o.refreshed,
       input.providerRequests ?? 0,
       input.providersTriedJson ?? null,
       input.consecutiveEmpty ?? null,
       input.unavailableJson ?? null,
-      input.now.toISOString(), input.runId, input.owner
+      input.now.toISOString(), input.runId, input.owner, input.nextFromMs
     ) as { changes: number };
     return result.changes > 0;
   }
@@ -288,12 +303,49 @@ export class HistoricalSyncJobRepository {
     return result.changes > 0;
   }
 
-  /** Durable cancellation request; observed by the worker at safe boundaries. */
+  /**
+   * Durable cancellation. QUEUED/PAUSED jobs become CANCELLED immediately
+   * (terminal, finished_at set); a RUNNING job only records the request and
+   * its worker stops at the next safe boundary. The request timestamp is kept
+   * as evidence on terminal rows.
+   */
   cancel(runId: string, now: Date): boolean {
+    const nowIso = now.toISOString();
+    this.sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.sqlite.query("SELECT status FROM historical_sync_jobs WHERE run_id = ?").get(runId) as { status: HistoricalJobStatus } | null;
+      if (!row || TERMINAL_STATUSES.includes(row.status)) {
+        this.sqlite.exec("COMMIT");
+        return false;
+      }
+      if (row.status === "RUNNING") {
+        this.sqlite.query("UPDATE historical_sync_jobs SET cancel_requested_at_ms = ?, updated_at = ? WHERE run_id = ?")
+          .run(now.getTime(), nowIso, runId);
+      } else {
+        this.sqlite.query(
+          `UPDATE historical_sync_jobs SET cancel_requested_at_ms = ?, status = 'CANCELLED', finished_at = ?, updated_at = ?
+           WHERE run_id = ?`
+        ).run(now.getTime(), nowIso, nowIso, runId);
+      }
+      this.sqlite.exec("COMMIT");
+      return true;
+    } catch (error) {
+      try { this.sqlite.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+  }
+
+  /**
+   * Explicit owner/runner resume for a parked or interrupted job: PAUSED or
+   * INTERRUPTED becomes QUEUED with its cursor intact (the only path that can
+   * un-park an owner-gated pause).
+   */
+  resume(runId: string, now: Date): boolean {
     const result = this.sqlite.query(
-      `UPDATE historical_sync_jobs SET cancel_requested_at_ms = ?, updated_at = ?
-       WHERE run_id = ? AND status IN ('QUEUED','RUNNING','PAUSED')`
-    ).run(now.getTime(), now.toISOString(), runId) as { changes: number };
+      `UPDATE historical_sync_jobs SET status = 'QUEUED', next_attempt_at_ms = NULL, pause_reason = NULL,
+         finished_at = NULL, lease_owner = NULL, lease_expires_at_ms = NULL, heartbeat_at_ms = NULL, updated_at = ?
+       WHERE run_id = ? AND status IN ('PAUSED','INTERRUPTED')`
+    ).run(now.toISOString(), runId) as { changes: number };
     return result.changes > 0;
   }
 
@@ -303,7 +355,8 @@ export class HistoricalSyncJobRepository {
       `UPDATE historical_sync_jobs SET
          status = 'INTERRUPTED', finished_at = ?, updated_at = ?,
          lease_owner = NULL, lease_expires_at_ms = NULL, heartbeat_at_ms = NULL,
-         last_error_code = COALESCE(last_error_code, 'LEASE_EXPIRED')
+         last_error_code = 'LEASE_EXPIRED',
+         last_error_detail = COALESCE(last_error_detail, 'lease expired before heartbeat')
        WHERE status = 'RUNNING' AND lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms <= ?`
     ).run(now.toISOString(), now.toISOString(), now.getTime()) as { changes: number };
     return result.changes;
@@ -340,9 +393,10 @@ export class HistoricalSyncJobRepository {
       const ranked = this.sqlite.query(
         `DELETE FROM historical_sync_jobs WHERE run_id IN (
            SELECT run_id FROM (
-             SELECT run_id, ROW_NUMBER() OVER (PARTITION BY COALESCE(config_id, '') ORDER BY created_at DESC) AS rn
-             FROM historical_sync_jobs WHERE status IN ('SUCCEEDED','CANCELLED') AND created_at < ?
-           ) WHERE rn > 5
+             SELECT run_id, created_at,
+                    ROW_NUMBER() OVER (PARTITION BY COALESCE(config_id, '') ORDER BY created_at DESC) AS rn
+             FROM historical_sync_jobs WHERE status IN ('SUCCEEDED','CANCELLED')
+           ) WHERE rn > 5 AND created_at < ?
          )`
       ).run(cutoff90) as { changes: number };
       this.sqlite.exec("COMMIT");
