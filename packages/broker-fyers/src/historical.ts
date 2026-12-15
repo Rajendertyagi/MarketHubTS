@@ -284,7 +284,18 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
     if (!response.ok) {
       if (response.status === 401) throw new Error("FYERS_AUTH_REQUIRED: HTTP 401 (token invalid or expired)");
       if (response.status === 403) throw new Error("ENTITLEMENT_REQUIRED");
-      if (response.status === 422) throw new Error("RANGE_EXCEEDS_PROVIDER_LIMIT:FYERS_HTTP_422");
+      if (response.status === 422) {
+        // Official: -50 = invalid request parameters (not necessarily a range
+        // limit). Only classify DATE_LIMIT when the body indicates a range
+        // problem; other 422s stay request errors (never negatively cached).
+        const body = await response.json().catch(() => null) as { code?: unknown; message?: unknown } | null;
+        const message = typeof body?.message === "string" ? body.message : "";
+        const code = String(body?.code ?? "");
+        if (code === "-50" && !/range|date|limit|exceed/i.test(message)) {
+          throw new Error(`FYERS_HTTP_422: ${message.slice(0, 120)}`);
+        }
+        throw new Error("RANGE_EXCEEDS_PROVIDER_LIMIT:FYERS_HTTP_422");
+      }
       throw new Error(`FYERS_HTTP_${response.status}`);
     }
     let payload: unknown;

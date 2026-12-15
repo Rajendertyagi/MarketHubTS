@@ -63,6 +63,9 @@ export class UpstoxOptionChainAdapter implements OptionChainProvider {
       this.cooldown.reason = sanitizeError(`Upstox option chain ${response.status} throttle`);
       throw new Error(`TRANSIENT_THROTTLE_${response.status}`);
     }
+    // Official: 401 = unauthorized (invalid/expired token) — auth reason,
+    // never a generic request error. 403 stays entitlement-classified upstream.
+    if (response.status === 401) throw new Error("UPSTOX_AUTH_REQUIRED: HTTP 401 (token invalid or expired)");
     if (!response.ok) throw new Error(`UPSTOX_HTTP_${response.status}`);
     let body: unknown;
     try { body = await response.json(); } catch { throw new Error("MALFORMED_200"); }

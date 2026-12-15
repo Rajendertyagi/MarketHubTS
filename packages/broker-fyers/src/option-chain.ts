@@ -97,8 +97,14 @@ export class FyersOptionChainAdapter implements OptionChainProvider {
       { now: this.now }
     );
     if (response.status === 429 || response.status === 503) {
+      // Official precedence: Retry-After (seconds) first, then X-Retry-After-Ms.
+      const retryAfterHeader = response.headers.get("retry-after");
+      const msHeader = response.headers.get("x-retry-after-ms");
+      const cooldownHeader = retryAfterHeader ?? (msHeader !== null && /^\d+$/.test(msHeader.trim())
+        ? String(Math.ceil(Number(msHeader.trim()) / 1000))
+        : null);
       applyFyersDataThrottle(
-        this.cooldown, response.headers.get("retry-after"), response.status, this.now(),
+        this.cooldown, cooldownHeader, response.status, this.now(),
         `FYERS option chain ${response.status} throttle`
       );
       throw new Error(`TRANSIENT_THROTTLE_${response.status}`);

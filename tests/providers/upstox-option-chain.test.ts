@@ -31,6 +31,14 @@ const chain = {
 };
 
 describe("UpstoxOptionChainAdapter", () => {
+  test("Phase C: HTTP 401 maps to an auth reason, not a generic request error", async () => {
+    const adapter = new UpstoxOptionChainAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ status: "error", errors: [{ errorCode: "UDAPI100050", message: "unauthorized" }] }, 401)
+    });
+    await expect(adapter.fetchOptionChain(request())).rejects.toThrow("UPSTOX_AUTH_REQUIRED");
+  });
+
   test("maps option chain fields including OI, Greeks and valid zeros", async () => {
     let url = "";
     const adapter = new UpstoxOptionChainAdapter({ token: "t", now: () => NOW, fetchImpl: async (u) => { url = String(u); return json(chain); } });

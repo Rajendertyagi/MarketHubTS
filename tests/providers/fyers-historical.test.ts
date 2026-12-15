@@ -421,8 +421,23 @@ describe("FyersHistoricalAdapter", () => {
     expect(outcome.noData).toBe(true);
   });
 
+  test("Phase C: 422 with -50 invalid-params body is not a permanent date limit", async () => {
+    const invalidParams = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "error", code: -50, message: "invalid symbol parameter" }, 422)
+    });
+    await expect(invalidParams.fetchCandles(request())).rejects.toThrow("FYERS_HTTP_422");
+    await expect(invalidParams.fetchCandles(request())).rejects.not.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
+
+    const rangeLimit = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "error", code: -50, message: "date range exceeds limit" }, 422)
+    });
+    await expect(rangeLimit.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
+  });
+
   test("422 is classified as a clear date-limit/range result; 403 is entitlement; 429 sets Data API cooldown", async () => {
-    const bad = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({ code: -50 }, 422) });
+    const bad = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({ code: -50, message: "date range exceeds the allowed limit" }, 422) });
     await expect(bad.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
     const forbidden = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({}, 403) });
     await expect(forbidden.fetchCandles(request())).rejects.toThrow("ENTITLEMENT_REQUIRED");
