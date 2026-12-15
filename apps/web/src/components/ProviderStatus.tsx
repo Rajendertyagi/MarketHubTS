@@ -101,6 +101,12 @@ function ProviderRow({ status }: { status: ProviderStatusView }) {
         <div className="flex justify-between gap-2"><dt>Streaming</dt><dd className="text-slate-300">{status.streamingState.replaceAll("_", " ")} (M4)</dd></div>
         <div className="flex justify-between gap-2"><dt>Validated</dt><dd className="text-slate-300">{status.validatedAt ?? "never"}</dd></div>
         <div className="flex justify-between gap-2"><dt>Expiry</dt><dd className="text-slate-300">{status.expiryKnown ? (status.expiresAt ?? "unknown") : "unknown"}</dd></div>
+        {status.id === "FYERS" && status.authState === "AUTHENTICATED" && (
+          <div className="flex justify-between gap-2">
+            <dt>Validated scope</dt>
+            <dd className="text-slate-300">Token/Basic profile only — historical, quotes & depth need the Market Data permission template</dd>
+          </div>
+        )}
         {status.persistenceState && (
           <div className="flex justify-between gap-2">
             <dt>Credential save</dt>

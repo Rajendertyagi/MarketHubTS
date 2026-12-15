@@ -315,6 +315,10 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
       if (["-8", "-15", "-16", "-17"].includes(code)) {
         throw new Error(`FYERS_AUTH_REQUIRED: code ${code}`);
       }
+      // Official: -360 = Standard-plan API rate limit exceeded (transient).
+      if (code === "-360") {
+        throw new Error("TRANSIENT_THROTTLE_429");
+      }
       throw new Error(`FYERS_ERROR_${code}`);
     }
     const columns = expired && Array.isArray(obj.columns) ? obj.columns.map(String) : [];

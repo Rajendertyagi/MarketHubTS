@@ -212,6 +212,13 @@ describe("FyersHistoricalAdapter", () => {
     });
     await expect(unknown.fetchCandles(request({ fromMs: Date.parse("2025-12-01T00:00:00Z"), toMs: Date.parse("2025-12-05T00:00:00Z") })))
       .rejects.toThrow("FYERS_ERROR_-999");
+    // Official -360 = Standard-plan rate limit exceeded -> transient throttle.
+    const rateLimited = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "error", code: -360, message: "rate limit" })
+    });
+    await expect(rateLimited.fetchCandles(request({ fromMs: Date.parse("2025-12-01T00:00:00Z"), toMs: Date.parse("2025-12-05T00:00:00Z") })))
+      .rejects.toThrow("TRANSIENT_THROTTLE_429");
   });
 
   test("single-day daily request whose toMs is the IST candle start passes the UTC-midnight candle through", async () => {

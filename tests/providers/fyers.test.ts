@@ -794,6 +794,17 @@ describe("FYERS V3 non-trading adapter", () => {
     expect(status.error).toContain("login persistence failed");
   });
 
+  test("Phase A: profile 403 is a permission error, never EXPIRED", async () => {
+    const { adapter, credentials } = setup();
+    await credentials.set("FYERS", "access_token", "fyers-access-token");
+    (adapter as unknown as { fetchImpl: unknown }).fetchImpl = async () =>
+      new Response(JSON.stringify({ s: "error", code: -403, message: "permission denied" }), { status: 403 });
+    const status = await adapter.validate();
+    expect(status.authState).toBe("ERROR");
+    expect(status.error).toContain("permission denied (403)");
+    expect(status.error).toContain("Market Data");
+  });
+
   test("replay is rejected while consume persistence is busy (error callback)", async () => {
     const { adapter, authStates } = setup();
     const started = await adapter.startAuth();

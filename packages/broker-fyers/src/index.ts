@@ -474,7 +474,7 @@ export class FyersAdapter implements ProviderAdapter {
         this.status = { ...this.status, authState: "ERROR", error: "FYERS token exchange returned a malformed response", lastErrorAt: this.now().toISOString() };
         return this.getStatus();
       }
-      if (!response.ok || payload?.s !== "ok" || typeof payload?.access_token !== "string" || !payload.access_token.trim()) {
+      if (!response.ok || payload?.s !== "ok" || payload?.code !== 200 || typeof payload?.access_token !== "string" || !payload.access_token.trim()) {
         if (generationAtStart === this.authGeneration) this.queueAuthPersist(consumeState, generationAtStart);
         const code = payload?.code;
         const safeCode = typeof code === "number" && Number.isSafeInteger(code) ? code : undefined;
@@ -639,11 +639,17 @@ export class FyersAdapter implements ProviderAdapter {
       }
       const payload = (await response.json().catch(() => ({}))) as any;
       const code = payload?.code;
-      const authFailure = [-8, -15, -16, -17].includes(code) || response.status === 401 || response.status === 403;
+      // Official mapping: -8/-15/-16/-17 (and 401) = expired/invalid token;
+      // HTTP 403 = permission error (valid token, missing permission) —
+      // never report a permission problem as EXPIRED.
+      const authFailure = [-8, -15, -16, -17].includes(code) || response.status === 401;
+      const permissionFailure = response.status === 403;
       this.status = {
         ...this.status,
         authState: authFailure ? "EXPIRED" : code === -429 || response.status === 429 ? "DEGRADED" : "ERROR",
-        error: `FYERS validation failed (${sanitizeError(payload?.message ?? `HTTP ${response.status}`)})`,
+        error: permissionFailure
+          ? "FYERS validation failed: permission denied (403) — the app may lack the required permission template (Basic for profile; Market Data for historical/quotes/depth)"
+          : `FYERS validation failed (${sanitizeError(payload?.message ?? `HTTP ${response.status}`)})`,
         lastErrorAt: this.now().toISOString()
       };
       return this.getStatus();
@@ -701,7 +707,9 @@ export class FyersAdapter implements ProviderAdapter {
           method: "POST",
           headers: { Accept: "application/json", Authorization: `${this.options.config.fyersAppId}:${token}` }
         }, this.timeoutMs);
-        remoteRevoked = response.ok;
+        // Official logout returns {s, code, message}: require s==="ok" too.
+        const logoutPayload = await response.json().catch(() => null) as { s?: unknown } | null;
+        remoteRevoked = response.ok && logoutPayload?.s === "ok";
       } catch {
         remoteRevoked = false;
       }
