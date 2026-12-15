@@ -444,6 +444,60 @@ describe("FYERS V3 non-trading adapter", () => {
     expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(1); // exchanged once, never persisted
   });
 
+  test("persist re-queued after generation bump cannot resurrect credentials after remove()", async () => {
+    const { credentials, authStates, calls, config } = setup();
+    const busy = () => Object.assign(new Error("Catalog refresh owns the database write lock; retry shortly"), { code: "CATALOG_WRITE_BUSY" });
+    let releaseTokenSet!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseTokenSet = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    let pauseTokenSet = false;
+    const wrappedCredentials = {
+      get: (...args: Parameters<typeof credentials.get>) => credentials.get(...args),
+      set: async (...args: Parameters<typeof credentials.set>) => {
+        if (pauseTokenSet && args[1] === "access_token") {
+          markEntered();
+          await gate; // pause inside persist(), after the stale check
+          throw busy(); // permit busy: persist re-queues under its captured generation
+        }
+        return credentials.set(...args);
+      },
+      delete: (...args: Parameters<typeof credentials.delete>) => credentials.delete(...args),
+      status: () => credentials.status(),
+      reset: () => credentials.reset()
+    };
+    const adapter = new FyersAdapter({
+      credentials: wrappedCredentials,
+      authStates,
+      config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retrySleep: async () => {},
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), init });
+        if (String(url) === FYERS_TOKEN_URL) {
+          return new Response(JSON.stringify({ s: "ok", code: 200, access_token: "fyers-access-token" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+      }
+    });
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+
+    pauseTokenSet = true;
+    const completing = adapter.completeAuth({ code: "single-use-code", state: started.state });
+    await entered; // persist() is paused at the token write, past the stale check
+    const removing = adapter.remove(); // bumps generation, awaits exchange+flush
+    releaseTokenSet(); // token write now fails busy and re-queues (stale generation)
+    await completing;
+    await removing;
+    pauseTokenSet = false;
+    await adapter.flushAuthPersist();
+
+    expect(await credentials.get("FYERS", "access_token")).toBeNull();
+    expect(await credentials.get("FYERS", "app_secret")).toBeNull();
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(1);
+  });
+
   test("replay is rejected while consume persistence is busy (error callback)", async () => {
     const { adapter, authStates } = setup();
     const started = await adapter.startAuth();

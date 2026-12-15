@@ -249,8 +249,8 @@ export class FyersAdapter implements ProviderAdapter {
     });
   }
 
-  private queueAuthPersist(unit: () => Promise<void>): void {
-    this.pendingAuthPersist = { unit, generation: this.authGeneration };
+  private queueAuthPersist(unit: () => Promise<void>, generation: number = this.authGeneration): void {
+    this.pendingAuthPersist = { unit, generation };
     void this.flushAuthPersist();
   }
 
@@ -263,16 +263,20 @@ export class FyersAdapter implements ProviderAdapter {
   async cancelPendingAuthPersist(): Promise<void> {
     this.authGeneration++;
     this.pendingAuthPersist = null;
-    const inFlight = this.authPersistPromise;
-    if (inFlight) {
-      try { await inFlight; } catch {}
-    }
-    // Also wait for an in-flight OAuth exchange: it captured the previous
-    // generation at callback start and will refuse to persist once stale,
-    // so awaiting it here serializes remove/reset before credential deletes.
-    const exchange = this.authExchangePromise;
-    if (exchange) {
-      try { await exchange; } catch {}
+    // Await until both flush and exchange are quiescent: an exchange
+    // finishing during the await may queue a (stale-generation) unit and
+    // start a flush, so re-read both promises until neither is active.
+    // Stale units abort on the generation check without writing.
+    for (;;) {
+      const inFlight = this.authPersistPromise;
+      const exchange = this.authExchangePromise;
+      if (!inFlight && !exchange) return;
+      if (inFlight) {
+        try { await inFlight; } catch {}
+      }
+      if (exchange) {
+        try { await exchange; } catch {}
+      }
     }
   }
 
@@ -359,12 +363,12 @@ export class FyersAdapter implements ProviderAdapter {
       await this.authStates?.consume("FYERS", stateHash);
     };
     if (input.error) {
-      this.queueAuthPersist(consumeState);
+      if (generationAtStart === this.authGeneration) this.queueAuthPersist(consumeState, generationAtStart);
       this.status = { ...this.status, authState: "ERROR", error: `FYERS authorization failed: ${sanitizeError(input.error)}`, lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
     if (!input.code) {
-      this.queueAuthPersist(consumeState);
+      if (generationAtStart === this.authGeneration) this.queueAuthPersist(consumeState, generationAtStart);
       this.status = { ...this.status, authState: "ERROR", error: "FYERS authorization code missing", lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
@@ -386,12 +390,12 @@ export class FyersAdapter implements ProviderAdapter {
       try {
         payload = await response.json();
       } catch {
-        this.queueAuthPersist(consumeState);
+        if (generationAtStart === this.authGeneration) this.queueAuthPersist(consumeState, generationAtStart);
         this.status = { ...this.status, authState: "ERROR", error: "FYERS token exchange returned a malformed response", lastErrorAt: this.now().toISOString() };
         return this.getStatus();
       }
       if (!response.ok || payload?.s !== "ok" || typeof payload?.access_token !== "string" || !payload.access_token.trim()) {
-        this.queueAuthPersist(consumeState);
+        if (generationAtStart === this.authGeneration) this.queueAuthPersist(consumeState, generationAtStart);
         const code = payload?.code;
         const safeCode = typeof code === "number" && Number.isSafeInteger(code) ? code : undefined;
         const detail = sanitizeError(payload?.message ?? `HTTP ${response.status}`);
@@ -430,7 +434,7 @@ export class FyersAdapter implements ProviderAdapter {
         await persist();
       } catch (error) {
         if (!isCatalogBusyError(error)) throw error;
-        this.queueAuthPersist(persist);
+        this.queueAuthPersist(persist, generationAtStart);
       }
       this.status = {
         ...this.status,
@@ -444,7 +448,7 @@ export class FyersAdapter implements ProviderAdapter {
       };
       return this.getStatus();
     } catch (error) {
-      this.queueAuthPersist(consumeState);
+      if (generationAtStart === this.authGeneration) this.queueAuthPersist(consumeState, generationAtStart);
       this.status = {
         ...this.status, authState: "ERROR",
         error: exchangeSucceeded

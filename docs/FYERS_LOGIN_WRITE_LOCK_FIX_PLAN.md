@@ -31,6 +31,7 @@ Two further races were closed after the first audit rounds:
 
 - **In-flight exchange vs remove/reset.** An OAuth exchange already in progress when `remove()` starts could finish afterward and queue persistence under the new generation. Fix: `completeAuth` captures the lifecycle generation at callback start and registers an in-flight exchange promise; `cancelPendingAuthPersist()` (used by `remove()` and reset) bumps the generation and awaits both the flush and the exchange; a stale callback refuses to persist or queue credentials. Deterministic test: pause the token exchange, remove, release, assert no credentials are written.
 - **Reset cancellation ordering.** Cancellation now runs inside the admitted write scope in the reset route, so a busy-rejected reset (503) cannot cancel a valid pending login.
+- **Persist-phase re-queue.** A persist that starts before cancellation and re-queues after a busy failure must carry the callback-start generation (not the current one), consume-only queues from stale callbacks are suppressed, and cancellation loops until both flush and exchange are quiescent. Deterministic test: pause inside the token write, remove, release with busy, assert no resurrection.
 
 ## Tests
 
