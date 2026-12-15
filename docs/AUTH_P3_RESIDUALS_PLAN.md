@@ -8,9 +8,9 @@
 
 **Problem:** `resetLocalState()` releases the lifecycle gate when it returns, but the reset route then runs `credentials.reset()` (key rotation + row wipe). A login admitted in that sliver can persist a token after the wipe (encrypted under the pre-rotation key or resurrecting a credential).
 
-**Fix:** hold each adapter's gate across the wipe. Concretely: split `resetLocalState` into close/cleanup/open phases exposed as `beginLocalReset()` / `endLocalReset()` (or a single `withLocalReset(fn)`), and have the reset route run: close both gates → registry cleanup → `credentials.reset()` → reopen gates. Generation bump stays inside cleanup. Overlapping remove/reset refcounts must remain correct (close count only returns to 0 when the last holder releases).
+**Fix:** hold each adapter's gate across the wipe via a leak-proof seam: `withLocalReset(fn)` on each adapter (increments the refcount, runs `fn` in `try/finally` that decrements — reopen is guaranteed even when cleanup or the wipe throws, including the 503-mapped path). The reset route runs: `withLocalReset` (both adapters, via registry) → cleanup → `credentials.reset()` → reopen in `finally`. The inner `resetLocalState` keeps its own refcount increment (count 2 during cleanup, 1 across the wipe) — never assign 0. Generation bump stays inside cleanup. Overlapping remove/reset refcounts remain correct (count returns to 0 only when the last holder releases).
 
-**Tests:** deterministic interleaving — start reset (paused inside cleanup), attempt `completeAuth`/`setToken` (must be refused), release, assert no credential written after wipe; overlapping remove+reset keeps gate closed until both finish.
+**Tests:** deterministic interleaving — start reset (paused inside cleanup), attempt `completeAuth`/`setToken` (must be refused), release, assert no credential written after wipe **and re-admission works after completion** (count back to 0, fresh login succeeds); overlapping remove+reset keeps gate closed until both finish.
 
 ### P3-2 — Upstox status reset skipped on cleanup error
 
@@ -32,7 +32,7 @@
 
 **Problem:** no test exercises reset overlapping remove (gate refcount under concurrency was verified by inspection only).
 
-**Fix:** deterministic test: pause `remove()` mid-flight (paused logout), run reset, assert gate stays closed until both complete and final state is fully cleared (no credentials, AUTH_REQUIRED, no persistenceState).
+**Fix:** deterministic test: pause `remove()` mid-flight (paused logout), run reset, assert gate stays closed while both run, final state fully cleared (no credentials, AUTH_REQUIRED, no persistenceState), and a subsequent `startAuth` succeeds only after both finish.
 
 ## Invariants
 
@@ -42,5 +42,8 @@
 
 ## Out of scope
 
-- Reset 503 message wording on partial wipe (documented behavior, accepted).
 - Scheduler P3 residuals and expired-availability decision (separate batches).
+
+## Folded-in wording fix
+
+The reset route's 503 message ("Credential reset aborted before wipe") can be false if `credentials.reset()` partially completed and threw. Soften to "credential reset failed; verify credential state" in the same route edit (plan-audit amendment).
