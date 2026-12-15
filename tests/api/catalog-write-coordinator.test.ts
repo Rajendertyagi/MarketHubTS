@@ -546,13 +546,17 @@ describe("G0-C source-scan guards", () => {
 
   test("every database write module carries injected guard calls", () => {
     const expected: Array<[string, number]> = [
-      ["app-settings.ts", 1], ["credentials.ts", 3], ["provider-settings.ts", 2],
+      ["app-settings.ts", 1], ["credentials.ts", 2], ["provider-settings.ts", 2],
       ["subscriptions.ts", 1], ["repositories/catalog.ts", 10], ["repositories/candles.ts", 5],
       ["repositories/snapshots.ts", 4], ["repositories/mcp-activity.ts", 3]
     ];
     for (const [name, min] of expected) {
       const source = readFileSync(join(ROOT, "packages/database/src", name), "utf8");
-      const calls = source.match(/guard\?\.assertWritable\(/g)?.length ?? 0;
+      // R1: scoped stores gate via guard.withScope (held across awaits) with
+      // one fallback assert; count both admission forms.
+      const calls = (source.match(/guard\?\.assertWritable\(/g)?.length ?? 0)
+        + (source.match(/guard\.withScope\(/g)?.length ?? 0)
+        + (source.match(/guard\?\.withScope\(/g)?.length ?? 0);
       expect(calls, `${name} gate count`).toBeGreaterThanOrEqual(min);
     }
   });

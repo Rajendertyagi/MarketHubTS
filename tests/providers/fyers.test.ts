@@ -498,6 +498,63 @@ describe("FYERS V3 non-trading adapter", () => {
     expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(1);
   });
 
+  test("concurrent callbacks with the same state: exactly one exchange (R2 atomic claim)", async () => {
+    const { adapter, credentials, calls } = setup();
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+    const input = { code: "single-use-code", state: started.state };
+    const [first, second] = await Promise.all([adapter.completeAuth(input), adapter.completeAuth(input)]);
+    const authenticated = [first, second].filter((s) => s.authState === "AUTHENTICATED");
+    expect(authenticated).toHaveLength(1);
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(1);
+    expect(await credentials.get("FYERS", "access_token")).toBe("fyers-access-token");
+  });
+
+  test("lifecycle gate: callbacks and mutations refused while remove() runs (R2)", async () => {
+    const { adapter, credentials, calls, config } = setup();
+    let releaseExchange!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseExchange = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    const gated = new FyersAdapter({
+      credentials,
+      authStates: (adapter as unknown as { options: { authStates: never } }).options.authStates,
+      config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retrySleep: async () => {},
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), init });
+        if (String(url) === FYERS_TOKEN_URL) {
+          markEntered();
+          await gate;
+          return new Response(JSON.stringify({ s: "ok", code: 200, access_token: "fyers-access-token" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+      }
+    });
+    await gated.setAppSecret("top-secret-app-secret");
+    const started = await gated.startAuth();
+    const completing = gated.completeAuth({ code: "single-use-code", state: started.state });
+    await entered;
+    const removing = gated.remove(); // closes the lifecycle gate, awaits exchange
+    // Wait until the gate is actually closed (remove() first reads the token
+    // for logout, then cancels), then probe refusals deterministically.
+    for (let i = 0; i < 100 && !(gated as unknown as { lifecycleClosed: boolean }).lifecycleClosed; i++) {
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    expect((gated as unknown as { lifecycleClosed: boolean }).lifecycleClosed).toBe(true);
+    // New work is refused while removal is in progress.
+    await expect(gated.startAuth()).rejects.toThrow(/being removed/);
+    await expect(gated.setAppSecret("another-secret")).rejects.toThrow(/being removed/);
+    const late = await gated.completeAuth({ code: "late-code", state: started.state });
+    expect(late.authState).toBe("ERROR");
+    releaseExchange();
+    await completing;
+    await removing;
+    expect(await credentials.get("FYERS", "access_token")).toBeNull();
+    expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(1);
+  });
+
   test("replay is rejected while consume persistence is busy (error callback)", async () => {
     const { adapter, authStates } = setup();
     const started = await adapter.startAuth();

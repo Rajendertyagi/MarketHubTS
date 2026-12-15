@@ -83,6 +83,14 @@ export interface CatalogWriteGuard {
   assertWritable(priority: WritePriority, scope?: WriteScope): void | "SKIP";
   acquireWriteScope(priority: WritePriority): WriteScope;
   releaseWriteScope(scope: WriteScope): void;
+  /**
+   * Run `fn` inside ONE admitted write scope (R1): the scope is held across
+   * every await in `fn`, so a catalog refresh cannot take ownership between
+   * an admission check and the actual write. Throws when busy at admission.
+   * Optional for legacy test doubles; production stores fall back to a
+   * transient assert when absent.
+   */
+  withScope?<T>(priority: WritePriority, fn: () => T | Promise<T>): Promise<T>;
 }
 
 export * from "./market";

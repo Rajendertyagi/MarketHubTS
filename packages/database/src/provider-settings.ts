@@ -13,19 +13,28 @@ export class SqliteProviderSettings implements ProviderSettings {
     return row?.value ?? null;
   }
 
+  /** R1: one admitted scope per write (held across the statement). */
+  private async scoped<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.guard?.withScope) return this.guard.withScope("I", fn);
+    this.guard?.assertWritable("I");
+    return fn();
+  }
+
   async set(key: string, value: string): Promise<void> {
-    this.guard?.assertWritable("I"); // G0-C #11/#13
-    const now = new Date().toISOString();
-    this.handle.db
-      .insert(providerSettings)
-      .values({ key, value, updatedAt: now })
-      .onConflictDoUpdate({ target: providerSettings.key, set: { value, updatedAt: now } })
-      .run();
+    await this.scoped(async () => {
+      const now = new Date().toISOString();
+      this.handle.db
+        .insert(providerSettings)
+        .values({ key, value, updatedAt: now })
+        .onConflictDoUpdate({ target: providerSettings.key, set: { value, updatedAt: now } })
+        .run();
+    });
   }
 
   async delete(key: string): Promise<void> {
-    this.guard?.assertWritable("I"); // G0-C #13/#15
-    this.handle.db.delete(providerSettings).where(eq(providerSettings.key, key)).run();
+    await this.scoped(async () => {
+      this.handle.db.delete(providerSettings).where(eq(providerSettings.key, key)).run();
+    });
   }
 
   async all(): Promise<Record<string, string>> {

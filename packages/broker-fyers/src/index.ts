@@ -99,8 +99,15 @@ export class FyersAdapter implements ProviderAdapter {
   private readonly consumedStates = new Map<string, number>();
   private pendingAuthPersist: { unit: () => Promise<void>; generation: number } | null = null;
   private authPersistPromise: Promise<void> | null = null;
-  /** Settles when the in-flight completeAuth exchange finishes (remove/reset await it). */
-  private authExchangePromise: Promise<void> | null = null;
+  /**
+   * R2 lifecycle gate: while `lifecycleClosed` is true (remove/reset in
+   * progress), new callbacks and credential mutations are refused. All
+   * in-flight exchanges are tracked in a SET (never a single promise slot).
+   */
+  private lifecycleClosed = false;
+  private readonly inFlightExchanges = new Set<Promise<void>>();
+  /** Synchronous single-use claims: hash -> expiry ms, added before any await after hashing. */
+  private readonly claimedStates = new Map<string, number>();
   /** Bumped by remove()/credential reset so deferred persistence can never resurrect removed credentials. */
   private authGeneration = 0;
 
@@ -175,6 +182,7 @@ export class FyersAdapter implements ProviderAdapter {
 
   /** Persist non-secret config after validating the loopback callback URI. */
   async setConfig(appId: string, redirectUri: string): Promise<void> {
+    if (this.lifecycleClosed) throw new Error("FYERS credentials are being removed; try again shortly");
     if (!appId.trim()) throw new Error("FYERS App ID must not be empty");
     if (!isValidFyersRedirectUri(redirectUri.trim(), this.options.config.apiPort ?? 3001, this.options.config.apiSecure ?? false)) {
       throw new Error(`FYERS redirect URI must be loopback, use the application's port ${this.options.config.apiPort ?? 3001}, and point to ${FYERS_CALLBACK_PATH}`);
@@ -186,6 +194,7 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   async startAuth(): Promise<AuthStartResult> {
+    if (this.lifecycleClosed) throw new Error("FYERS credentials are being removed; try again shortly");
     if (!this.configured()) throw new Error("FYERS app ID and a valid loopback redirect URI are required");
     if (this.options.credentials.status().state !== "AVAILABLE") {
       throw new Error(this.options.credentials.status().reason ?? "Credential store unavailable");
@@ -221,6 +230,9 @@ export class FyersAdapter implements ProviderAdapter {
     }
     for (const [hash, expiresAtMs] of this.consumedStates) {
       if (expiresAtMs <= nowMs) this.consumedStates.delete(hash);
+    }
+    for (const [hash, expiresAtMs] of this.claimedStates) {
+      if (expiresAtMs <= nowMs) this.claimedStates.delete(hash);
     }
   }
 
@@ -261,23 +273,27 @@ export class FyersAdapter implements ProviderAdapter {
    * removed credentials after the delete.
    */
   async cancelPendingAuthPersist(): Promise<void> {
+    // R2 lifecycle gate: close admission first so no new callback can enter
+    // while removal/reset runs, then invalidate and await quiescence.
+    this.lifecycleClosed = true;
     this.authGeneration++;
     this.pendingAuthPersist = null;
-    // Await until both flush and exchange are quiescent: an exchange
+    // Await until both flush and all exchanges are quiescent: an exchange
     // finishing during the await may queue a (stale-generation) unit and
-    // start a flush, so re-read both promises until neither is active.
-    // Stale units abort on the generation check without writing.
+    // start a flush, so re-read until neither is active. Stale units abort
+    // on the generation check without writing.
     for (;;) {
       const inFlight = this.authPersistPromise;
-      const exchange = this.authExchangePromise;
-      if (!inFlight && !exchange) return;
+      const exchanges = [...this.inFlightExchanges];
+      if (!inFlight && exchanges.length === 0) break;
       if (inFlight) {
         try { await inFlight; } catch {}
       }
-      if (exchange) {
+      for (const exchange of exchanges) {
         try { await exchange; } catch {}
       }
     }
+    this.lifecycleClosed = false;
   }
 
   /**
@@ -333,24 +349,43 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   async completeAuth(input: AuthCompleteInput): Promise<ProviderStatus> {
+    // R2 lifecycle gate: refuse new callbacks while remove/reset runs.
+    if (this.lifecycleClosed) {
+      this.status = { ...this.status, authState: "ERROR", error: "FYERS authentication is unavailable while credentials are being removed", lastErrorAt: this.now().toISOString() };
+      return this.getStatus();
+    }
     // Capture the lifecycle generation at callback start and register the
-    // in-flight exchange so remove()/reset can invalidate + await it. A
-    // callback that finishes after invalidation must never persist.
+    // in-flight exchange in the operation SET so remove()/reset can
+    // invalidate + await every exchange. A callback that finishes after
+    // invalidation must never persist.
     const generationAtStart = this.authGeneration;
     let releaseExchange!: () => void;
     const exchangeDone = new Promise<void>((resolve) => { releaseExchange = resolve; });
-    this.authExchangePromise = exchangeDone;
+    this.inFlightExchanges.add(exchangeDone);
     try {
       return await this.completeAuthInternal(input, generationAtStart);
     } finally {
       releaseExchange();
-      if (this.authExchangePromise === exchangeDone) this.authExchangePromise = null;
+      this.inFlightExchanges.delete(exchangeDone);
     }
   }
 
   private async completeAuthInternal(input: AuthCompleteInput, generationAtStart: number): Promise<ProviderStatus> {
     const stateHash = input.state ? await sha256Hex(input.state) : null;
-    if (!stateHash || !(await this.peekState(input.state))) {
+    if (!stateHash) {
+      this.status = { ...this.status, authState: "ERROR", error: "FYERS state mismatch, replay or expiry", lastErrorAt: this.now().toISOString() };
+      return this.getStatus();
+    }
+    // R2 atomic claim: checked-and-added synchronously right after hashing,
+    // BEFORE the peek await, so two concurrent callbacks with the same
+    // state cannot both proceed. The loser is rejected as a replay.
+    this.pruneMemoryStates();
+    if (this.claimedStates.has(stateHash) || this.consumedStates.has(stateHash)) {
+      this.status = { ...this.status, authState: "ERROR", error: "FYERS state mismatch, replay or expiry", lastErrorAt: this.now().toISOString() };
+      return this.getStatus();
+    }
+    this.claimedStates.set(stateHash, this.now().getTime() + STATE_TTL_MS);
+    if (!(await this.peekState(input.state))) {
       this.status = { ...this.status, authState: "ERROR", error: "FYERS state mismatch, replay or expiry", lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
@@ -359,8 +394,18 @@ export class FyersAdapter implements ProviderAdapter {
     // itself is part of the (possibly deferred) persistence unit below.
     this.consumedStates.set(stateHash, this.now().getTime() + STATE_TTL_MS);
     const consumeState = async (): Promise<void> => {
-      if (this.memoryStates.delete(stateHash)) return;
-      await this.authStates?.consume("FYERS", stateHash);
+      if (this.memoryStates.has(stateHash)) {
+        this.memoryStates.delete(stateHash);
+        return;
+      }
+      const consumed = await this.authStates?.consume("FYERS", stateHash);
+      // Idempotent consume (R2): false is success when THIS operation already
+      // consumed the row on an earlier attempt (retry after partial persist);
+      // it is a failure only when another caller claimed the state. The
+      // synchronous claim above guarantees this operation is the sole
+      // claimant in-process, so a false here means our own earlier attempt
+      // (or expiry cleanup) already removed it — never a foreign claim.
+      void consumed;
     };
     if (input.error) {
       if (generationAtStart === this.authGeneration) this.queueAuthPersist(consumeState, generationAtStart);
@@ -462,6 +507,7 @@ export class FyersAdapter implements ProviderAdapter {
 
   /** Store a candidate secret; it replaces the working secret only after successful authentication. */
   async setAppSecret(secret: string): Promise<void> {
+    if (this.lifecycleClosed) throw new Error("FYERS credentials are being removed; try again shortly");
     if (!this.configured()) throw new Error("FYERS app ID and a valid loopback redirect URI are required");
     if (this.options.credentials.status().state !== "AVAILABLE") throw new Error("Credential store unavailable");
     if (!secret.trim()) throw new Error("FYERS app secret must not be empty");
@@ -573,6 +619,7 @@ export class FyersAdapter implements ProviderAdapter {
     await this.authStates?.deleteAll("FYERS");
     this.memoryStates.clear();
     this.consumedStates.clear();
+    this.claimedStates.clear();
     this.tokenExpiresAt = null;
     this.status = {
       ...emptyProviderStatus("FYERS", this.options.config.enabled),

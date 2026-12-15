@@ -164,11 +164,23 @@ export class SqliteCredentialStore implements CredentialStore {
     }
   }
 
+  /**
+   * R1: run a credential write inside ONE admitted scope held across every
+   * await (key import, encryption, DB write), so a catalog refresh cannot
+   * take ownership between the admission check and the write. Falls back to
+   * a transient assert for legacy guards without withScope.
+   */
+  private async scoped<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.guard?.withScope) return this.guard.withScope("I", fn);
+    this.guard?.assertWritable("I");
+    return fn();
+  }
+
   async set(provider: ProviderId, name: string, value: string): Promise<void> {
-    this.guard?.assertWritable("I"); // G0-C #10/#12/#13: before encryption/key work
     if (!value || value.trim().length === 0) {
       throw new Error("Refusing to store an empty credential; existing value is preserved");
     }
+    await this.scoped(async () => {
     const key = this.requireKey();
     const nonce = randomBytes(NONCE_BYTES);
     const cryptoKey = await this.importKey(key);
@@ -205,26 +217,29 @@ export class SqliteCredentialStore implements CredentialStore {
         }
       })
       .run();
+    });
   }
 
   async delete(provider: ProviderId, name: string): Promise<void> {
-    this.guard?.assertWritable("I"); // G0-C #13/#15
-    this.handle.db
-      .delete(providerCredentials)
-      .where(and(eq(providerCredentials.provider, provider), eq(providerCredentials.name, name)))
-      .run();
+    await this.scoped(async () => {
+      this.handle.db
+        .delete(providerCredentials)
+        .where(and(eq(providerCredentials.provider, provider), eq(providerCredentials.name, name)))
+        .run();
+    });
   }
 
   async reset(): Promise<void> {
-    this.guard?.assertWritable("I"); // G0-C #16: before DB delete AND key-file replace
-    // Explicit destructive reset: discard unrecoverable credential rows and create a new key.
-    this.handle.db.delete(providerCredentials).run();
-    try {
-      if (existsSync(this.keyPath)) unlinkSync(this.keyPath);
-    } catch {}
-    const key = randomBytes(KEY_BYTES);
-    writeFileSync(this.keyPath, key, { flag: "wx", mode: 0o600 });
-    this.key = key;
-    this.statusValue = { state: "AVAILABLE", keyPath: this.keyPath };
+    await this.scoped(async () => {
+      // Explicit destructive reset: discard unrecoverable credential rows and create a new key.
+      this.handle.db.delete(providerCredentials).run();
+      try {
+        if (existsSync(this.keyPath)) unlinkSync(this.keyPath);
+      } catch {}
+      const key = randomBytes(KEY_BYTES);
+      writeFileSync(this.keyPath, key, { flag: "wx", mode: 0o600 });
+      this.key = key;
+      this.statusValue = { state: "AVAILABLE", keyPath: this.keyPath };
+    });
   }
 }
