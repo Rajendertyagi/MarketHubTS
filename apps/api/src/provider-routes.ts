@@ -13,6 +13,22 @@ import { sanitizeError, type MarketDataService, type ProviderRegistry } from "@m
 import type { UpstoxAdapter } from "@markethub/broker-upstox";
 import type { FyersAdapter } from "@markethub/broker-fyers";
 import { runInteractiveWrite, writeBusyResponse, type ApiWriteGuard } from "./catalog-write-coordinator";
+import { isLocalPeer } from "./lib/net";
+
+/**
+ * R6: credential management is local-owner only. Reads (provider status)
+ * stay LAN-accessible; every mutation below requires a loopback peer.
+ * The FYERS callback is a browser redirect to the loopback redirect_uri,
+ * so it passes only when the browser runs on the API host (consistent
+ * with the loopback redirect-URI validation in the FYERS adapter).
+ */
+function localOwnerOnly(c: { req: { raw: Request }; env: unknown }): Response | null {
+  if (isLocalPeer(c.req.raw, c.env)) return null;
+  return Response.json(
+    apiErrorSchema.parse({ error: "forbidden", message: "Provider credential management is local-owner only" }),
+    { status: 403 }
+  );
+}
 
 export interface ProviderRouteDependencies {
   providerRegistry?: ProviderRegistry;
@@ -59,6 +75,8 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
 
   if (deps.upstox && deps.credentials) {
     app.post("/api/provider/upstox/token", async (c) => {
+      const forbidden = localOwnerOnly(c);
+      if (forbidden) return forbidden;
       const body = await c.req.json().catch(() => ({})) as any;
       if (typeof body?.token !== "string" || !body.token.trim()) {
         return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "A non-empty token is required" }), 400);
@@ -78,6 +96,8 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
 
   if (deps.fyers && deps.providerConfig) {
     app.post("/api/provider/fyers/config", async (c) => {
+      const forbidden = localOwnerOnly(c);
+      if (forbidden) return forbidden;
       const body = await c.req.json().catch(() => ({})) as any;
       if (typeof body?.appId !== "string" || typeof body?.redirectUri !== "string") {
         return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "appId and redirectUri are required" }), 400);
@@ -96,6 +116,8 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
     });
 
     app.post("/api/provider/fyers/app-secret", async (c) => {
+      const forbidden = localOwnerOnly(c);
+      if (forbidden) return forbidden;
       const body = await c.req.json().catch(() => ({})) as any;
       if (typeof body?.appSecret !== "string" || !body.appSecret.trim()) {
         return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "A non-empty appSecret is required" }), 400);
@@ -111,6 +133,8 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
     });
 
     app.post("/api/provider/fyers/auth/start", async (c) => {
+      const forbidden = localOwnerOnly(c);
+      if (forbidden) return forbidden;
       try {
         // No write scope: startAuth falls back to in-memory state when a
         // catalog refresh owns the write permit, so login never 503s here.
@@ -122,6 +146,8 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
     });
 
     app.get("/api/provider/fyers/callback", async (c) => {
+      const forbidden = localOwnerOnly(c);
+      if (forbidden) return forbidden;
       // FYERS returns `auth_code` as the authorization code and `code` as a
       // numeric response status (e.g. 200). Never pass the numeric status as
       // the authorization code.
@@ -159,6 +185,8 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
 
   if (deps.providerRegistry) {
     app.post("/api/provider/:id/validate", async (c) => {
+      const forbidden = localOwnerOnly(c);
+      if (forbidden) return forbidden;
       const id = c.req.param("id") as ProviderId;
       if (id !== "UPSTOX" && id !== "FYERS") {
         return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Unknown provider" }), 400);
@@ -170,6 +198,8 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
     });
 
     app.post("/api/provider/:id/remove", async (c) => {
+      const forbidden = localOwnerOnly(c);
+      if (forbidden) return forbidden;
       const id = c.req.param("id") as ProviderId;
       if (id !== "UPSTOX" && id !== "FYERS") {
         return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Unknown provider" }), 400);
@@ -190,6 +220,8 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
 
   if (deps.credentials) {
     app.post("/api/credentials/reset", async (c) => {
+      const forbidden = localOwnerOnly(c);
+      if (forbidden) return forbidden;
       const body = await c.req.json().catch(() => ({})) as any;
       if (body?.confirm !== true) {
         return c.json(apiErrorSchema.parse({ error: "confirmation_required", message: "Set confirm=true" }), 400);
