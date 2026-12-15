@@ -15,7 +15,7 @@ Prove scheduled incremental sync works live against real providers with a delibe
 5. Scheduler currently OFF; canary enables it only for the bounded scope below, then disables it again.
 6. **Each canary canonical ID already has stored `5m` candles** (verified read-only before execution). A brand-new config has neither `latestStoredMs` nor a cursor floor, so `planIncrementalRange` returns `INITIAL_BACKFILL_REQUIRED` and the job pauses without fetching — with backfill excluded, a fresh instrument would make the canary a no-op. If no stored `5m` candles exist, a separately authorized pre-seed/initial backfill is required first.
 7. **No other enabled sync configs exist** (verified read-only). Enabling scheduled enqueue fires `enqueueDue` for *every* enabled config, so any pre-existing enabled config would silently widen the blast radius beyond the canary scope.
-8. Provider credential/status validation passes for both providers, and no catalog refresh is running or reserved (permit IDLE/RESERVED).
+8. Provider credential/status validation passes for both providers, and no catalog refresh is running or reserved (write permit IDLE).
 
 ## Canary scope (bounded)
 
