@@ -535,6 +535,8 @@ export class FyersAdapter implements ProviderAdapter {
       if (generationAtStart === this.authGeneration) this.queueAuthPersist(consumeState, generationAtStart);
       this.status = {
         ...this.status, authState: "ERROR",
+        // R4 P3: a failed synchronous persist is FAILED, not left PENDING.
+        ...(exchangeSucceeded ? { persistenceState: "FAILED" as const } : {}),
         error: exchangeSucceeded
           ? `FYERS login persistence failed: ${sanitizeError(error)}`
           : `FYERS token exchange failed: ${sanitizeError(error)}`,
@@ -581,6 +583,9 @@ export class FyersAdapter implements ProviderAdapter {
       this.status = { ...this.status, authState: "AUTH_REQUIRED", error: null, validatedAt: null };
       return this.getStatus();
     }
+    // Stale validation (remove/reset ran during the credential read): never
+    // overwrite the removal's status with a pre-removal verdict.
+    if (generationAtStart !== this.authGeneration) return this.getStatus();
     // Use the persisted expiry when known; never recalculate a next-day expiry over it.
     const expiry = new Date(this.tokenExpiresAt ?? nextIstExpiry(this.now()).toISOString());
     if (this.now().getTime() >= expiry.getTime()) {
@@ -597,6 +602,9 @@ export class FyersAdapter implements ProviderAdapter {
         : await fetchWithRetry(this.fetchImpl, FYERS_PROFILE_URL, init, this.timeoutMs, {
             sleep: this.options.retrySleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
           });
+      // Stale validation (remove/reset ran during the network call): never
+      // overwrite the removal's status with a pre-removal verdict.
+      if (generationAtStart !== this.authGeneration) return this.getStatus();
       if (response.ok) {
         let payload: any;
         try {
@@ -605,9 +613,6 @@ export class FyersAdapter implements ProviderAdapter {
           this.status = { ...this.status, authState: "ERROR", error: "FYERS validation returned a malformed response", lastErrorAt: this.now().toISOString() };
           return this.getStatus();
         }
-        // Stale validation (remove/reset ran during the network call): never
-        // restore AUTHENTICATED over the removal's status.
-        if (generationAtStart !== this.authGeneration) return this.getStatus();
         if (payload?.s !== "ok" || payload?.code !== 200 || typeof payload?.data !== "object" || payload.data === null) {
           this.status = { ...this.status, authState: "ERROR", error: "FYERS validation returned an unexpected response shape", lastErrorAt: this.now().toISOString() };
           return this.getStatus();
@@ -643,6 +648,7 @@ export class FyersAdapter implements ProviderAdapter {
       };
       return this.getStatus();
     } catch (error) {
+      if (generationAtStart !== this.authGeneration) return this.getStatus();
       this.status = { ...this.status, authState: "ERROR", error: `FYERS validation failed: ${sanitizeError(error)}`, lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }

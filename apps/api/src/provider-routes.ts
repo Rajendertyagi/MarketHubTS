@@ -242,11 +242,21 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
       // cleared) runs INSIDE the admitted scope BEFORE the credential wipe,
       // so a busy-rejected reset cancels nothing and a completed reset
       // leaves no stale authenticated state behind.
-      const reset = await runInteractiveWrite(deps.writeGuard, async () => {
-        await deps.providerRegistry?.resetAllLocalState();
-        await deps.credentials!.reset();
-        return true;
-      });
+      // Fail-closed: if cleanup throws, credentials are NOT wiped and the
+      // route returns retryable 503 (an adapter may already have cleared
+      // its own state; the next validate/reset reconciles).
+      let reset: boolean | Response;
+      try {
+        reset = await runInteractiveWrite(deps.writeGuard, async () => {
+          await deps.providerRegistry?.resetAllLocalState();
+          await deps.credentials!.reset();
+          return true;
+        });
+      } catch (error) {
+        return busyResponse(error instanceof CatalogWriteBusyError ? error : new CatalogWriteBusyError(
+          `Credential reset aborted before wipe: ${error instanceof Error ? error.message : String(error)}`
+        ));
+      }
       if (reset instanceof Response) return reset;
       return c.json({ ok: true, message: "Credential store reset; re-authentication required" });
     });
