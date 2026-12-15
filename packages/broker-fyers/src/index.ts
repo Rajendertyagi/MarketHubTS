@@ -263,6 +263,8 @@ export class FyersAdapter implements ProviderAdapter {
 
   private queueAuthPersist(unit: () => Promise<void>, generation: number = this.authGeneration): void {
     this.pendingAuthPersist = { unit, generation };
+    // R4: deferred persistence is visible as PENDING until the flush lands.
+    this.status = { ...this.status, persistenceState: "PENDING" };
     void this.flushAuthPersist();
   }
 
@@ -330,7 +332,7 @@ export class FyersAdapter implements ProviderAdapter {
             if (!isCatalogBusyError(error)) {
               if (this.pendingAuthPersist === pending) this.pendingAuthPersist = null;
               this.status = {
-                ...this.status, authState: "ERROR",
+                ...this.status, authState: "ERROR", persistenceState: "FAILED",
                 error: `FYERS login persistence failed: ${sanitizeError(error)}`,
                 lastErrorAt: this.now().toISOString()
               };
@@ -342,13 +344,18 @@ export class FyersAdapter implements ProviderAdapter {
         if (!persisted) {
           if (this.pendingAuthPersist === pending) this.pendingAuthPersist = null;
           this.status = {
-            ...this.status, authState: "ERROR",
+            ...this.status, authState: "ERROR", persistenceState: "FAILED",
             error: "FYERS login persistence timed out; please log in again",
             lastErrorAt: this.now().toISOString()
           };
           return;
         }
         if (this.pendingAuthPersist === pending) this.pendingAuthPersist = null;
+        // R4: durable save landed — resolve PENDING to SAVED (only when no
+        // newer unit is queued behind this one).
+        if (!this.pendingAuthPersist && this.status.persistenceState === "PENDING") {
+          this.status = { ...this.status, persistenceState: "SAVED" };
+        }
       }
     };
     this.authPersistPromise = run().finally(() => { this.authPersistPromise = null; });
@@ -482,8 +489,10 @@ export class FyersAdapter implements ProviderAdapter {
         await this.options.credentials.set("FYERS", FYERS_ACCESS_TOKEN_CREDENTIAL, payload.access_token);
         await this.options.settings?.set(FYERS_EXPIRY_SETTING, this.tokenExpiresAt!);
       };
+      let persistedNow = false;
       try {
         await persist();
+        persistedNow = true;
       } catch (error) {
         if (!isCatalogBusyError(error)) throw error;
         this.queueAuthPersist(persist, generationAtStart);
@@ -491,6 +500,8 @@ export class FyersAdapter implements ProviderAdapter {
       this.status = {
         ...this.status,
         authState: "AUTHENTICATED",
+        // R4: SAVED only when the synchronous persist landed; PENDING while deferred.
+        persistenceState: persistedNow ? "SAVED" : "PENDING",
         validatedAt: this.now().toISOString(),
         expiresAt: this.tokenExpiresAt,
         expiryKnown: true,

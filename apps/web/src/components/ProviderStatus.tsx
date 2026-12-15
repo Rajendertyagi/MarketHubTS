@@ -101,6 +101,14 @@ function ProviderRow({ status }: { status: ProviderStatusView }) {
         <div className="flex justify-between gap-2"><dt>Streaming</dt><dd className="text-slate-300">{status.streamingState.replaceAll("_", " ")} (M4)</dd></div>
         <div className="flex justify-between gap-2"><dt>Validated</dt><dd className="text-slate-300">{status.validatedAt ?? "never"}</dd></div>
         <div className="flex justify-between gap-2"><dt>Expiry</dt><dd className="text-slate-300">{status.expiryKnown ? (status.expiresAt ?? "unknown") : "unknown"}</dd></div>
+        {status.persistenceState && (
+          <div className="flex justify-between gap-2">
+            <dt>Credential save</dt>
+            <dd className={status.persistenceState === "SAVED" ? "text-slate-300" : "text-amber-300"}>
+              {status.persistenceState === "SAVED" ? "Saved" : status.persistenceState === "PENDING" ? "Saving… (will complete shortly)" : "Save failed — log in again"}
+            </dd>
+          </div>
+        )}
       </dl>
       {status.error && <p className="mt-2 text-xs text-rose-300">{status.error}</p>}
       {status.restrictions.length > 0 && <p className="mt-1 text-xs text-amber-300">{status.restrictions.join("; ")}</p>}

@@ -585,6 +585,55 @@ describe("FYERS V3 non-trading adapter", () => {
     expect(adapter.getStatus().restrictions.join(" ")).toContain("remote logout was not confirmed");
   });
 
+  test("R4: persistenceState is PENDING while deferred and SAVED after flush", async () => {
+    const { credentials, authStates, calls, config } = setup();
+    const busy = () => Object.assign(new Error("Catalog refresh owns the database write lock; retry shortly"), { code: "CATALOG_WRITE_BUSY" });
+    let busySet = false;
+    const wrappedCredentials = {
+      get: (...args: Parameters<typeof credentials.get>) => credentials.get(...args),
+      set: async (...args: Parameters<typeof credentials.set>) => {
+        if (busySet) throw busy();
+        return credentials.set(...args);
+      },
+      delete: (...args: Parameters<typeof credentials.delete>) => credentials.delete(...args),
+      status: () => credentials.status(),
+      reset: () => credentials.reset()
+    };
+    const adapter = new FyersAdapter({
+      credentials: wrappedCredentials,
+      authStates,
+      config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retrySleep: async () => {},
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), init });
+        if (String(url) === FYERS_TOKEN_URL) {
+          return new Response(JSON.stringify({ s: "ok", code: 200, access_token: "fyers-access-token" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+      }
+    });
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+    busySet = true;
+    const status = await adapter.completeAuth({ code: "single-use-code", state: started.state });
+    expect(status.authState).toBe("AUTHENTICATED");
+    expect(status.persistenceState).toBe("PENDING");
+    busySet = false;
+    await adapter.flushAuthPersist();
+    expect(adapter.getStatus().persistenceState).toBe("SAVED");
+    expect(await credentials.get("FYERS", "access_token")).toBe("fyers-access-token");
+  });
+
+  test("R4: synchronous persist reports SAVED immediately", async () => {
+    const { adapter } = setup();
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+    const status = await adapter.completeAuth({ code: "single-use-code", state: started.state });
+    expect(status.authState).toBe("AUTHENTICATED");
+    expect(status.persistenceState).toBe("SAVED");
+  });
+
   test("replay is rejected while consume persistence is busy (error callback)", async () => {
     const { adapter, authStates } = setup();
     const started = await adapter.startAuth();

@@ -122,6 +122,10 @@ export interface ProviderLimit {
   note?: string;
 }
 
+/** Durable-persistence state of the last successful authentication (R4). */
+export const persistenceStateSchema = z.enum(["PENDING", "SAVED", "FAILED"]);
+export type PersistenceState = z.infer<typeof persistenceStateSchema>;
+
 export interface ProviderStatus {
   id: ProviderId;
   enabled: boolean;
@@ -135,6 +139,8 @@ export interface ProviderStatus {
   restrictions: string[];
   error: string | null;
   lastErrorAt: string | null;
+  /** Optional for backward compatibility; absent means no deferred persistence is tracked. */
+  persistenceState?: PersistenceState;
 }
 
 export interface ProviderStatusMap {
@@ -171,7 +177,8 @@ export const providerStatusSchema = z.object({
   limits: z.array(providerLimitSchema),
   restrictions: z.array(z.string()),
   error: z.string().nullable(),
-  lastErrorAt: z.string().nullable()
+  lastErrorAt: z.string().nullable(),
+  persistenceState: persistenceStateSchema.optional()
 });
 
 export const providerStatusMapSchema = z.object({
