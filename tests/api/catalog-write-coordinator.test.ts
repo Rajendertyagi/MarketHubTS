@@ -144,6 +144,24 @@ describe("G0-C guard semantics", () => {
     expect(h.coordinator.activeScopeCount).toBe(0);
   });
 
+  test("nested withScope reuses the inherited scope during RELEASING (R1 P2)", async () => {
+    const h = harness();
+    h.setState("IDLE");
+    const seen: string[] = [];
+    await h.coordinator.withScope("I", async () => {
+      h.setState("RELEASING"); // refresh starts draining on this outer scope
+      await h.coordinator.withScope("I", async () => {
+        seen.push("inner-write"); // must not throw: inherited scope covers it
+      });
+      seen.push("outer-write");
+    });
+    expect(seen).toEqual(["inner-write", "outer-write"]);
+    expect(h.coordinator.activeScopeCount).toBe(0);
+    // A fresh (non-nested) scope is still refused while RELEASING.
+    await expect(h.coordinator.withScope("I", async () => {})).rejects.toThrow(CatalogWriteBusyError);
+    h.setState("IDLE");
+  });
+
   test("503 error contract uses the existing apiErrorSchema with no value change", () => {
     const body = catalogWriteBusyBody(new CatalogWriteBusyError("busy", "UPSTOX"));
     const parsed = apiErrorSchema.parse(body);

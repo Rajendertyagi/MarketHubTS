@@ -216,6 +216,13 @@ export class CatalogWriteCoordinator implements CatalogWriteGuard {
    * admitted and `drain()` waits for this scope to finish before OWNED.
    */
   async withScope<T>(priority: WritePriority, fn: () => T | Promise<T>): Promise<T> {
+    // R1 nested scopes: an already-active inherited scope covers this call —
+    // reuse it instead of acquiring a new one (which would throw during
+    // RELEASING even though drain is waiting on the outer scope).
+    const inherited = activeScope.getStore();
+    if (inherited !== undefined && this.scopes.has(inherited)) {
+      return fn();
+    }
     const scope = this.acquireWriteScope(priority);
     try {
       return await activeScope.run(scope, fn);

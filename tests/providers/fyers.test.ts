@@ -539,10 +539,10 @@ describe("FYERS V3 non-trading adapter", () => {
     const removing = gated.remove(); // closes the lifecycle gate, awaits exchange
     // Wait until the gate is actually closed (remove() first reads the token
     // for logout, then cancels), then probe refusals deterministically.
-    for (let i = 0; i < 100 && !(gated as unknown as { lifecycleClosed: boolean }).lifecycleClosed; i++) {
+    for (let i = 0; i < 100 && !((gated as unknown as { lifecycleCloseCount: number }).lifecycleCloseCount > 0); i++) {
       await new Promise((r) => setTimeout(r, 1));
     }
-    expect((gated as unknown as { lifecycleClosed: boolean }).lifecycleClosed).toBe(true);
+    expect((gated as unknown as { lifecycleCloseCount: number }).lifecycleCloseCount).toBeGreaterThan(0);
     // New work is refused while removal is in progress.
     await expect(gated.startAuth()).rejects.toThrow(/being removed/);
     await expect(gated.setAppSecret("another-secret")).rejects.toThrow(/being removed/);

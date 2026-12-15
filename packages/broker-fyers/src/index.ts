@@ -100,11 +100,11 @@ export class FyersAdapter implements ProviderAdapter {
   private pendingAuthPersist: { unit: () => Promise<void>; generation: number } | null = null;
   private authPersistPromise: Promise<void> | null = null;
   /**
-   * R2 lifecycle gate: while `lifecycleClosed` is true (remove/reset in
+   * R2 lifecycle gate: while `lifecycleCloseCount > 0` (remove/reset in
    * progress), new callbacks and credential mutations are refused. All
    * in-flight exchanges are tracked in a SET (never a single promise slot).
    */
-  private lifecycleClosed = false;
+  private lifecycleCloseCount = 0;
   private readonly inFlightExchanges = new Set<Promise<void>>();
   /** Synchronous single-use claims: hash -> expiry ms, added before any await after hashing. */
   private readonly claimedStates = new Map<string, number>();
@@ -182,7 +182,7 @@ export class FyersAdapter implements ProviderAdapter {
 
   /** Persist non-secret config after validating the loopback callback URI. */
   async setConfig(appId: string, redirectUri: string): Promise<void> {
-    if (this.lifecycleClosed) throw new Error("FYERS credentials are being removed; try again shortly");
+    if (this.lifecycleCloseCount > 0) throw new Error("FYERS credentials are being removed; try again shortly");
     if (!appId.trim()) throw new Error("FYERS App ID must not be empty");
     if (!isValidFyersRedirectUri(redirectUri.trim(), this.options.config.apiPort ?? 3001, this.options.config.apiSecure ?? false)) {
       throw new Error(`FYERS redirect URI must be loopback, use the application's port ${this.options.config.apiPort ?? 3001}, and point to ${FYERS_CALLBACK_PATH}`);
@@ -194,7 +194,7 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   async startAuth(): Promise<AuthStartResult> {
-    if (this.lifecycleClosed) throw new Error("FYERS credentials are being removed; try again shortly");
+    if (this.lifecycleCloseCount > 0) throw new Error("FYERS credentials are being removed; try again shortly");
     if (!this.configured()) throw new Error("FYERS app ID and a valid loopback redirect URI are required");
     if (this.options.credentials.status().state !== "AVAILABLE") {
       throw new Error(this.options.credentials.status().reason ?? "Credential store unavailable");
@@ -275,7 +275,7 @@ export class FyersAdapter implements ProviderAdapter {
   async cancelPendingAuthPersist(): Promise<void> {
     // R2 lifecycle gate: close admission first so no new callback can enter
     // while removal/reset runs, then invalidate and await quiescence.
-    this.lifecycleClosed = true;
+    this.lifecycleCloseCount++;
     this.authGeneration++;
     this.pendingAuthPersist = null;
     // Await until both flush and all exchanges are quiescent: an exchange
@@ -293,7 +293,7 @@ export class FyersAdapter implements ProviderAdapter {
         try { await exchange; } catch {}
       }
     }
-    this.lifecycleClosed = false;
+    this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
   }
 
   /**
@@ -350,7 +350,7 @@ export class FyersAdapter implements ProviderAdapter {
 
   async completeAuth(input: AuthCompleteInput): Promise<ProviderStatus> {
     // R2 lifecycle gate: refuse new callbacks while remove/reset runs.
-    if (this.lifecycleClosed) {
+    if (this.lifecycleCloseCount > 0) {
       this.status = { ...this.status, authState: "ERROR", error: "FYERS authentication is unavailable while credentials are being removed", lastErrorAt: this.now().toISOString() };
       return this.getStatus();
     }
@@ -507,7 +507,7 @@ export class FyersAdapter implements ProviderAdapter {
 
   /** Store a candidate secret; it replaces the working secret only after successful authentication. */
   async setAppSecret(secret: string): Promise<void> {
-    if (this.lifecycleClosed) throw new Error("FYERS credentials are being removed; try again shortly");
+    if (this.lifecycleCloseCount > 0) throw new Error("FYERS credentials are being removed; try again shortly");
     if (!this.configured()) throw new Error("FYERS app ID and a valid loopback redirect URI are required");
     if (this.options.credentials.status().state !== "AVAILABLE") throw new Error("Credential store unavailable");
     if (!secret.trim()) throw new Error("FYERS app secret must not be empty");
