@@ -579,13 +579,13 @@ export class FyersAdapter implements ProviderAdapter {
       return this.getStatus();
     }
     const token = await this.options.credentials.get("FYERS", FYERS_ACCESS_TOKEN_CREDENTIAL);
+    // Stale validation (remove/reset ran during the credential read): never
+    // overwrite current status with a pre-removal verdict (any branch).
+    if (generationAtStart !== this.authGeneration) return this.getStatus();
     if (!token) {
       this.status = { ...this.status, authState: "AUTH_REQUIRED", error: null, validatedAt: null };
       return this.getStatus();
     }
-    // Stale validation (remove/reset ran during the credential read): never
-    // overwrite the removal's status with a pre-removal verdict.
-    if (generationAtStart !== this.authGeneration) return this.getStatus();
     // Use the persisted expiry when known; never recalculate a next-day expiry over it.
     const expiry = new Date(this.tokenExpiresAt ?? nextIstExpiry(this.now()).toISOString());
     if (this.now().getTime() >= expiry.getTime()) {

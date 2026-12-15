@@ -240,13 +240,14 @@ export class UpstoxAdapter implements ProviderAdapter {
       return this.getStatus();
     }
     const token = await this.options.credentials.get("UPSTOX", UPSTOX_TOKEN_CREDENTIAL);
+    // Stale validation (remove/reset ran during the credential read): never
+    // overwrite current status with a pre-removal verdict (any branch).
+    if (generationAtStart !== this.lifecycleGeneration) return this.getStatus();
     if (!token) {
       this.status = { ...this.status, authState: "AUTH_REQUIRED", error: null, validatedAt: null };
       return this.getStatus();
     }
     const validation = await this.validateToken(token);
-    // Stale validation (remove/reset ran during the network call): never
-    // restore AUTHENTICATED over the removal's status.
     if (generationAtStart !== this.lifecycleGeneration) return this.getStatus();
     if (!validation.ok) {
       this.status = {
