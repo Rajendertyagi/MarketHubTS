@@ -317,3 +317,16 @@ All results above are **local verification** from this working tree. No GitHub A
 - **WP5P-4/5 (`1e320c4`):** backfill provider selector with preview invalidation; expandable job detail view; additive evidence fields (`consecutiveEmpty`, `providersTriedJson`, `unavailableJson`) on the job-view contract; shared reset-budget schema.
 - **Verification:** full suite **2220 pass / 0 fail** at `1e320c4`; typechecks clean; CI green. Remaining P3s are tracked in the outcome record (classification nuance, static-only UI interaction coverage, expired-availability decision deferred).
 - **Phase 5 gate (explicit, unchanged):** live activation **NOT APPROVED**; `historical_scheduler_enabled` remains **OFF**; free-tier limits unchanged. Activation requires separate owner authorization (live canary plan + fresh FYERS login).
+
+## 17. Authentication hardening R1–R6 complete (2026-12-15)
+
+> **Scope:** end-to-end auth audit remediation (owner audit at `0c135db` returned NOT READY; plan independently audited, then implemented R6 → R1+R2 → R3 → R4 → R5, each WP independently audited READY before the next). FYERS login during a catalog refresh no longer fails with `503 CATALOG_WRITE_BUSY` (see [`FYERS_LOGIN_WRITE_LOCK_FIX_PLAN.md`](FYERS_LOGIN_WRITE_LOCK_FIX_PLAN.md)).
+
+- **R6 (`4ae7a0f`):** credential-management routes are local-owner only (`isLocalPeer`); LAN clients keep read-only provider status. No MCP credential path exists.
+- **R1 (`cb60611`, `e8ca37a`):** credential/auth-state/provider-settings stores run every write inside one admitted `withScope` held across awaits; nested scopes reuse the inherited scope (no spurious refusal during RELEASING drain).
+- **R2 (`cb60611`, `e8ca37a`):** FYERS lifecycle gate (refcounted) + in-flight exchange set + synchronous atomic state claim (concurrent duplicate callbacks yield exactly one exchange); idempotent consume semantics.
+- **R3 (`ac3e08b`, `8ce3eba`):** network outside DB scopes — Upstox validation precedes the short scoped commit with generation re-checks and in-flight save tracking; FYERS logout runs scopeless after cancellation with response checked and reported.
+- **R4 (`4c3b9a1`):** optional `persistenceState` (PENDING/SAVED/FAILED) on provider status; WebUI shows credential-save state, resolved by the existing 10 s poll.
+- **R5 (`a035503`):** complete revocation — global reset clears both providers' auth-state rows, expiry settings, in-memory state and adapter status (gate held), inside the admitted scope before the credential wipe.
+- **Verification:** full suite **2241 pass / 0 fail** at `a035503`; typechecks clean; CI green. Tracked non-blocking P3s: reset-gate sliver between adapter cleanup and credential wipe, Upstox status reset skipped on cleanup error (swallowed by registry), sync-path persistenceState FAILED gap, no reset/remove overlap test.
+- **Phase 5 gate (unchanged):** live canary plan is READY (`docs/SCHEDULER_PHASE_5_LIVE_CANARY_PLAN.md`) but execution remains **NOT APPROVED**; `historical_scheduler_enabled` OFF; free-tier limits unchanged.
