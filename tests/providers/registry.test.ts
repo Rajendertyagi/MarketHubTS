@@ -105,6 +105,37 @@ describe("provider registry independence", () => {
     expect(statuses.UPSTOX.streamingState).toBe("NOT_STARTED");
   });
 
+  test("P3-1: registry withLocalReset holds both gates during fn and reopens after a throw", async () => {
+    const { registry, upstox, fyers } = setup();
+    await configureBoth(upstox, fyers);
+    let releaseFn!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseFn = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    const holding = registry.withLocalReset(async () => {
+      markEntered();
+      await gate;
+      throw new Error("wipe failed");
+    });
+    await entered;
+    await expect(upstox.setToken("x")).rejects.toThrow(/being removed/);
+    await expect(fyers.startAuth()).rejects.toThrow(/being removed/);
+    releaseFn();
+    await expect(holding).rejects.toThrow(/wipe failed/);
+    // Both gates reopened despite the throw: fresh logins admitted.
+    await upstox.setToken("fresh-u-token");
+    const started = await fyers.startAuth();
+    expect(started.authorizationUrl.length).toBeGreaterThan(0);
+  });
+
+  test("P3-1: registry withLocalReset runs fn directly when no adapter implements the seam", async () => {
+    const registry = new ProviderRegistry();
+    let ran = false;
+    const result = await registry.withLocalReset(async () => { ran = true; return 42; });
+    expect(ran).toBe(true);
+    expect(result).toBe(42);
+  });
+
   test("restart restores encrypted credentials and status", async () => {
     const { upstox, dir } = setup();
     await upstox.setToken("persist-token");

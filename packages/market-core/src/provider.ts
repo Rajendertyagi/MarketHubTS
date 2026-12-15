@@ -117,6 +117,24 @@ export class ProviderRegistry {
       throw new Error(`Provider local-state cleanup failed (${failures.join("; ")})`);
     }
   }
+
+  /**
+   * P3-1: run `fn` with every adapter's lifecycle gate held (adapters that
+   * implement `withLocalReset`), so a global credential reset's cleanup +
+   * wipe is atomic w.r.t. login admission. Adapters without the seam are
+   * skipped (`fn` still runs). Reopen is guaranteed by each adapter's
+   * try/finally even when `fn` throws.
+   */
+  async withLocalReset<T>(fn: () => Promise<T>): Promise<T> {
+    const holders = [...this.adapters.values()].filter(
+      (adapter) => typeof adapter.withLocalReset === "function"
+    );
+    const run = async (index: number): Promise<T> => {
+      if (index >= holders.length) return fn();
+      return holders[index]!.withLocalReset!(() => run(index + 1));
+    };
+    return run(0);
+  }
 }
 
 export type FetchLike = (url: string, init?: RequestInit, timeoutMs?: number) => Promise<Response>;

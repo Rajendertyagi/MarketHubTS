@@ -236,4 +236,83 @@ describe("Upstox Analytics Token adapter", () => {
     await expect(adapter.setToken("token")).rejects.toThrow(/being removed/);
     await removing;
   });
+
+  test("P3-1: reset holds the gate across cleanup+wipe; setToken refused mid-reset, fresh token after", async () => {
+    const { credentials, settings } = setup();
+    const config: ProviderConfig = { enabled: true };
+    let releaseCleanup!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseCleanup = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    let pauseCleanup = false;
+    const wrappedSettings = {
+      get: (...args: Parameters<typeof settings.get>) => settings.get(...args),
+      set: (...args: Parameters<typeof settings.set>) => settings.set(...args),
+      delete: async (...args: Parameters<typeof settings.delete>) => {
+        if (pauseCleanup) {
+          markEntered();
+          await gate; // pause inside reset cleanup, gate held by withLocalReset + resetLocalState
+        }
+        return settings.delete(...args);
+      },
+      all: (...args: Parameters<typeof settings.all>) => settings.all(...args)
+    };
+    const adapter = new UpstoxAdapter({
+      credentials, settings: wrappedSettings, config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retry: false,
+      fetchImpl: async () => validResponse()
+    });
+    await adapter.setToken("old-token", "2027-06-01T00:00:00.000Z");
+    expect(await credentials.get("UPSTOX", "analytics_token")).toBe("old-token");
+    pauseCleanup = true;
+    const resetting = adapter.withLocalReset(async () => {
+      await adapter.resetLocalState();
+      await credentials.reset();
+    });
+    await entered; // reset paused inside cleanup; gate count 2
+    await expect(adapter.setToken("candidate-token")).rejects.toThrow(/being removed/);
+    releaseCleanup();
+    await resetting;
+    pauseCleanup = false;
+    // Wipe landed; the refused attempt wrote nothing after it.
+    expect(await credentials.get("UPSTOX", "analytics_token")).toBeNull();
+    expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
+    expect(adapter.getStatus().expiresAt).toBeNull();
+    // Re-admission: gate count back to 0, fresh token accepted.
+    await adapter.setToken("fresh-token", "2027-06-01T00:00:00.000Z");
+    expect(await credentials.get("UPSTOX", "analytics_token")).toBe("fresh-token");
+    expect(adapter.getStatus().authState).toBe("AUTHENTICATED");
+  });
+
+  test("P3-2: cleanup failure still resets status and propagates the error", async () => {
+    const { credentials, settings } = setup();
+    const config: ProviderConfig = { enabled: true };
+    let failDelete = false;
+    const wrappedSettings = {
+      get: (...args: Parameters<typeof settings.get>) => settings.get(...args),
+      set: (...args: Parameters<typeof settings.set>) => settings.set(...args),
+      delete: async (...args: Parameters<typeof settings.delete>) => {
+        if (failDelete) throw new Error("forced cleanup failure");
+        return settings.delete(...args);
+      },
+      all: (...args: Parameters<typeof settings.all>) => settings.all(...args)
+    };
+    const adapter = new UpstoxAdapter({
+      credentials, settings: wrappedSettings, config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retry: false,
+      fetchImpl: async () => validResponse()
+    });
+    await adapter.setToken("token", "2027-06-01T00:00:00.000Z");
+    expect(adapter.getStatus().authState).toBe("AUTHENTICATED");
+    failDelete = true;
+    await expect(adapter.resetLocalState()).rejects.toThrow(/forced cleanup failure/);
+    // Status cleared despite the cleanup error; gate reopened (finally).
+    expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
+    expect(adapter.getStatus().expiresAt).toBeNull();
+    failDelete = false;
+    await adapter.setToken("fresh-token");
+    expect(adapter.getStatus().authState).toBe("AUTHENTICATED");
+  });
 });

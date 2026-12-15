@@ -652,6 +652,120 @@ describe("FYERS V3 non-trading adapter", () => {
     void authStates;
   });
 
+  test("P3-1: reset holds the gate across cleanup+wipe; completeAuth refused mid-reset, fresh login after", async () => {
+    const { credentials, authStates, calls, config } = setup();
+    let releaseCleanup!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseCleanup = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    let pauseCleanup = false;
+    const wrappedAuthStates = {
+      create: (...args: Parameters<typeof authStates.create>) => authStates.create(...args),
+      consume: (...args: Parameters<typeof authStates.consume>) => authStates.consume(...args),
+      peek: (...args: Parameters<typeof authStates.peek>) => authStates.peek(...args),
+      deleteAll: async (...args: Parameters<typeof authStates.deleteAll>) => {
+        if (pauseCleanup) {
+          markEntered();
+          await gate; // pause inside reset cleanup, gate held by withLocalReset + resetLocalState
+        }
+        return authStates.deleteAll(...args);
+      },
+      purgeExpired: (...args: Parameters<typeof authStates.purgeExpired>) => authStates.purgeExpired(...args)
+    };
+    const adapter = new FyersAdapter({
+      credentials, authStates: wrappedAuthStates, config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retrySleep: async () => {},
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), init });
+        if (String(url) === FYERS_TOKEN_URL) {
+          return new Response(JSON.stringify({ s: "ok", code: 200, access_token: "fyers-access-token" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+      }
+    });
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+    pauseCleanup = true;
+    const resetting = adapter.withLocalReset(async () => {
+      await adapter.resetLocalState();
+      await credentials.reset();
+    });
+    await entered; // reset paused inside cleanup; gate count 2 (withLocalReset + resetLocalState)
+    // Login admission refused while the reset is in flight.
+    const refused = await adapter.completeAuth({ code: "single-use-code", state: started.state });
+    expect(refused.authState).toBe("ERROR");
+    expect(refused.error).toContain("unavailable while credentials are being removed");
+    await expect(adapter.startAuth()).rejects.toThrow(/being removed/);
+    releaseCleanup();
+    await resetting;
+    pauseCleanup = false;
+    // No credential written after the wipe by the refused attempt.
+    expect(await credentials.get("FYERS", "access_token")).toBeNull();
+    expect(await credentials.get("FYERS", "app_secret")).toBeNull();
+    expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
+    // Re-admission: gate count back to 0, fresh login works end to end.
+    await adapter.setAppSecret("top-secret-app-secret");
+    const fresh = await adapter.startAuth();
+    const status = await adapter.completeAuth({ code: "single-use-code", state: fresh.state });
+    expect(status.authState).toBe("AUTHENTICATED");
+    expect(await credentials.get("FYERS", "access_token")).toBe("fyers-access-token");
+  });
+
+  test("P3-4: reset overlapping a paused logout keeps the gate closed until both finish", async () => {
+    const { credentials, authStates, calls, config } = setup();
+    let releaseLogout!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseLogout = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    let pauseLogout = false;
+    const adapter = new FyersAdapter({
+      credentials, authStates, config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retrySleep: async () => {},
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), init });
+        if (String(url) === FYERS_TOKEN_URL) {
+          return new Response(JSON.stringify({ s: "ok", code: 200, access_token: "fyers-access-token" }), { status: 200 });
+        }
+        if (String(url) === FYERS_LOGOUT_URL && pauseLogout) {
+          markEntered();
+          await gate; // pause remote logout mid-remove
+          return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+      }
+    });
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+    const loggedIn = await adapter.completeAuth({ code: "single-use-code", state: started.state });
+    expect(loggedIn.authState).toBe("AUTHENTICATED");
+    pauseLogout = true;
+    const removing = adapter.remove();
+    await entered; // logout paused mid-flight; gate held by remove
+    // Reset runs concurrently and completes while logout is still paused.
+    await adapter.withLocalReset(async () => {
+      await adapter.resetLocalState();
+      await credentials.reset();
+    });
+    // Gate still closed: remove's holder remains (count 1).
+    await expect(adapter.startAuth()).rejects.toThrow(/being removed/);
+    const refused = await adapter.completeAuth({ code: "x", state: "y" });
+    expect(refused.error).toContain("unavailable while credentials are being removed");
+    releaseLogout();
+    await removing;
+    pauseLogout = false;
+    // Final state fully cleared.
+    expect(await credentials.get("FYERS", "access_token")).toBeNull();
+    expect(await credentials.get("FYERS", "app_secret")).toBeNull();
+    expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
+    expect(adapter.getStatus().persistenceState).toBeUndefined();
+    expect(adapter.getStatus().expiresAt).toBeNull();
+    // startAuth succeeds only now that both holders released.
+    const fresh = await adapter.startAuth();
+    expect(fresh.authorizationUrl).toContain(FYERS_AUTH_URL);
+  });
+
   test("R3-followup: secret write finishing after remove() cannot resurrect the candidate secret", async () => {
     const { credentials, authStates, calls, config } = setup();
     let releaseWrite!: () => void;

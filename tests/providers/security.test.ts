@@ -33,6 +33,49 @@ function setup() {
   return { app, credentials, upstox, config };
 }
 
+/** P3-3 harness: credential store whose set() can throw a message-only busy error. */
+function setupWithBusyStore() {
+  const dir = join(tmpdir(), `mh-sec-busy-${crypto.randomUUID()}`);
+  mkdirSync(dir, { recursive: true });
+  dirs.push(dir);
+  const handle = openDatabase({ dbPath: join(dir, "data", "markethub.sqlite"), migrate: true });
+  handles.push(handle);
+  const credentials = new SqliteCredentialStore(handle);
+  let busyMessage: string | null = null;
+  let validationOk = true;
+  const wrappedCredentials = {
+    get: (...args: Parameters<typeof credentials.get>) => credentials.get(...args),
+    set: async (...args: Parameters<typeof credentials.set>) => {
+      if (busyMessage) throw new Error(busyMessage);
+      return credentials.set(...args);
+    },
+    delete: (...args: Parameters<typeof credentials.delete>) => credentials.delete(...args),
+    status: () => credentials.status(),
+    reset: () => credentials.reset()
+  };
+  const authStates = new SqliteProviderAuthStateStore(handle);
+  const config = loadConfig({ env: { MARKETHUB_DB_PATH: join(dir, "data", "markethub.sqlite") } });
+  const providerConfig = providerConfigFromAppConfig(config);
+  providerConfig.apiPort = 3001;
+  providerConfig.fyersAppId = "TESTAPP-100";
+  providerConfig.fyersRedirectUri = "http://127.0.0.1:3001/api/provider/fyers/callback";
+  const registry = new ProviderRegistry();
+  const fetchImpl = async () => validationOk
+    ? new Response(JSON.stringify({ status: "success", data: { exchange: "NSE", status: "NORMAL_OPEN" } }), { status: 200 })
+    : new Response("{}", { status: 401 });
+  const upstox = new UpstoxAdapter({ credentials: wrappedCredentials, authStates, config: providerConfig, fetchImpl });
+  const fyers = new FyersAdapter({ credentials: wrappedCredentials, authStates, config: providerConfig, fetchImpl });
+  registry.register(upstox);
+  registry.register(fyers);
+  const logger = { info() {}, warn() {}, error() {}, debug() {} } as any;
+  const app = createApp({ config, db: handle, logger, startedAt: Date.now(), providerRegistry: registry, credentials: wrappedCredentials, providerConfig, upstox, fyers });
+  return {
+    app,
+    setBusyMessage: (message: string | null) => { busyMessage = message; },
+    setValidationOk: (ok: boolean) => { validationOk = ok; }
+  };
+}
+
 function request(app: ReturnType<typeof createApp>, path: string, init: RequestInit = {}, ip = "127.0.0.1") {
   const server = { requestIP: () => ({ address: ip }) } as any;
   const headers = new Headers(init.headers);
@@ -122,6 +165,30 @@ describe("provider routes (R6: credential management is local-owner only)", () =
     const headers = { "Content-Type": "application/json" };
     expect((await request(app, "/api/provider/UPSTOX/remove", { method: "POST", headers, body: "{}" })).status).toBe(400);
     expect((await request(app, "/api/credentials/reset", { method: "POST", headers, body: "{}" })).status).toBe(400);
+  });
+
+  test("P3-3: message-only busy errors map to retryable 503, validation errors stay 400", async () => {
+    const { app, setBusyMessage, setValidationOk } = setupWithBusyStore();
+    const json = { "Content-Type": "application/json" };
+    // Duck-typed busy: only the documented message, no code/class.
+    setBusyMessage("Catalog refresh owns the database write lock; retry shortly");
+    const tokenRes = await request(app, "/api/provider/upstox/token", {
+      method: "POST", headers: json, body: JSON.stringify({ token: "x" })
+    });
+    expect(tokenRes.status).toBe(503);
+    expect(((await tokenRes.json()) as any).error).toBe("CATALOG_WRITE_BUSY");
+    const secretRes = await request(app, "/api/provider/fyers/app-secret", {
+      method: "POST", headers: json, body: JSON.stringify({ appSecret: "s" })
+    });
+    expect(secretRes.status).toBe(503);
+    expect(((await secretRes.json()) as any).error).toBe("CATALOG_WRITE_BUSY");
+    // Real validation failure stays 400.
+    setBusyMessage(null);
+    setValidationOk(false);
+    const invalidRes = await request(app, "/api/provider/upstox/token", {
+      method: "POST", headers: json, body: JSON.stringify({ token: "bad" })
+    });
+    expect(invalidRes.status).toBe(400);
   });
 
   test("FYERS callback from a non-loopback peer is forbidden (loopback redirect URI only)", async () => {

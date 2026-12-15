@@ -290,6 +290,21 @@ export class UpstoxAdapter implements ProviderAdapter {
     return this.getStatus();
   }
 
+  /**
+   * P3-1: hold the lifecycle gate across the caller's reset unit (cleanup +
+   * credential wipe). Refcounted try/finally — admission reopens even when
+   * the unit throws; never assigns 0, so overlapping remove/reset holders
+   * keep the gate closed until the last one releases.
+   */
+  async withLocalReset<T>(fn: () => Promise<T>): Promise<T> {
+    this.lifecycleCloseCount++;
+    try {
+      return await fn();
+    } finally {
+      this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
+    }
+  }
+
   /** R5: clear local auth state after a global credential reset (gate held). */
   async resetLocalState(): Promise<void> {
     this.lifecycleCloseCount++;
@@ -310,12 +325,14 @@ export class UpstoxAdapter implements ProviderAdapter {
       await this.authStates?.deleteAll("UPSTOX");
       delete this.options.config.upstoxTokenExpiresAt;
     } finally {
+      // P3-2: status reset lives in finally so a cleanup failure still
+      // clears stale authenticated state (the error still propagates).
+      this.status = {
+        ...emptyProviderStatus("UPSTOX", this.options.config.enabled),
+        authState: this.options.config.enabled ? "AUTH_REQUIRED" : "DISABLED"
+      };
       this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
     }
-    this.status = {
-      ...emptyProviderStatus("UPSTOX", this.options.config.enabled),
-      authState: this.options.config.enabled ? "AUTH_REQUIRED" : "DISABLED"
-    };
   }
 
   async remove(): Promise<void> {

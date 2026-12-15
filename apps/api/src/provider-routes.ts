@@ -28,7 +28,16 @@ import { isLocalPeer } from "./lib/net";
 function isBusyError(error: unknown): boolean {
   if (error instanceof CatalogWriteBusyError) return true;
   const code = (error as { code?: unknown } | null)?.code;
-  return code === "CATALOG_WRITE_BUSY" || code === "SQLITE_BUSY";
+  if (code === "CATALOG_WRITE_BUSY" || code === "SQLITE_BUSY") return true;
+  // P3-3: duck-typed busy errors carrying only the documented message (same
+  // regex family as mapContentionError in the coordinator) are still busy,
+  // never validation failures.
+  const message = error instanceof Error
+    ? error.message
+    : typeof (error as { message?: unknown } | null)?.message === "string"
+      ? (error as { message: string }).message
+      : "";
+  return /owns the database write lock|database is locked|database table is locked|SQLITE_BUSY/i.test(message);
 }
 
 function localOwnerOnly(c: { req: { raw: Request }; env: unknown }): Response | null {
@@ -242,19 +251,30 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
       // cleared) runs INSIDE the admitted scope BEFORE the credential wipe,
       // so a busy-rejected reset cancels nothing and a completed reset
       // leaves no stale authenticated state behind.
+      // P3-1: both adapters' lifecycle gates stay held across cleanup AND
+      // the credential wipe (inside the admitted scope), so no login
+      // admitted after cleanup can persist a token encrypted under the
+      // pre-rotation key or resurrect a wiped credential. The inner
+      // resetLocalState keeps its own refcount (2 during cleanup, 1 across
+      // the wipe); reopen is guaranteed by finally even on failure.
       // Fail-closed: if cleanup throws, credentials are NOT wiped and the
       // route returns retryable 503 (an adapter may already have cleared
       // its own state; the next validate/reset reconciles).
       let reset: boolean | Response;
       try {
         reset = await runInteractiveWrite(deps.writeGuard, async () => {
-          await deps.providerRegistry?.resetAllLocalState();
-          await deps.credentials!.reset();
-          return true;
+          const doReset = async (): Promise<boolean> => {
+            await deps.providerRegistry?.resetAllLocalState();
+            await deps.credentials!.reset();
+            return true;
+          };
+          return deps.providerRegistry
+            ? deps.providerRegistry.withLocalReset(doReset)
+            : doReset();
         });
       } catch (error) {
         return busyResponse(error instanceof CatalogWriteBusyError ? error : new CatalogWriteBusyError(
-          `Credential reset aborted before wipe: ${error instanceof Error ? error.message : String(error)}`
+          `credential reset failed; verify credential state: ${error instanceof Error ? error.message : String(error)}`
         ));
       }
       if (reset instanceof Response) return reset;

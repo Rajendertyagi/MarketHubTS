@@ -661,6 +661,21 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   /**
+   * P3-1: hold the lifecycle gate across the caller's reset unit (cleanup +
+   * credential wipe). Refcounted try/finally — admission reopens even when
+   * the unit throws; never assigns 0, so overlapping remove/reset holders
+   * keep the gate closed until the last one releases.
+   */
+  async withLocalReset<T>(fn: () => Promise<T>): Promise<T> {
+    this.lifecycleCloseCount++;
+    try {
+      return await fn();
+    } finally {
+      this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
+    }
+  }
+
+  /**
    * R5: clear local auth state after a global credential reset. Holds the
    * lifecycle gate across cancel + clears so no login can slip in between.
    */

@@ -220,6 +220,13 @@ export interface ProviderAdapter {
    * adapters without deferred-login machinery may omit it.
    */
   resetLocalState?(): Promise<void>;
+  /**
+   * P3-1: hold the lifecycle gate across a global credential reset
+   * (cleanup + credential wipe) so no login can be admitted in the sliver
+   * between cleanup and wipe. Optional: adapters without deferred-login
+   * machinery may omit it; the registry then runs the reset unwrapped.
+   */
+  withLocalReset?<T>(fn: () => Promise<T>): Promise<T>;
   startAuth?(): Promise<AuthStartResult>;
   completeAuth?(input: AuthCompleteInput): Promise<ProviderStatus>;
 }
