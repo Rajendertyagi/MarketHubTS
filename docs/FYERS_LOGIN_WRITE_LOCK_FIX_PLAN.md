@@ -25,6 +25,13 @@
 - Catalog refresh atomicity is unchanged (permit/drain/grant untouched); login persistence never writes during `OWNED` — it waits and retries.
 - If the app restarts before deferred persistence completes, the login is lost and the user logs in again (documented tradeoff; FYERS tokens expire daily regardless).
 
+## Follow-up hardening (post-audit interleaving)
+
+Two further races were closed after the first audit rounds:
+
+- **In-flight exchange vs remove/reset.** An OAuth exchange already in progress when `remove()` starts could finish afterward and queue persistence under the new generation. Fix: `completeAuth` captures the lifecycle generation at callback start and registers an in-flight exchange promise; `cancelPendingAuthPersist()` (used by `remove()` and reset) bumps the generation and awaits both the flush and the exchange; a stale callback refuses to persist or queue credentials. Deterministic test: pause the token exchange, remove, release, assert no credentials are written.
+- **Reset cancellation ordering.** Cancellation now runs inside the admitted write scope in the reset route, so a busy-rejected reset (503) cannot cancel a valid pending login.
+
 ## Tests
 
 - Store: `peek` returns true/false correctly and does not consume.

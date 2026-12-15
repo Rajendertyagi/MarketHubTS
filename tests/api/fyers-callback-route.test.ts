@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -123,5 +124,18 @@ describe("FYERS callback route", () => {
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toContain("fyers_auth=failed");
     expect(exchanges.length).toBe(0);
+  });
+
+  test("credential reset cancels deferred login persistence only inside admitted write scope", () => {
+    const source = readFileSync(new URL("../../apps/api/src/provider-routes.ts", import.meta.url), "utf8");
+    const resetStart = source.indexOf("/api/credentials/reset");
+    expect(resetStart).toBeGreaterThan(-1);
+    const handler = source.slice(resetStart, source.indexOf("registerProviderRoutes", resetStart) === -1 ? undefined : source.indexOf("registerProviderRoutes", resetStart));
+    const scopeAt = handler.indexOf("runInteractiveWrite");
+    const cancelAt = handler.indexOf("cancelPendingAuthPersist");
+    const resetAt = handler.indexOf("credentials!.reset()");
+    expect(scopeAt).toBeGreaterThan(-1);
+    expect(cancelAt).toBeGreaterThan(scopeAt); // behind successful admission
+    expect(resetAt).toBeGreaterThan(cancelAt); // cancel before delete
   });
 });

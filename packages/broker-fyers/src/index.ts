@@ -99,6 +99,8 @@ export class FyersAdapter implements ProviderAdapter {
   private readonly consumedStates = new Map<string, number>();
   private pendingAuthPersist: { unit: () => Promise<void>; generation: number } | null = null;
   private authPersistPromise: Promise<void> | null = null;
+  /** Settles when the in-flight completeAuth exchange finishes (remove/reset await it). */
+  private authExchangePromise: Promise<void> | null = null;
   /** Bumped by remove()/credential reset so deferred persistence can never resurrect removed credentials. */
   private authGeneration = 0;
 
@@ -265,6 +267,13 @@ export class FyersAdapter implements ProviderAdapter {
     if (inFlight) {
       try { await inFlight; } catch {}
     }
+    // Also wait for an in-flight OAuth exchange: it captured the previous
+    // generation at callback start and will refuse to persist once stale,
+    // so awaiting it here serializes remove/reset before credential deletes.
+    const exchange = this.authExchangePromise;
+    if (exchange) {
+      try { await exchange; } catch {}
+    }
   }
 
   /**
@@ -320,6 +329,22 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   async completeAuth(input: AuthCompleteInput): Promise<ProviderStatus> {
+    // Capture the lifecycle generation at callback start and register the
+    // in-flight exchange so remove()/reset can invalidate + await it. A
+    // callback that finishes after invalidation must never persist.
+    const generationAtStart = this.authGeneration;
+    let releaseExchange!: () => void;
+    const exchangeDone = new Promise<void>((resolve) => { releaseExchange = resolve; });
+    this.authExchangePromise = exchangeDone;
+    try {
+      return await this.completeAuthInternal(input, generationAtStart);
+    } finally {
+      releaseExchange();
+      if (this.authExchangePromise === exchangeDone) this.authExchangePromise = null;
+    }
+  }
+
+  private async completeAuthInternal(input: AuthCompleteInput, generationAtStart: number): Promise<ProviderStatus> {
     const stateHash = input.state ? await sha256Hex(input.state) : null;
     if (!stateHash || !(await this.peekState(input.state))) {
       this.status = { ...this.status, authState: "ERROR", error: "FYERS state mismatch, replay or expiry", lastErrorAt: this.now().toISOString() };
@@ -386,6 +411,11 @@ export class FyersAdapter implements ProviderAdapter {
       // failing the already-completed login. The exchange above is never
       // retried: the authorization code is single-use.
       exchangeSucceeded = true;
+      if (generationAtStart !== this.authGeneration) {
+        // remove()/reset invalidated this login while the exchange was in
+        // flight: never persist or queue credentials for a stale callback.
+        return this.getStatus();
+      }
       this.tokenExpiresAt = nextIstExpiry(this.now()).toISOString();
       const persist = async (): Promise<void> => {
         await consumeState();
