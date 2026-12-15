@@ -49,6 +49,7 @@ interface TokenValidation {
   error?: string;
   rateLimited?: boolean;
   expired?: boolean;
+  forbidden?: boolean;
 }
 
 export class UpstoxAdapter implements ProviderAdapter {
@@ -130,8 +131,13 @@ export class UpstoxAdapter implements ProviderAdapter {
             sleep: this.options.retrySleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
           });
 
-      if (response.status === 401 || response.status === 403) {
+      // Official mapping: 401 = invalid/missing token (re-login helps);
+      // 403 = forbidden resource/permission (re-login does not help).
+      if (response.status === 401) {
         return { ok: false, expired: true, error: "Analytics Token was rejected (invalid, revoked or expired)" };
+      }
+      if (response.status === 403) {
+        return { ok: false, forbidden: true, error: "Upstox validation forbidden (403): the token lacks permission for this resource" };
       }
       if (response.status === 429) {
         return { ok: false, rateLimited: true, error: "Upstox rate limit reached" };
@@ -176,6 +182,11 @@ export class UpstoxAdapter implements ProviderAdapter {
     }
     const trimmed = token.trim();
     if (!trimmed) throw new Error("Analytics Token must not be empty");
+    if (expiresAt !== undefined) {
+      const expiryMs = Date.parse(expiresAt);
+      if (!Number.isFinite(expiryMs)) throw new Error("Upstox token expiry must be a valid date");
+      if (expiryMs <= this.now().getTime()) throw new Error("Upstox token expiry is in the past");
+    }
 
     // R3: network validation runs OUTSIDE any database write scope (the
     // route no longer wraps setToken); the commit below is short and the

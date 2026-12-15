@@ -215,6 +215,21 @@ describe("Upstox Analytics Token adapter", () => {
     expect(await credentials.get("UPSTOX", "analytics_token")).toBeNull();
   });
 
+  test("Phase B: validation 403 is a permission error, never EXPIRED", async () => {
+    const { adapter, credentials } = setup();
+    await credentials.set("UPSTOX", "analytics_token", "stored-token");
+    (adapter as unknown as { fetchImpl: unknown }).fetchImpl = async () =>
+      new Response(JSON.stringify({ status: "error", errors: [{ errorCode: "UDAPI100050", message: "forbidden" }] }), { status: 403 });
+    const status = await adapter.validate();
+    expect(status.authState).toBe("ERROR");
+    expect(status.error).toContain("403");
+  });
+
+  test("Phase B: past expiry date is rejected before validation", async () => {
+    const { adapter } = setup();
+    await expect(adapter.setToken("token", "2020-01-01T00:00:00.000Z")).rejects.toThrow(/expiry is in the past/);
+  });
+
   test("R3: setToken refused while remove() is in progress", async () => {
     const { adapter } = setup();
     const removing = adapter.remove();
