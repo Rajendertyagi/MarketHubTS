@@ -273,9 +273,17 @@ export class FyersAdapter implements ProviderAdapter {
    * removed credentials after the delete.
    */
   async cancelPendingAuthPersist(): Promise<void> {
-    // R2 lifecycle gate: close admission first so no new callback can enter
-    // while removal/reset runs, then invalidate and await quiescence.
     this.lifecycleCloseCount++;
+    try {
+      await this.cancelPendingAuthPersistLocked();
+    } finally {
+      this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
+    }
+  }
+
+  private async cancelPendingAuthPersistLocked(): Promise<void> {
+    // R2 lifecycle gate: admission already closed by the caller-visible
+    // wrapper above; invalidate and await quiescence.
     this.authGeneration++;
     this.pendingAuthPersist = null;
     // Await until both flush and all exchanges are quiescent: an exchange
@@ -293,7 +301,6 @@ export class FyersAdapter implements ProviderAdapter {
         try { await exchange; } catch {}
       }
     }
-    this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
   }
 
   /**
@@ -598,12 +605,21 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   async remove(): Promise<void> {
-    // R3 order: (1) cancel deferred persistence + close lifecycle gate and
-    // await quiescence, so no in-flight login can persist afterward;
-    // (2) remote logout OUTSIDE any DB scope, reading the token only after
-    // cancellation (a just-exchanged token is now visible); (3) local
-    // deletes (internally scoped by the stores).
-    await this.cancelPendingAuthPersist();
+    // R3 order, gate held across the WHOLE removal: (1) close admission,
+    // bump generation, await quiescence; (2) remote logout OUTSIDE any DB
+    // scope, reading the token only after cancellation (a just-exchanged
+    // token is now visible); (3) local deletes (internally scoped);
+    // (4) reopen admission only at the end.
+    this.lifecycleCloseCount++;
+    try {
+      await this.removeLocked();
+    } finally {
+      this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
+    }
+  }
+
+  private async removeLocked(): Promise<void> {
+    await this.cancelPendingAuthPersistLocked();
     const token = await this.options.credentials.get("FYERS", FYERS_ACCESS_TOKEN_CREDENTIAL).catch(() => null);
     let remoteRevoked: boolean | null = null;
     if (token && this.options.config.fyersAppId) {

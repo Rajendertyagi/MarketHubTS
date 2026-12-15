@@ -62,6 +62,8 @@ export class UpstoxAdapter implements ProviderAdapter {
   private lifecycleCloseCount = 0;
   /** Bumped by remove() so a validation finishing afterward cannot resurrect the token. */
   private lifecycleGeneration = 0;
+  /** In-flight setToken operations (validation + commit); remove() awaits them. */
+  private readonly inFlightSaves = new Set<Promise<void>>();
 
   constructor(private readonly options: UpstoxAdapterOptions) {
     this.now = options.now ?? (() => new Date());
@@ -146,6 +148,18 @@ export class UpstoxAdapter implements ProviderAdapter {
 
   /** Validate a candidate before replacing a working token. Old token is preserved on any failure. */
   async setToken(token: string, expiresAt?: string): Promise<ProviderStatus> {
+    let releaseSave!: () => void;
+    const saveDone = new Promise<void>((resolve) => { releaseSave = resolve; });
+    this.inFlightSaves.add(saveDone);
+    try {
+      return await this.setTokenInternal(token, expiresAt);
+    } finally {
+      releaseSave();
+      this.inFlightSaves.delete(saveDone);
+    }
+  }
+
+  private async setTokenInternal(token: string, expiresAt?: string): Promise<ProviderStatus> {
     if (this.lifecycleCloseCount > 0) throw new Error("Upstox credentials are being removed; try again shortly");
     if (!this.options.config.enabled) throw new Error("Upstox provider is disabled");
     if (this.options.credentials.status().state !== "AVAILABLE") {
@@ -175,6 +189,12 @@ export class UpstoxAdapter implements ProviderAdapter {
     }
 
     await this.options.credentials.set("UPSTOX", UPSTOX_TOKEN_CREDENTIAL, trimmed);
+    // Re-check after the token write: remove() may have run during the
+    // scoped commit's awaits. If stale, undo our own write before returning.
+    if (generationAtStart !== this.lifecycleGeneration) {
+      await this.options.credentials.delete("UPSTOX", UPSTOX_TOKEN_CREDENTIAL).catch(() => {});
+      throw new Error("Upstox credentials changed while saving; token not saved");
+    }
     if (expiresAt) {
       this.options.config.upstoxTokenExpiresAt = expiresAt;
       await this.options.settings?.set(UPSTOX_EXPIRY_SETTING, expiresAt);
@@ -242,11 +262,18 @@ export class UpstoxAdapter implements ProviderAdapter {
   }
 
   async remove(): Promise<void> {
-    // R3: close admission + bump generation first, so an in-flight setToken
-    // validation finishing afterward cannot resurrect the token.
+    // R3: close admission + bump generation first, then await every
+    // in-flight save (validation or commit) so none can write afterward.
     this.lifecycleCloseCount++;
     this.lifecycleGeneration++;
     try {
+      for (;;) {
+        const saves = [...this.inFlightSaves];
+        if (saves.length === 0) break;
+        for (const save of saves) {
+          try { await save; } catch {}
+        }
+      }
       await this.options.credentials.delete("UPSTOX", UPSTOX_TOKEN_CREDENTIAL);
       await this.options.settings?.delete(UPSTOX_EXPIRY_SETTING);
       await this.authStates?.deleteAll("UPSTOX");

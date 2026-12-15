@@ -139,11 +139,52 @@ describe("Upstox Analytics Token adapter", () => {
     });
     const saving = adapter.setToken("candidate-token", "2027-06-01T00:00:00.000Z");
     await entered;
-    await adapter.remove(); // bumps generation while validation is paused
-    releaseValidation();
+    const removing = adapter.remove(); // bumps generation, awaits the in-flight save
+    releaseValidation(); // validation finishes after invalidation -> save must refuse
+    await removing;
     await expect(saving).rejects.toThrow(/changed while validating/);
     expect(await credentials.get("UPSTOX", "analytics_token")).toBeNull();
     expect(await settings.get("upstox.tokenExpiresAt")).toBeNull();
+  });
+
+  test("R3: commit finishing after remove() cannot resurrect the token (in-flight save awaited)", async () => {
+    const { credentials, settings } = setup();
+    const config: ProviderConfig = { enabled: true };
+    let releaseCommit!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseCommit = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    let pauseCommit = false;
+    const wrappedCredentials = {
+      get: (...args: Parameters<typeof credentials.get>) => credentials.get(...args),
+      set: async (...args: Parameters<typeof credentials.set>) => {
+        if (pauseCommit) {
+          markEntered();
+          await gate; // pause inside the commit, past the generation check
+        }
+        return credentials.set(...args);
+      },
+      delete: (...args: Parameters<typeof credentials.delete>) => credentials.delete(...args),
+      status: () => credentials.status(),
+      reset: () => credentials.reset()
+    };
+    const adapter = new UpstoxAdapter({
+      credentials: wrappedCredentials, settings, config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retry: false,
+      fetchImpl: async () => validResponse()
+    });
+    pauseCommit = true;
+    const saving = adapter.setToken("candidate-token", "2027-06-01T00:00:00.000Z");
+    await entered; // commit paused inside credentials.set
+    const removing = adapter.remove(); // bumps generation, awaits the in-flight save
+    releaseCommit();
+    await expect(saving).rejects.toThrow(/changed while saving/);
+    await removing;
+    pauseCommit = false;
+    expect(await credentials.get("UPSTOX", "analytics_token")).toBeNull();
+    expect(await settings.get("upstox.tokenExpiresAt")).toBeNull();
+    expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
   });
 
   test("R3: setToken refused while remove() is in progress", async () => {

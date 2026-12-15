@@ -12,7 +12,9 @@ import {
 import { sanitizeError, type MarketDataService, type ProviderRegistry } from "@markethub/market-core";
 import type { UpstoxAdapter } from "@markethub/broker-upstox";
 import type { FyersAdapter } from "@markethub/broker-fyers";
-import { runInteractiveWrite, writeBusyResponse, type ApiWriteGuard } from "./catalog-write-coordinator";
+import {
+  busyResponse, CatalogWriteBusyError, runInteractiveWrite, writeBusyResponse, type ApiWriteGuard
+} from "./catalog-write-coordinator";
 import { isLocalPeer } from "./lib/net";
 
 /**
@@ -206,12 +208,14 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
       if (body?.confirm !== true) {
         return c.json(apiErrorSchema.parse({ error: "confirmation_required", message: "Set confirm=true" }), 400);
       }
-      // G0-C #15: one scope spans all credential/settings deletes.
-      const removed = await runInteractiveWrite(deps.writeGuard, async () => {
+      // R3: no route scope — adapter remove() performs remote logout outside
+      // any DB scope and scopes its short local deletes internally.
+      try {
         await deps.providerRegistry!.remove(id);
-        return true;
-      });
-      if (removed instanceof Response) return removed;
+      } catch (error) {
+        if (error instanceof CatalogWriteBusyError) return busyResponse(error);
+        throw error;
+      }
       return c.json(composeProviderStatuses(deps));
     });
   }
