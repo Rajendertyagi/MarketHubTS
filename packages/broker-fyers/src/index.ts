@@ -106,6 +106,15 @@ export class FyersAdapter implements ProviderAdapter {
    */
   private lifecycleCloseCount = 0;
   private readonly inFlightExchanges = new Set<Promise<void>>();
+  /** Every in-flight credential/auth-state mutation (setConfig/startAuth/setAppSecret/validate); remove/reset await all. */
+  private readonly inFlightMutations = new Set<Promise<void>>();
+
+  private trackMutation<T>(operation: Promise<T>): Promise<T> {
+    const tracked: Promise<void> = operation.then(() => {}, () => {});
+    this.inFlightMutations.add(tracked);
+    void tracked.finally(() => { this.inFlightMutations.delete(tracked); });
+    return operation;
+  }
   /** Synchronous single-use claims: hash -> expiry ms, added before any await after hashing. */
   private readonly claimedStates = new Map<string, number>();
   /** Bumped by remove()/credential reset so deferred persistence can never resurrect removed credentials. */
@@ -182,6 +191,10 @@ export class FyersAdapter implements ProviderAdapter {
 
   /** Persist non-secret config after validating the loopback callback URI. */
   async setConfig(appId: string, redirectUri: string): Promise<void> {
+    return this.trackMutation(this.setConfigInternal(appId, redirectUri));
+  }
+
+  private async setConfigInternal(appId: string, redirectUri: string): Promise<void> {
     if (this.lifecycleCloseCount > 0) throw new Error("FYERS credentials are being removed; try again shortly");
     if (!appId.trim()) throw new Error("FYERS App ID must not be empty");
     if (!isValidFyersRedirectUri(redirectUri.trim(), this.options.config.apiPort ?? 3001, this.options.config.apiSecure ?? false)) {
@@ -194,6 +207,10 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   async startAuth(): Promise<AuthStartResult> {
+    return this.trackMutation(this.startAuthInternal());
+  }
+
+  private async startAuthInternal(): Promise<AuthStartResult> {
     if (this.lifecycleCloseCount > 0) throw new Error("FYERS credentials are being removed; try again shortly");
     if (!this.configured()) throw new Error("FYERS app ID and a valid loopback redirect URI are required");
     if (this.options.credentials.status().state !== "AVAILABLE") {
@@ -295,12 +312,16 @@ export class FyersAdapter implements ProviderAdapter {
     for (;;) {
       const inFlight = this.authPersistPromise;
       const exchanges = [...this.inFlightExchanges];
-      if (!inFlight && exchanges.length === 0) break;
+      const mutations = [...this.inFlightMutations];
+      if (!inFlight && exchanges.length === 0 && mutations.length === 0) break;
       if (inFlight) {
         try { await inFlight; } catch {}
       }
       for (const exchange of exchanges) {
         try { await exchange; } catch {}
+      }
+      for (const mutation of mutations) {
+        try { await mutation; } catch {}
       }
     }
   }
@@ -525,6 +546,10 @@ export class FyersAdapter implements ProviderAdapter {
 
   /** Store a candidate secret; it replaces the working secret only after successful authentication. */
   async setAppSecret(secret: string): Promise<void> {
+    return this.trackMutation(this.setAppSecretInternal(secret));
+  }
+
+  private async setAppSecretInternal(secret: string): Promise<void> {
     if (this.lifecycleCloseCount > 0) throw new Error("FYERS credentials are being removed; try again shortly");
     if (!this.configured()) throw new Error("FYERS app ID and a valid loopback redirect URI are required");
     if (this.options.credentials.status().state !== "AVAILABLE") throw new Error("Credential store unavailable");
@@ -534,6 +559,11 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   async validate(): Promise<ProviderStatus> {
+    return this.trackMutation(this.validateInternal());
+  }
+
+  private async validateInternal(): Promise<ProviderStatus> {
+    const generationAtStart = this.authGeneration;
     if (!this.options.config.enabled) {
       this.status = { ...this.status, authState: "DISABLED", error: null };
       return this.getStatus();
@@ -575,6 +605,9 @@ export class FyersAdapter implements ProviderAdapter {
           this.status = { ...this.status, authState: "ERROR", error: "FYERS validation returned a malformed response", lastErrorAt: this.now().toISOString() };
           return this.getStatus();
         }
+        // Stale validation (remove/reset ran during the network call): never
+        // restore AUTHENTICATED over the removal's status.
+        if (generationAtStart !== this.authGeneration) return this.getStatus();
         if (payload?.s !== "ok" || payload?.code !== 200 || typeof payload?.data !== "object" || payload.data === null) {
           this.status = { ...this.status, authState: "ERROR", error: "FYERS validation returned an unexpected response shape", lastErrorAt: this.now().toISOString() };
           return this.getStatus();

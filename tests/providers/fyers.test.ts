@@ -652,6 +652,82 @@ describe("FYERS V3 non-trading adapter", () => {
     void authStates;
   });
 
+  test("R3-followup: secret write finishing after remove() cannot resurrect the candidate secret", async () => {
+    const { credentials, authStates, calls, config } = setup();
+    let releaseWrite!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    let pauseWrite = false;
+    const wrappedCredentials = {
+      get: (...args: Parameters<typeof credentials.get>) => credentials.get(...args),
+      set: async (...args: Parameters<typeof credentials.set>) => {
+        if (pauseWrite) {
+          markEntered();
+          await gate; // pause inside the candidate-secret write
+        }
+        return credentials.set(...args);
+      },
+      delete: (...args: Parameters<typeof credentials.delete>) => credentials.delete(...args),
+      status: () => credentials.status(),
+      reset: () => credentials.reset()
+    };
+    const adapter = new FyersAdapter({
+      credentials: wrappedCredentials,
+      authStates,
+      config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retrySleep: async () => {},
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), init });
+        return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+      }
+    });
+    pauseWrite = true;
+    const saving = adapter.setAppSecret("candidate-secret");
+    await entered; // secret write paused mid-flight
+    const removing = adapter.remove(); // must await the tracked mutation
+    releaseWrite();
+    await saving;
+    await removing;
+    pauseWrite = false;
+    expect(await credentials.get("FYERS", "app_secret_candidate")).toBeNull();
+    expect(await credentials.get("FYERS", "app_secret")).toBeNull();
+  });
+
+  test("R3-followup: validation finishing after remove() cannot restore AUTHENTICATED", async () => {
+    const { credentials, authStates, calls, config } = setup();
+    await credentials.set("FYERS", "access_token", "fyers-access-token");
+    let releaseProfile!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseProfile = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    const adapter = new FyersAdapter({
+      credentials,
+      authStates,
+      config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retry: false,
+      fetchImpl: async (url, init) => {
+        calls.push({ url: String(url), init });
+        if (String(url) === FYERS_PROFILE_URL) {
+          markEntered();
+          await gate; // pause validation mid-flight
+          return new Response(JSON.stringify({ s: "ok", code: 200, data: { fy_id: "X" } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+      }
+    });
+    const validating = adapter.validate();
+    await entered;
+    const removing = adapter.remove();
+    releaseProfile();
+    await validating;
+    await removing;
+    expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
+    expect(await credentials.get("FYERS", "access_token")).toBeNull();
+  });
+
   test("replay is rejected while consume persistence is busy (error callback)", async () => {
     const { adapter, authStates } = setup();
     const started = await adapter.startAuth();

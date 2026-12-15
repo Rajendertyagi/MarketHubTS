@@ -24,6 +24,13 @@ import { isLocalPeer } from "./lib/net";
  * so it passes only when the browser runs on the API host (consistent
  * with the loopback redirect-URI validation in the FYERS adapter).
  */
+/** Commit-time catalog-busy must surface as retryable 503, never 400. */
+function isBusyError(error: unknown): boolean {
+  if (error instanceof CatalogWriteBusyError) return true;
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "CATALOG_WRITE_BUSY" || code === "SQLITE_BUSY";
+}
+
 function localOwnerOnly(c: { req: { raw: Request }; env: unknown }): Response | null {
   if (isLocalPeer(c.req.raw, c.env)) return null;
   return Response.json(
@@ -89,6 +96,7 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
         const status = await deps.upstox!.setToken(body.token, typeof body.expiresAt === "string" ? body.expiresAt : undefined);
         return c.json(withRuntimeStreamingState(deps, status));
       } catch (error) {
+        if (isBusyError(error)) return busyResponse(error instanceof CatalogWriteBusyError ? error : new CatalogWriteBusyError());
         return c.json(apiErrorSchema.parse({ error: "credential_error", message: error instanceof Error ? error.message : String(error) }), 400);
       }
     });
@@ -128,6 +136,7 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
         await deps.fyers!.setAppSecret(body.appSecret);
         return c.json({ ok: true });
       } catch (error) {
+        if (isBusyError(error)) return busyResponse(error instanceof CatalogWriteBusyError ? error : new CatalogWriteBusyError());
         return c.json(apiErrorSchema.parse({ error: "credential_error", message: error instanceof Error ? error.message : String(error) }), 400);
       }
     });

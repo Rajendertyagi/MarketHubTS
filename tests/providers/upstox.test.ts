@@ -187,6 +187,34 @@ describe("Upstox Analytics Token adapter", () => {
     expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
   });
 
+  test("R3-followup: validation finishing after remove() cannot restore AUTHENTICATED", async () => {
+    const { credentials, settings } = setup();
+    const config: ProviderConfig = { enabled: true };
+    await credentials.set("UPSTOX", "analytics_token", "stored-token");
+    let releaseValidation!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseValidation = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    const adapter = new UpstoxAdapter({
+      credentials, settings, config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retry: false,
+      fetchImpl: async () => {
+        markEntered();
+        await gate;
+        return validResponse();
+      }
+    });
+    const validating = adapter.validate();
+    await entered;
+    const removing = adapter.remove();
+    releaseValidation();
+    await validating;
+    await removing;
+    expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
+    expect(await credentials.get("UPSTOX", "analytics_token")).toBeNull();
+  });
+
   test("R3: setToken refused while remove() is in progress", async () => {
     const { adapter } = setup();
     const removing = adapter.remove();

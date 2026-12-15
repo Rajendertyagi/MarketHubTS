@@ -64,6 +64,15 @@ export class UpstoxAdapter implements ProviderAdapter {
   private lifecycleGeneration = 0;
   /** In-flight setToken operations (validation + commit); remove() awaits them. */
   private readonly inFlightSaves = new Set<Promise<void>>();
+  /** In-flight validate() calls; remove() awaits them and stale results are dropped. */
+  private readonly inFlightValidations = new Set<Promise<void>>();
+
+  private trackValidation<T>(operation: Promise<T>): Promise<T> {
+    const tracked: Promise<void> = operation.then(() => {}, () => {});
+    this.inFlightValidations.add(tracked);
+    void tracked.finally(() => { this.inFlightValidations.delete(tracked); });
+    return operation;
+  }
 
   constructor(private readonly options: UpstoxAdapterOptions) {
     this.now = options.now ?? (() => new Date());
@@ -217,6 +226,11 @@ export class UpstoxAdapter implements ProviderAdapter {
   }
 
   async validate(): Promise<ProviderStatus> {
+    return this.trackValidation(this.validateInternal());
+  }
+
+  private async validateInternal(): Promise<ProviderStatus> {
+    const generationAtStart = this.lifecycleGeneration;
     if (!this.options.config.enabled) {
       this.status = { ...this.status, authState: "DISABLED", error: null };
       return this.getStatus();
@@ -231,6 +245,9 @@ export class UpstoxAdapter implements ProviderAdapter {
       return this.getStatus();
     }
     const validation = await this.validateToken(token);
+    // Stale validation (remove/reset ran during the network call): never
+    // restore AUTHENTICATED over the removal's status.
+    if (generationAtStart !== this.lifecycleGeneration) return this.getStatus();
     if (!validation.ok) {
       this.status = {
         ...this.status,
@@ -268,9 +285,13 @@ export class UpstoxAdapter implements ProviderAdapter {
     try {
       for (;;) {
         const saves = [...this.inFlightSaves];
-        if (saves.length === 0) break;
+        const validations = [...this.inFlightValidations];
+        if (saves.length === 0 && validations.length === 0) break;
         for (const save of saves) {
           try { await save; } catch {}
+        }
+        for (const validation of validations) {
+          try { await validation; } catch {}
         }
       }
       await this.options.settings?.delete(UPSTOX_EXPIRY_SETTING);
@@ -293,9 +314,13 @@ export class UpstoxAdapter implements ProviderAdapter {
     try {
       for (;;) {
         const saves = [...this.inFlightSaves];
-        if (saves.length === 0) break;
+        const validations = [...this.inFlightValidations];
+        if (saves.length === 0 && validations.length === 0) break;
         for (const save of saves) {
           try { await save; } catch {}
+        }
+        for (const validation of validations) {
+          try { await validation; } catch {}
         }
       }
       await this.options.credentials.delete("UPSTOX", UPSTOX_TOKEN_CREDENTIAL);

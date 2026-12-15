@@ -105,10 +105,16 @@ export class ProviderRegistry {
    * one adapter's failure never blocks the other's cleanup.
    */
   async resetAllLocalState(): Promise<void> {
+    const failures: string[] = [];
     for (const adapter of this.adapters.values()) {
       try {
         await adapter.resetLocalState?.();
-      } catch {}
+      } catch (error) {
+        failures.push(`${adapter.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (failures.length > 0) {
+      throw new Error(`Provider local-state cleanup failed (${failures.join("; ")})`);
     }
   }
 }
