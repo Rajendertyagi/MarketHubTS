@@ -598,20 +598,25 @@ export class FyersAdapter implements ProviderAdapter {
   }
 
   async remove(): Promise<void> {
+    // R3 order: (1) cancel deferred persistence + close lifecycle gate and
+    // await quiescence, so no in-flight login can persist afterward;
+    // (2) remote logout OUTSIDE any DB scope, reading the token only after
+    // cancellation (a just-exchanged token is now visible); (3) local
+    // deletes (internally scoped by the stores).
+    await this.cancelPendingAuthPersist();
     const token = await this.options.credentials.get("FYERS", FYERS_ACCESS_TOKEN_CREDENTIAL).catch(() => null);
+    let remoteRevoked: boolean | null = null;
     if (token && this.options.config.fyersAppId) {
       try {
-        await this.fetchImpl(FYERS_LOGOUT_URL, {
+        const response = await this.fetchImpl(FYERS_LOGOUT_URL, {
           method: "POST",
           headers: { Accept: "application/json", Authorization: `${this.options.config.fyersAppId}:${token}` }
         }, this.timeoutMs);
+        remoteRevoked = response.ok;
       } catch {
-        // Local removal still proceeds.
+        remoteRevoked = false;
       }
     }
-    // Cancel deferred login persistence BEFORE deleting, and wait for any
-    // in-flight attempt to settle, so it cannot resurrect removed credentials.
-    await this.cancelPendingAuthPersist();
     await this.options.credentials.delete("FYERS", FYERS_ACCESS_TOKEN_CREDENTIAL);
     await this.options.credentials.delete("FYERS", FYERS_APP_SECRET_CREDENTIAL);
     await this.options.credentials.delete("FYERS", FYERS_CANDIDATE_SECRET_CREDENTIAL);
@@ -623,7 +628,11 @@ export class FyersAdapter implements ProviderAdapter {
     this.tokenExpiresAt = null;
     this.status = {
       ...emptyProviderStatus("FYERS", this.options.config.enabled),
-      authState: this.options.config.enabled ? "AUTH_REQUIRED" : "DISABLED"
+      authState: this.options.config.enabled ? "AUTH_REQUIRED" : "DISABLED",
+      // Applied after the reset so the revocation outcome survives in status.
+      ...(remoteRevoked === false
+        ? { restrictions: ["FYERS remote logout was not confirmed; local credentials removed"] }
+        : {})
     };
   }
 }

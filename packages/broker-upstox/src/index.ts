@@ -58,6 +58,10 @@ export class UpstoxAdapter implements ProviderAdapter {
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
   private readonly authStates: ProviderAuthStateStore | undefined;
+  /** R3 lifecycle gate: refcounted closure during remove() (mirrors FYERS). */
+  private lifecycleCloseCount = 0;
+  /** Bumped by remove() so a validation finishing afterward cannot resurrect the token. */
+  private lifecycleGeneration = 0;
 
   constructor(private readonly options: UpstoxAdapterOptions) {
     this.now = options.now ?? (() => new Date());
@@ -142,6 +146,7 @@ export class UpstoxAdapter implements ProviderAdapter {
 
   /** Validate a candidate before replacing a working token. Old token is preserved on any failure. */
   async setToken(token: string, expiresAt?: string): Promise<ProviderStatus> {
+    if (this.lifecycleCloseCount > 0) throw new Error("Upstox credentials are being removed; try again shortly");
     if (!this.options.config.enabled) throw new Error("Upstox provider is disabled");
     if (this.options.credentials.status().state !== "AVAILABLE") {
       throw new Error(this.options.credentials.status().reason ?? "Credential store unavailable");
@@ -149,6 +154,11 @@ export class UpstoxAdapter implements ProviderAdapter {
     const trimmed = token.trim();
     if (!trimmed) throw new Error("Analytics Token must not be empty");
 
+    // R3: network validation runs OUTSIDE any database write scope (the
+    // route no longer wraps setToken); the commit below is short and the
+    // stores scope it internally. Generation re-check before committing so
+    // a remove() during validation cannot be undone by this save.
+    const generationAtStart = this.lifecycleGeneration;
     const validation = await this.validateToken(trimmed);
     if (!validation.ok) {
       this.status = {
@@ -159,6 +169,9 @@ export class UpstoxAdapter implements ProviderAdapter {
         restrictions: validation.rateLimited ? ["Rate limited — no automatic retry"] : this.status.restrictions
       };
       throw new Error(validation.error ?? "Token validation failed; existing token preserved");
+    }
+    if (generationAtStart !== this.lifecycleGeneration || this.lifecycleCloseCount > 0) {
+      throw new Error("Upstox credentials changed while validating; token not saved");
     }
 
     await this.options.credentials.set("UPSTOX", UPSTOX_TOKEN_CREDENTIAL, trimmed);
@@ -229,9 +242,17 @@ export class UpstoxAdapter implements ProviderAdapter {
   }
 
   async remove(): Promise<void> {
-    await this.options.credentials.delete("UPSTOX", UPSTOX_TOKEN_CREDENTIAL);
-    await this.options.settings?.delete(UPSTOX_EXPIRY_SETTING);
-    await this.authStates?.deleteAll("UPSTOX");
+    // R3: close admission + bump generation first, so an in-flight setToken
+    // validation finishing afterward cannot resurrect the token.
+    this.lifecycleCloseCount++;
+    this.lifecycleGeneration++;
+    try {
+      await this.options.credentials.delete("UPSTOX", UPSTOX_TOKEN_CREDENTIAL);
+      await this.options.settings?.delete(UPSTOX_EXPIRY_SETTING);
+      await this.authStates?.deleteAll("UPSTOX");
+    } finally {
+      this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
+    }
     this.status = {
       ...emptyProviderStatus("UPSTOX", this.options.config.enabled),
       authState: this.options.config.enabled ? "AUTH_REQUIRED" : "DISABLED"

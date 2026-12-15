@@ -555,6 +555,36 @@ describe("FYERS V3 non-trading adapter", () => {
     expect(calls.filter((c) => c.url === FYERS_TOKEN_URL)).toHaveLength(1);
   });
 
+  test("R3: remove() cancels first, then logs out remotely, then deletes locally", async () => {
+    const { adapter, credentials, calls } = setup();
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+    const status = await adapter.completeAuth({ code: "single-use-code", state: started.state });
+    expect(status.authState).toBe("AUTHENTICATED");
+    expect(await credentials.get("FYERS", "access_token")).toBe("fyers-access-token");
+
+    await adapter.remove();
+    const logout = calls.find((c) => c.url === FYERS_LOGOUT_URL);
+    expect(logout).toBeDefined();
+    expect((logout!.init?.headers as Record<string, string>).Authorization).toBe("TESTAPP-100:fyers-access-token");
+    expect(await credentials.get("FYERS", "access_token")).toBeNull();
+    expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
+  });
+
+  test("R3: failed remote logout is reported in restrictions, local removal still completes", async () => {
+    const { adapter, credentials } = setup();
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+    await adapter.completeAuth({ code: "single-use-code", state: started.state });
+    (adapter as unknown as { fetchImpl: unknown }).fetchImpl = async (url: string) => {
+      if (String(url) === FYERS_LOGOUT_URL) return new Response("{}", { status: 500 });
+      return new Response(JSON.stringify({ s: "ok", code: 200 }), { status: 200 });
+    };
+    await adapter.remove();
+    expect(await credentials.get("FYERS", "access_token")).toBeNull();
+    expect(adapter.getStatus().restrictions.join(" ")).toContain("remote logout was not confirmed");
+  });
+
   test("replay is rejected while consume persistence is busy (error callback)", async () => {
     const { adapter, authStates } = setup();
     const started = await adapter.startAuth();

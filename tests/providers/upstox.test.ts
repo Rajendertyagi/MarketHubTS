@@ -119,4 +119,37 @@ describe("Upstox Analytics Token adapter", () => {
     expect(await settings.get("upstox.tokenExpiresAt")).toBeNull();
     expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
   });
+
+  test("R3: validation finishing after remove() cannot resurrect the token", async () => {
+    const { credentials, settings } = setup();
+    const config: ProviderConfig = { enabled: true };
+    let releaseValidation!: () => void;
+    let markEntered!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseValidation = resolve; });
+    const entered = new Promise<void>((resolve) => { markEntered = resolve; });
+    const adapter = new UpstoxAdapter({
+      credentials, settings, config,
+      now: () => new Date("2026-11-16T10:00:00.000Z"),
+      retry: false,
+      fetchImpl: async () => {
+        markEntered();
+        await gate; // pause network validation mid-flight
+        return validResponse();
+      }
+    });
+    const saving = adapter.setToken("candidate-token", "2027-06-01T00:00:00.000Z");
+    await entered;
+    await adapter.remove(); // bumps generation while validation is paused
+    releaseValidation();
+    await expect(saving).rejects.toThrow(/changed while validating/);
+    expect(await credentials.get("UPSTOX", "analytics_token")).toBeNull();
+    expect(await settings.get("upstox.tokenExpiresAt")).toBeNull();
+  });
+
+  test("R3: setToken refused while remove() is in progress", async () => {
+    const { adapter } = setup();
+    const removing = adapter.remove();
+    await expect(adapter.setToken("token")).rejects.toThrow(/being removed/);
+    await removing;
+  });
 });

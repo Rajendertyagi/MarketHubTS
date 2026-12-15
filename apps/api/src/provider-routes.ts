@@ -82,11 +82,9 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
         return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "A non-empty token is required" }), 400);
       }
       try {
-        // G0-C #10: one scope spans credentials.set + settings.set/delete.
-        const status = await runInteractiveWrite(deps.writeGuard, () =>
-          deps.upstox!.setToken(body.token, typeof body.expiresAt === "string" ? body.expiresAt : undefined)
-        );
-        if (status instanceof Response) return status;
+        // R3: no route scope — setToken validates over the network first
+        // (outside any DB scope), then commits via internally-scoped stores.
+        const status = await deps.upstox!.setToken(body.token, typeof body.expiresAt === "string" ? body.expiresAt : undefined);
         return c.json(withRuntimeStreamingState(deps, status));
       } catch (error) {
         return c.json(apiErrorSchema.parse({ error: "credential_error", message: error instanceof Error ? error.message : String(error) }), 400);
