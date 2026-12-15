@@ -132,7 +132,8 @@ describe("FYERS callback route", () => {
     expect(resetStart).toBeGreaterThan(-1);
     const handler = source.slice(resetStart, source.indexOf("registerProviderRoutes", resetStart) === -1 ? undefined : source.indexOf("registerProviderRoutes", resetStart));
     const scopeAt = handler.indexOf("runInteractiveWrite");
-    const cancelAt = handler.indexOf("cancelPendingAuthPersist");
+    // R5: cancellation/cleanup runs via the registry seam inside the scope.
+    const cancelAt = handler.indexOf("resetAllLocalState");
     const resetAt = handler.indexOf("credentials!.reset()");
     expect(scopeAt).toBeGreaterThan(-1);
     expect(cancelAt).toBeGreaterThan(scopeAt); // behind successful admission

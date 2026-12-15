@@ -214,6 +214,12 @@ export interface ProviderAdapter {
   isConfigured(): Promise<boolean>;
   validate(): Promise<ProviderStatus>;
   remove(): Promise<void>;
+  /**
+   * R5: clear local auth state after a global credential reset (auth-state
+   * rows, expiry settings, in-memory state, adapter status). Optional:
+   * adapters without deferred-login machinery may omit it.
+   */
+  resetLocalState?(): Promise<void>;
   startAuth?(): Promise<AuthStartResult>;
   completeAuth?(input: AuthCompleteInput): Promise<ProviderStatus>;
 }

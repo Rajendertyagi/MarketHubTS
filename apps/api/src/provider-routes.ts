@@ -229,10 +229,12 @@ export function registerProviderRoutes(app: Hono, deps: ProviderRouteDependencie
         return c.json(apiErrorSchema.parse({ error: "confirmation_required", message: "Set confirm=true" }), 400);
       }
       // G0-C #16: one scope spans DB delete + key-file replace; 503 before either.
-      // Cancellation runs INSIDE the admitted scope: if admission is refused
-      // (busy), a valid pending login is not cancelled by a rejected reset.
+      // R5: adapter local-state cleanup (gate held, auth states/expiry/status
+      // cleared) runs INSIDE the admitted scope BEFORE the credential wipe,
+      // so a busy-rejected reset cancels nothing and a completed reset
+      // leaves no stale authenticated state behind.
       const reset = await runInteractiveWrite(deps.writeGuard, async () => {
-        await deps.fyers?.cancelPendingAuthPersist();
+        await deps.providerRegistry?.resetAllLocalState();
         await deps.credentials!.reset();
         return true;
       });

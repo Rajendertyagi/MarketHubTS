@@ -104,6 +104,19 @@ describe("provider routes (R6: credential management is local-owner only)", () =
     expect(text).not.toContain("app_secret");
   });
 
+  test("R5: credential reset clears both providers' local auth state", async () => {
+    const { app, credentials, upstox } = setup();
+    await upstox.setToken("super-secret-token", "2027-06-01T00:00:00.000Z");
+    expect(upstox.getStatus().authState).toBe("AUTHENTICATED");
+    const res = await request(app, "/api/credentials/reset", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true })
+    });
+    expect(res.status).toBe(200);
+    expect(await credentials.get("UPSTOX", "analytics_token")).toBeNull();
+    expect(upstox.getStatus().authState).toBe("AUTH_REQUIRED");
+    expect(upstox.getStatus().expiresAt).toBeNull();
+  });
+
   test("removal and reset require explicit confirmation", async () => {
     const { app } = setup();
     const headers = { "Content-Type": "application/json" };

@@ -97,6 +97,20 @@ export class ProviderRegistry {
     if (!adapter) return;
     await adapter.remove();
   }
+
+  /**
+   * R5: after a global credential reset, clear every adapter's local auth
+   * state (pending auth states, expiry metadata, in-memory status) so no
+   * provider reports stale authenticated state. Best-effort per adapter:
+   * one adapter's failure never blocks the other's cleanup.
+   */
+  async resetAllLocalState(): Promise<void> {
+    for (const adapter of this.adapters.values()) {
+      try {
+        await adapter.resetLocalState?.();
+      } catch {}
+    }
+  }
 }
 
 export type FetchLike = (url: string, init?: RequestInit, timeoutMs?: number) => Promise<Response>;

@@ -615,6 +615,29 @@ export class FyersAdapter implements ProviderAdapter {
     }
   }
 
+  /**
+   * R5: clear local auth state after a global credential reset. Holds the
+   * lifecycle gate across cancel + clears so no login can slip in between.
+   */
+  async resetLocalState(): Promise<void> {
+    this.lifecycleCloseCount++;
+    try {
+      await this.cancelPendingAuthPersistLocked();
+      await this.authStates?.deleteAll("FYERS");
+      await this.options.settings?.delete(FYERS_EXPIRY_SETTING);
+      this.memoryStates.clear();
+      this.consumedStates.clear();
+      this.claimedStates.clear();
+      this.tokenExpiresAt = null;
+      this.status = {
+        ...emptyProviderStatus("FYERS", this.options.config.enabled),
+        authState: this.options.config.enabled ? "AUTH_REQUIRED" : "DISABLED"
+      };
+    } finally {
+      this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
+    }
+  }
+
   async remove(): Promise<void> {
     // R3 order, gate held across the WHOLE removal: (1) close admission,
     // bump generation, await quiescence; (2) remote logout OUTSIDE any DB

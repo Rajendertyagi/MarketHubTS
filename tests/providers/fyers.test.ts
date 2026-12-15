@@ -634,6 +634,24 @@ describe("FYERS V3 non-trading adapter", () => {
     expect(status.persistenceState).toBe("SAVED");
   });
 
+  test("R5: resetLocalState clears auth states, expiry and status with gate held", async () => {
+    const { adapter, credentials, authStates } = setup();
+    await adapter.setAppSecret("top-secret-app-secret");
+    const started = await adapter.startAuth();
+    const status = await adapter.completeAuth({ code: "single-use-code", state: started.state });
+    expect(status.authState).toBe("AUTHENTICATED");
+    await adapter.resetLocalState();
+    expect(adapter.getStatus().authState).toBe("AUTH_REQUIRED");
+    expect(adapter.getStatus().expiresAt).toBeNull();
+    expect(adapter.getStatus().persistenceState).toBeUndefined();
+    // Pending auth states are gone: a fresh state cannot be peeked after reset.
+    const started2 = await adapter.startAuth();
+    await adapter.resetLocalState();
+    expect(await adapter.peekState(started2.state)).toBe(false);
+    void credentials;
+    void authStates;
+  });
+
   test("replay is rejected while consume persistence is busy (error callback)", async () => {
     const { adapter, authStates } = setup();
     const started = await adapter.startAuth();

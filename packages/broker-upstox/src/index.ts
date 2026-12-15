@@ -261,6 +261,30 @@ export class UpstoxAdapter implements ProviderAdapter {
     return this.getStatus();
   }
 
+  /** R5: clear local auth state after a global credential reset (gate held). */
+  async resetLocalState(): Promise<void> {
+    this.lifecycleCloseCount++;
+    this.lifecycleGeneration++;
+    try {
+      for (;;) {
+        const saves = [...this.inFlightSaves];
+        if (saves.length === 0) break;
+        for (const save of saves) {
+          try { await save; } catch {}
+        }
+      }
+      await this.options.settings?.delete(UPSTOX_EXPIRY_SETTING);
+      await this.authStates?.deleteAll("UPSTOX");
+      delete this.options.config.upstoxTokenExpiresAt;
+    } finally {
+      this.lifecycleCloseCount = Math.max(0, this.lifecycleCloseCount - 1);
+    }
+    this.status = {
+      ...emptyProviderStatus("UPSTOX", this.options.config.enabled),
+      authState: this.options.config.enabled ? "AUTH_REQUIRED" : "DISABLED"
+    };
+  }
+
   async remove(): Promise<void> {
     // R3: close admission + bump generation first, then await every
     // in-flight save (validation or commit) so none can write afterward.
