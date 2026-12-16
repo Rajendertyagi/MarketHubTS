@@ -10,21 +10,26 @@
 
 1. **Remove the message-based regex entirely** in the 422 branch. Every HTTP 422 becomes `FYERS_HTTP_422`.
 2. **Diagnostics only:** the sanitized provider message (and body code when present) travels on the structured `detail` field (`sanitizeError(message).slice(0, 120)`), never in the classification string.
-3. **No permanent DATE_LIMIT from message text.** Permanent classification stays restricted to trusted, explicitly identified conditions:
-   - Service-level markers thrown by code on known conditions only (e.g. the availability-window `DATE_LIMIT` notes created from the documented `PROVIDER_HISTORY_AVAILABILITY` table, not from provider messages).
-   - The existing entitlement/auth/NO_DATA mappings (unchanged).
-   - `toUnavailable()` keeps mapping `DATE_LIMIT` only on explicit `DATE_LIMIT` tokens (no provider-message parsing exists there anymore).
-4. **Chunking verification (read-only, assert in tests):** `fyersMaxChunkMs` enforces 100 days for intraday resolutions and 366 days for 1D/1W/1M (`historical.ts`), so provider range limits are respected proactively and a 422 should be rare. Add/keep a test asserting both limits and that multi-chunk splitting stays contiguous within them.
+3. **Remove the remaining provider-text injection path in `parseBody`:** the provider-controlled `code` value is embedded into error messages (`FYERS_ERROR_${code}`, `FYERS_AUTH_REQUIRED: code ${code}`). A provider body `{s:"error", code:"DATE_LIMIT"}` would still create a permanent note. Whitelist the code: only a numeric code (or `"unknown"`) may appear in the message; any other value is reported as `"unknown"` (raw value may go to the structured detail).
+4. **No permanent DATE_LIMIT from provider text.** Delete the `DATE_LIMIT`/`RANGE_EXCEEDS_PROVIDER_LIMIT` branch from `toUnavailable()` entirely (no producer remains; availability notes are created directly at their call sites). Remaining permanent sources are enumerated explicitly:
+   - Availability-window `DATE_LIMIT` notes from the documented `PROVIDER_HISTORY_AVAILABILITY` table (direct note creation, not via `toUnavailable`).
+   - Explicit provider `no_data` → `NO_DATA` notes.
+   - `ENTITLEMENT` via the `ENTITLEMENT`/`403`/`PLUS` substrings — text-derived but safe once the provider code/message cannot be embedded in classification strings; keep as-is and state this.
+5. **Chunking verification (read-only, assert in tests):** `fyersMaxChunkMs` enforces 100 days for intraday and 366 days for 1D/1W/1M. The intraday split is already adapter-tested; the 366-day limit exists only in the scheduler planner tests, so the adapter-level 366-day assertion is an explicit **add**. Assert both limits and contiguous multi-chunk splitting.
 
 ## Tests
 
-Adapter (`tests/providers/fyers-historical.test.ts`) adversarial 422 messages, each asserting the bare `FYERS_HTTP_422` classification and retained detail:
+Adapter (`tests/providers/fyers-historical.test.ts`) adversarial 422 messages, each asserting the bare `FYERS_HTTP_422` classification, retained detail, and that the classification string contains neither `DATE_LIMIT` nor `RANGE_EXCEEDS_PROVIDER_LIMIT`:
 - `invalid range parameter; maximum length is 100 characters`
 - `unsupported range parameter with max length 10`
 - `date range exceeds limit`
 - `maximum range exceeded`
+- Provider body with a non-numeric code (`{s:"error", code:"DATE_LIMIT"}`) → classification is `FYERS_ERROR_unknown` (or numeric-only), never containing `DATE_LIMIT`.
+- Adapter 366-day chunking assertion for `1D` (explicit add), alongside the existing 100-day intraday split test.
 
-Service (`tests/market/historical.test.ts`): for each of the messages above, `toUnavailable` yields `REQUEST_ERROR` and **no permanent range note is persisted** (existing genuine-marker permanent test is replaced/removed since the adapter no longer produces it; availability-window DATE_LIMIT tests remain).
+Explicitly **retire** the adapter-level marker test ("genuine range-limit 422 throws the bare RANGE_EXCEEDS_PROVIDER_LIMIT marker") and the service-level genuine-marker permanent test, since no producer remains.
+
+Service (`tests/market/historical.test.ts`): for each message above (shaped as adapter output: bare `FYERS_HTTP_422` + structured detail), `toUnavailable` yields `REQUEST_ERROR` and **no permanent range note is persisted**; availability-window `DATE_LIMIT` tests remain unchanged.
 
 ## Invariants
 
