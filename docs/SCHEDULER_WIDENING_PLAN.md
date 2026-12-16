@@ -30,7 +30,7 @@ Move from canary-proven scheduled sync to standing operation in stages, each sta
 
 Keep the two proven configs (`canary-nifty`, `canary-sbin`, `5m`, 60-min cadence) running as standing scheduled sync.
 
-- **Volume (24/7, merge-all):** 2 configs × 24 ticks × 2 providers = 96 calls/day total = **48/provider/day ≈ 9.6% of the FYERS 500 cap**. Upstox: ≤2 ticks per 30-min window → ≤4 historical-bucket requests/30 min, far under the 200 cap.
+- **Volume (24/7, merge-all):** 2 configs × 24 ticks × 2 providers = 96 calls/day total = **48/provider/day ≈ 9.6% of the FYERS 500 cap**. Upstox: at most one tick per config per 30-min window → ≤2 ticks (≤4 requests counting both providers) per 30 min, far under the 200 cap. (At W3 scale: ≤15 configs → ≤15 requests/30 min, still far under 200.)
 - **Preconditions:** configs still enabled (verified above), gate valid, fresh FYERS login for the day.
 - **Duration:** until owner decides W2 or stops.
 - **Exit criteria:** ≥5 consecutive trading days with no AUTH storm, no cursor regression, gate counters reconciling daily.
@@ -75,6 +75,7 @@ Append to `docs/evidence/scheduler-widening-<stage>-<date>.md`: configs added (I
 ## Open owner decisions
 
 1. Approve W1 (standing canary configs) now?
-2. W2 index list: BANKNIFTY/FINNIFTY/MIDCPNIFTY — confirm or amend.
-3. W3 equity list (≤10 symbols) — owner to supply.
-4. Cadence: keep 60-min everywhere, or 15m interval for equities in W3?
+2. Operating model: 24/7 operation (current runner semantics) vs session-only (daily manual toggle, or a future session-gate code change)?
+3. W2 index list: BANKNIFTY/FINNIFTY/MIDCPNIFTY — confirm or amend.
+4. W3 equities: ≤5 symbols at 60-min (≈48% FYERS cap) or ≤10 at 120-min cadence (≈36%)? Owner supplies the list.
+5. Cadence/interval tuning (W4): 15m interval for less-liquid names?
