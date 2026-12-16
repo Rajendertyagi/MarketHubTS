@@ -1,81 +1,128 @@
-# Historical Scheduler — Widening Plan (standing scheduled sync)
+# Historical Scheduler — Widening Plan (Standing Scheduled Sync)
 
-> **Status:** DRAFT for owner approval. The Phase 5 canary succeeded (2026-12-16, [`evidence/scheduler-phase5-canary-2026-12-16.md`](evidence/scheduler-phase5-canary-2026-12-16.md)) but **widening is NOT APPROVED by this document**. `historical_scheduler_enabled` remains **OFF** until the owner approves a stage below. Governing plan: [`SCHEDULER_AND_BACKFILL_PLAN.md`](SCHEDULER_AND_BACKFILL_PLAN.md); canary plan: [`SCHEDULER_PHASE_5_LIVE_CANARY_PLAN.md`](SCHEDULER_PHASE_5_LIVE_CANARY_PLAN.md).
+> **Status:** W1 is already activated. W2 and later stages are proposals only; this document does not authorize new configs, backfills, scheduler toggles, or code changes.
+>
+> **Repository baseline:** `Rajendertyagi/MarketHubTS`, `develop@4cf2293da6340987ca8511dfbe3a3a5346916cc1` (2026-12-16).
+>
+> **Replaces on acceptance:** `docs/SCHEDULER_WIDENING_PLAN.md`. Governing design remains `docs/SCHEDULER_AND_BACKFILL_PLAN.md`.
 
-## Purpose
+## 1. Current position
 
-Move from canary-proven scheduled sync to standing operation in stages, each stage separately authorized, with abort criteria and evidence at every step. Merge-all provider semantics (both providers queried per chunk) are the standing design (owner decision 2026-12-16).
+- Owner decision: W1 only; 24/7 scheduling and merge-all provider semantics approved on 2026-12-16.
+- W1 was enabled at approximately 20:05 IST on 2026-12-16. The first standing SBIN tick succeeded (18 candles inserted); NIFTY was queued behind it. See `docs/evidence/scheduler-widening-w1-2026-12-16.md`.
+- W1 configs: `canary-nifty` and `canary-sbin`, both `5m` with `everyMinutes: 60`.
+- W1 has **not** met its exit gate. Count five consecutive trading sessions from the first session after activation. Do not widen before the gate passes.
+- The committed evidence is a point-in-time record, not a live runtime read. Recheck the actual config inventory, scheduler state and jobs before every operation.
 
-## Standing constraints (all stages)
+## 2. Verified implementation constraints
 
-- Free tier only: FYERS Standard (500/day app cap, 1.3 s spacing, expired intraday OFF, no Prime attestation, budget ≤10); Upstox (200/30 min per bucket app cap, 1 s spacing, expired history Plus-denied).
-- Merge-all: 2 provider calls per config-tick in total (one per provider). Physical attempts can reach ~3× planned fetches with adapter retries; budget math below uses planned fetches and must be reconciled against gate counters.
-- **The runner has no market-hours gate:** `enqueueDue` runs 24/7 whenever the scheduler is enabled, so a 60-min cadence means ~24 ticks/config/day (out-of-session ticks fetch the last completed candles and consume the same daily counters). Volume math below uses 24/7. (Alternative model — enable only during sessions — is an owner decision; it needs daily manual toggling or a future session-gate code change, out of scope here.)
-- Enqueue gate is not a kill switch: disabling stops new scheduled jobs only.
-- FYERS daily re-login (06:30 IST expiry) remains the standing operational prerequisite; scheduled ticks during FYERS auth outage record AUTH outcomes and pause per existing semantics (no fabricated data).
-- No bulk backfill without separate authorization; no expired-contract scheduling until its availability decision is made.
-- **Config inventory (verified 2026-12-16):** exactly two configs exist, both enabled in DB with enqueue OFF: `canary-nifty` (`cat:v1|NSE|INDEX|INDEX|CODE:NIFTY`, 5m, 60-min) and `canary-sbin` (`cat:v1|NSE|CASH|EQUITY|ISIN:INE062A01020`, 5m, 60-min). Enabling the gate restarts exactly these two.
+- `HistoricalScheduleRunner` polls every 30 seconds, is single-flight, claims at most one job per tick and processes one bounded chunk per execution. Jobs with more chunks resume from their durable cursor.
+- A valid schedule is `{"everyMinutes":5..1440}`. `scheduleJson: null`, disabled configs and invalid schedules are inert. Missed occurrences coalesce; there is no catch-up burst.
+- There is **no market-session gate**. Scheduling is 24/7. Incremental planning deliberately overlaps the two latest candle periods, so off-session ticks *may* still issue provider requests even when no new candle has formed. Observed 2026-12-16 post-close: standing ticks with the cursor already at the last completed candle completed empty (`requested 0/0`, `providerRequests 0`, SUCCEEDED, no API calls) — the 24/7 figures in §4 are therefore conservative upper bounds, not expected consumption.
+- Enabling `historical_scheduler_enabled` makes every enabled config with a valid non-null schedule eligible—not just the configs named in a stage. Inventory must be checked first.
+- Historical fetches use the canonical service and merge-all policy: try each eligible provider; one provider's failure must not prevent the other from contributing. Do not pin a provider or duplicate market-data logic. An AUTH outcome on one provider plus candles from the other still advances the cursor (job SUCCEEDS); only unresolved failures park the job. An `AUTH_REQUIRED` parked job needs an explicit Resume (WebUI/API) after authentication is restored — it does not self-resume.
+- One shared gated `FetchLike` counts each physical HTTP attempt, including adapter retries and chunks. FYERS history/quotes/depth/option-chain use the shared FYERS Data API gate; Upstox has separate API buckets, including a dedicated historical-candle bucket.
+- `fetchWithRetry` permits up to **three total attempts**. The job field `providerRequests` is currently populated from `providersTried.length`; it counts provider IDs tried for a chunk, **not physical attempts**. Do not require it to equal rate-gate counter deltas when retries or other requests occurred. Use gate state for physical totals and job rows for logical provider coverage.
+- Turning the scheduler enqueue setting OFF is **not a kill switch**: already queued jobs can still be claimed and run. Disable the newest configs and explicitly cancel queued work during rollback; allow or cancel an in-flight chunk deliberately.
 
-## Per-stage execution procedure (all stages)
+## 3. Quotas: official limits vs MarketHub app guardrails
 
-1. Record initial state (scheduler status, configs inventory, gate counters via read-only `app_meta` inspection, provider status).
-2. Verified closed-folder DB backup (SHA-256 recorded in evidence).
-3. Pre-seed any new instrument (preview → bounded backfill) if stored candles are absent.
-4. Create/enable the stage's configs; enable scheduled enqueue.
-5. Observe ≥1 full tick per new config; reconcile gate counters vs per-job `providerRequests`.
-6. Record evidence (`docs/evidence/scheduler-widening-<stage>-<date>.md`); update `PROJECT_STATUS.md`.
-7. Keep running (standing stages) or disable enqueue per owner decision; confirm no QUEUED/RUNNING jobs remain if disabling.
+| Provider | Current official Standard limit | MarketHub guardrail on `develop` |
+|---|---|---|
+| FYERS Data APIs | 5 requests/sec, 50/min, 5,000/day | 1 request per 1.3 sec; 500/day scheduled/backfill ceiling; 100/day backfill ceiling |
+| Upstox Standard APIs | 50 requests/sec, 500/min, 2,000/30 min per API/user | 1 request/sec; 200 per rolling 30 min per API bucket; 100/day backfill ceiling |
 
-## Stage W1 — Standing canary configs (lowest risk)
+The 500/day FYERS and 200/30 min Upstox values are **conservative application limits**, not the brokers' published limits. FYERS' daily gate is shared across its Data API category. Upstox historical and option-chain requests use separate buckets. Gate counters include physical requests across request contexts; interactive requests are not refused by the scheduled ceiling, but they still consume recorded capacity/headroom. Calls made by other apps are invisible to MarketHub. FYERS' daily counter is keyed to IST in the app; the broker's reset timezone is not established by the official material, so never treat midnight rollover as proof of a broker reset.
 
-Keep the two proven configs (`canary-nifty`, `canary-sbin`, `5m`, 60-min cadence) running as standing scheduled sync.
+### Historical windows that constrain requests
 
-- **Volume (24/7, merge-all):** 2 configs × 24 ticks × 2 providers = 96 calls/day total = **48/provider/day ≈ 9.6% of the FYERS 500 cap**. Upstox: at most one tick per config per 30-min window → ≤2 ticks (≤4 requests counting both providers) per 30 min, far under the 200 cap. (At W3 scale: ≤15 configs → ≤15 requests/30 min, still far under 200.)
-- **Preconditions:** configs still enabled (verified above), gate valid, fresh FYERS login for the day.
-- **Duration:** until owner decides W2 or stops.
-- **Exit criteria:** ≥5 consecutive trading days with no AUTH storm, no cursor regression, gate counters reconciling daily.
+- **Upstox V3:** 1–15 minute requests: one month; minute intervals above 15 and hour intervals: one quarter; daily: one decade; weekly/monthly: no documented range limit.
+- **FYERS Standard:** intraday history is limited to the latest year; daily history to the latest five years. Each request accepts up to 100 days for minute resolutions and 366 days for daily/weekly/monthly resolutions.
+- MarketHub's common chunk planner uses one month for 1–15m, one quarter for larger intraday/hour intervals, and 366 days for period intervals. Keep this shared planner; do not bypass provider-specific limits.
+- Expired history is excluded. Upstox expired instruments require Plus; FYERS Standard expired F&O intraday is limited to 10 requests/day and its reset-boundary/operational gate remains unresolved. No expired scheduling, snapshot scheduling, or bulk backfill is included here.
 
-## Stage W2 — Index set expansion
+## 4. Capacity model
 
-Add liquid NSE indices (e.g. BANKNIFTY, FINNIFTY, MIDCPNIFTY) at `5m`/60-min, one config per index, added one per day with a tick observed before adding the next.
+Use this conservative 24/7 estimate; it assumes one logical request per provider per config occurrence. Actual physical attempts can be higher due to retries/chunks.
 
-- **Volume (24/7, merge-all):** 5 configs × 24 × 2 = 240 calls/day total = **120/provider/day ≈ 24% of FYERS cap**.
-- **Precondition:** each instrument has stored `5m` candles (bounded pre-seed per instrument, separately previewed) or an authorized initial backfill.
+`logical requests/provider/day = Σ(1440 / cadenceMinutes)`
 
-## Stage W3 — Equity watchlist expansion
+| Active configs and cadence | Logical requests/provider/day | Share of FYERS 500/day app ceiling | Three-attempt stress case |
+|---|---:|---:|---:|
+| W1: 2 configs × 60m | 48 | 9.6% | 144 (28.8%) |
+| W2 maximum: 2 × 60m + 3 × 120m | 84 | 16.8% | 252 (50.4%) |
+| W3 ceiling: 2 × 60m + 8 × 120m | 144 | 28.8% | 432 (86.4%) |
 
-Add owner-selected liquid equities (suggested ≤10) at `5m`/60-min, same one-per-day cadence and pre-seed rule.
+These are planning estimates, not a quota guarantee. Retries are bounded but can multiply physical attempts; interactive activity and other FYERS Data API calls consume additional headroom. The application rate gate is the hard backstop, not the operating target. Note the app's FYERS daily counter is keyed to the IST calendar day (§3) — a planning assumption, not proof of the broker's reset boundary.
 
-- **Volume (24/7, merge-all):** 15 configs × 24 × 2 = 720 calls/day total = **360/provider/day ≈ 72% of FYERS cap** — too high. W3 therefore requires a cadence change first (e.g. 120-min → ~36%/provider) or fewer equities (≤5 → ~48%/provider at 60-min). Owner decision at W3 gate.
-- **Guardrail:** if the FYERS daily counter (including out-of-session ticks) exceeds **50%** on any day, pause expansion and review cadence before adding more.
+## 5. Staged rollout
 
-## Stage W4 — Interval/cadence tuning (optional)
+### W1 — Existing standing baseline (already active)
 
-- Consider `15m` for less-liquid names (fewer, larger chunks) or 30-min cadence to cut volume ~50%.
-- Daily/weekly configs only with explicit owner request (different availability windows; FYERS daily ~5y, Upstox daily from 2000 — enforcement already handles via DATE_LIMIT).
+Keep the two existing `5m` / `60m` configs unchanged. Do not re-seed or toggle the scheduler merely to repeat activation.
 
-## Explicitly out of scope (all stages)
+**Exit gate:** five consecutive trading sessions with (1) no 429/provider block, (2) no unexplained AUTH storm, (3) monotonic cursors and no checkpoint failures, (4) valid gate state and explainable daily physical counts, (5) no growing job backlog or stuck PAUSED/QUEUED jobs, and (6) a daily record of provider status and candle coverage. A single provider may be unavailable while the other succeeds; record that degradation and do not describe it as full two-provider coverage.
 
-- Expired-contract scheduling (availability decision pending).
-- Snapshot capture scheduling (separate workstream, freshness-validated).
-- Bulk/historical backfill beyond bounded pre-seeds.
-- Any budget increase, Prime/Plus enablement, or provider pinning changes.
+### W2 — Small index expansion
 
-## Abort criteria (any stage)
+After W1 passes, add `BANKNIFTY`, `FINNIFTY` and `MIDCPNIFTY` only when each has a canonical catalogue identity and an ACTIVE native mapping for both providers. Do not infer mapping availability from symbol names.
 
-- AUTH failure storm, entitlement surprise, or provider block/cooldown triggered by scheduled load.
-- Gate counters diverging from per-job `providerRequests` reconciliation.
-- Cursor regressions, duplicate/conflicting write growth beyond merge-all baseline, or checkpoint failures.
-- Rollback = disable enqueue (stops new jobs; queued/running finish or are cancelled explicitly), disable the newest configs first.
+- Keep interval `5m`; use a **120-minute cadence** for new index configs to protect the shared FYERS Data API budget.
+- Add one index at a time. Pre-seed only when required: run the existing backfill preview, then use a separately approved bounded range (maximum seven calendar days at `5m`, merge-all). Never start a broad backfill.
+- Observe at least one complete scheduled tick and one full trading day before adding the next index.
+- Freeze further additions when FYERS physical gate usage reaches 200/day (40% of the app ceiling) or Upstox historical-bucket usage reaches 80/30 min (40% of its app ceiling). At 250/day FYERS, 100/30 min Upstox, or any provider throttle, execute the rollback below.
 
-## Evidence per stage
+### W3 — Limited equity expansion
 
-Append to `docs/evidence/scheduler-widening-<stage>-<date>.md`: configs added (IDs/JSON), pre-seed previews/jobs, per-tick job outcomes, gate-counter reconciliation (read-only `app_meta` inspection), abort/success verdict. Update `PROJECT_STATUS.md` per stage. Each stage needs its own owner go; success at one stage does not authorize the next.
+Only after W2 has remained stable for five trading sessions. Owner supplies the equity list; catalogue identity and both ACTIVE provider mappings are mandatory. Add at most one equity every two trading sessions, `5m` interval and 120-minute cadence. Cap the first expansion wave at **10 total active scheduled configs** (the two W1 configs plus no more than eight additions). Do not widen to 15 configs on the basis of nominal request math alone.
 
-## Open owner decisions
+The same thresholds apply: freeze additions at 200 FYERS requests/day or 80 Upstox historical requests/30 min; execute rollback at 250 FYERS requests/day, 100 Upstox historical requests/30 min, or any 429/account block. Any unexplained auth storm or gate corruption is also an immediate stop condition.
 
-1. Approve W1 (standing canary configs) now?
-2. Operating model: 24/7 operation (current runner semantics) vs session-only (daily manual toggle, or a future session-gate code change)?
-3. W2 index list: BANKNIFTY/FINNIFTY/MIDCPNIFTY — confirm or amend.
-4. W3 equities: ≤5 symbols at 60-min (≈48% FYERS cap) or ≤10 at 120-min cadence (≈36%)? Owner supplies the list.
-5. Cadence/interval tuning (W4): 15m interval for less-liquid names?
+### W4 — Not in this rollout
+
+Do not change existing intervals, add daily/weekly/monthly schedules, increase quotas, enable Prime/Plus, schedule expired instruments, or schedule option-chain snapshots as part of W1–W3. Revisit those only in a separate plan with source verification and owner approval.
+
+## 6. Per-instrument execution checklist
+
+1. Read the live scheduler status and list **all** sync configs. Confirm no unintended enabled scheduled config will be activated by the global gate.
+2. Read provider status, rate-gate validity, current counters/windows, outstanding jobs and cooldowns. Confirm FYERS has a fresh daily token.
+3. Confirm canonical instrument, interval support and ACTIVE mappings for both providers. If either mapping is missing, skip the instrument; do not silently change provider policy.
+4. Check cached candle coverage. If pre-seed is required, record preview/caps first and obtain separate authorization for the bounded write.
+5. Create one config only. Verify its `enabled`, `scheduleJson`, interval and provider policy before allowing the next candidate.
+6. Observe one complete tick; inspect both provider outcomes, cursor, physical gate deltas, inserted/unchanged/conflict counts and job status. Remember `providerRequests` is logical, not physical.
+7. Record evidence in `docs/evidence/scheduler-widening-<stage>-<date>.md`. Include start/end gate state, all REST activity in the window, retries/throttles, config JSON, job IDs, provider outcomes, coverage and decision.
+
+## 7. Stop and rollback
+
+**Immediate stop:** any 429 or account block; FYERS daily gate usage ≥250; Upstox historical bucket ≥100/30 min; invalid/corrupt gate state; cursor regression/checkpoint failure; unexpected config activation; unexplained repeated AUTH/transient failures. Freeze expansion earlier at 200 FYERS/day or 80 Upstox/30 min.
+
+Rollback sequence:
+1. Disable the newest stage configs first.
+2. Explicitly cancel queued jobs for those configs. The global enqueue toggle alone does not stop already queued jobs.
+3. Let an in-flight chunk complete and checkpoint, or explicitly cancel it; verify no unintended QUEUED/RUNNING jobs remain.
+4. Disable global enqueue only when stopping all new scheduled occurrences is intended.
+5. Preserve gate state. Never use the reset-budget route to clear valid counters or cooldown history.
+6. Record the stop reason, final counters, job states and recovery decision. Do not re-enable automatically the next day.
+
+## 8. Official references and repository evidence
+
+**Official broker documentation (checked 2026-12-16):**
+
+- FYERS API rate limits and plan data access: https://support.fyers.in/portal/en/kb/articles/what-are-the-fyers-api-rate-limits-for-standard-and-prime-plans
+- FYERS October 2026 rate-limit notice: https://fyers.in/notice-board/changes-to-fyers-api-rate-limits-and-usage
+- FYERS historical data API (request windows, resolution and partial-candle guidance): https://fyers.in/api-docs/v3/api/market-data/historical-data/
+- Upstox rate limits and Standard/Plus data access: https://upstox.com/developer/api-documentation/rate-limiting/
+- Upstox V3 historical candle request ranges: https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/
+
+**Repository sources inspected on `develop`:**
+
+- `packages/market-core/src/historical/{sync-runner,schedule,rate-gate,rate-gate-runtime,service}.ts`
+- `packages/contracts/src/historical-sync.ts`
+- `apps/api/src/{index,historical-routes,rate-gate-store}.ts`
+- `packages/database/src/repositories/historical-sync-jobs.ts`
+- `docs/SCHEDULER_AND_BACKFILL_PLAN.md`
+- `docs/SCHEDULER_PHASE_5_PREP_OUTCOME_2026-12-15.md`
+- `docs/evidence/scheduler-phase5-canary-2026-12-16.md`
+- `docs/evidence/scheduler-widening-w1-2026-12-16.md`
+
+**No implementation, live API call, scheduler toggle, database write, commit or push is authorized by this plan.**
