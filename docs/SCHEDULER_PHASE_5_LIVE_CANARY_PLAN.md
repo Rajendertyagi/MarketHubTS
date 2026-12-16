@@ -1,6 +1,6 @@
 # Historical Scheduler — Phase 5 Live Canary Plan (DRAFT — approval required)
 
-> **Status:** DRAFT for owner approval. **Phase 5 live activation is NOT APPROVED by this document.** `historical_scheduler_enabled` remains **OFF** until the owner explicitly approves execution of this plan. No live provider calls, DB writes, or scheduler enablement are authorized here. Governing plan: [`SCHEDULER_AND_BACKFILL_PLAN.md`](SCHEDULER_AND_BACKFILL_PLAN.md); prep outcome: [`SCHEDULER_PHASE_5_PREP_OUTCOME_2026-12-15.md`](SCHEDULER_PHASE_5_PREP_OUTCOME_2026-12-15.md).
+> **Status:** EXECUTED 2026-12-16 — **SUCCESS** (see [`evidence/scheduler-phase5-canary-2026-12-16.md`](evidence/scheduler-phase5-canary-2026-12-16.md)). Owner approved execution + bounded pre-seed on 2026-12-15; provider selection amended to always-query-both (merge-all) on 2026-12-16 before tick 2. Scheduler disabled again after the canary; widening requires a new authorization. Governing plan: [`SCHEDULER_AND_BACKFILL_PLAN.md`](SCHEDULER_AND_BACKFILL_PLAN.md); prep outcome: [`SCHEDULER_PHASE_5_PREP_OUTCOME_2026-12-15.md`](SCHEDULER_PHASE_5_PREP_OUTCOME_2026-12-15.md).
 
 ## Purpose
 
@@ -25,11 +25,11 @@ Prove scheduled incremental sync works live against real providers with a delibe
 | Intervals | `5m` only |
 | Configs | 2 new sync configs, `everyMinutes: 60`, enabled only for the canary window |
 | Duration | ≤ 2 hours of market time, ≤ 3 scheduled ticks per config |
-| Providers | Both eligible, via existing deterministic fallback; no provider pinning (fallback tries the second provider only when the first fails, so both-provider traffic is an upper bound, not an expectation) |
+| Providers | Both eligible, **always queried (merge-all)**; no provider pinning. `fetchChunk` loops every selected provider, merges candles (first-write-wins per timestamp), and records genuine value disagreements as conflicts — cross-provider fill and data-quality evidence by design (owner decision 2026-12-16, superseding the earlier fallback-only assumption) |
 | Backfill | **None.** No manual backfill jobs during the canary (separate authorization) |
 | Expired contracts | **Excluded** (expired availability windows undecided; FYERS expired intraday stays OFF) |
 
-Expected physical requests: ≤ 3 ticks × 2 configs × 2 providers ≈ 12 planned fetches (adapter retries can multiply physical attempts up to ~3× per fetch — still far inside free-tier caps: FYERS 500/day, Upstox 200/30 min per bucket, backfill cap untouched).
+Expected physical requests: 2 provider calls per config per tick (merge-all) × 2 configs × ≤3 ticks ≈ 12 planned fetches (adapter retries can multiply physical attempts up to ~3× per fetch — still far inside free-tier caps: FYERS 500/day, Upstox 200/30 min per bucket, backfill cap untouched). Per-job `providerRequests` counts provider IDs tried, not physical retry attempts; reconcile against the read-only gate-state inspection.
 
 ## Execution sequence
 
