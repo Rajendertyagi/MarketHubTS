@@ -18,7 +18,7 @@ export type RequestContext = "INTERACTIVE" | "SCHEDULED" | "BACKFILL";
 export interface RateGateLimits {
   /** Minimum spacing between physical requests (ms). */
   minSpacingMs: number;
-  /** Rolling-window cap (per bucket). Upstox official Standard limits are 50/sec, 500/min, 2,000/day per API (Phase B audit 2026-12-15); the 200/30min app cap stays far below all of them. */
+  /** Rolling-window cap (per bucket). Upstox official Standard limits are 50/sec, 500/min, 2,000/30min per API (Historical Candle V3 page; the Rate Limits page currently states the third figure as 2,000/day — discrepancy noted, guardrail far below either); the 200/30min app cap stays far below all of them. */
   maxRequestsPerWindow?: number;
   windowMs?: number;
   /** Scheduled/backfill daily cap (FYERS app cap 500). */

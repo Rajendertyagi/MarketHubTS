@@ -436,6 +436,21 @@ describe("FyersHistoricalAdapter", () => {
     await expect(rangeLimit.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
   });
 
+  test("WP-C1 regression: 422 'invalid date parameter' is not permanent; genuine range-limit stays DATE_LIMIT", async () => {
+    const invalidDate = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "error", code: -50, message: "invalid date parameter" }, 422)
+    });
+    await expect(invalidDate.fetchCandles(request())).rejects.toThrow("FYERS_HTTP_422");
+    await expect(invalidDate.fetchCandles(request())).rejects.not.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
+
+    const rangeLimit = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "error", code: -50, message: "date range exceeds limit" }, 422)
+    });
+    await expect(rangeLimit.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
+  });
+
   test("422 is classified as a clear date-limit/range result; 403 is entitlement; 429 sets Data API cooldown", async () => {
     const bad = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({ code: -50, message: "date range exceeds the allowed limit" }, 422) });
     await expect(bad.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");

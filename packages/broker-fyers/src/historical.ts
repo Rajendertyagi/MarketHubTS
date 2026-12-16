@@ -285,16 +285,20 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
       if (response.status === 401) throw new Error("FYERS_AUTH_REQUIRED: HTTP 401 (token invalid or expired)");
       if (response.status === 403) throw new Error("ENTITLEMENT_REQUIRED");
       if (response.status === 422) {
-        // Official: -50 = invalid request parameters (not necessarily a range
-        // limit). Only classify DATE_LIMIT when the body indicates a range
-        // problem; other 422s stay request errors (never negatively cached).
+        // Official: -50 = invalid request parameters (general), not
+        // necessarily a range limit. Default every 422 to a non-permanent
+        // request error (FYERS_HTTP_422, never negatively cached as
+        // DATE_LIMIT); classify DATE_LIMIT (RANGE_EXCEEDS_PROVIDER_LIMIT)
+        // only for genuine range-limit semantics — e.g. "range exceeds",
+        // "exceeds ... limit/maximum", "maximum range", "days limit".
+        // Bare "date"/"limit" substrings (e.g. "invalid date parameter")
+        // are NOT sufficient.
         const body = await response.json().catch(() => null) as { code?: unknown; message?: unknown } | null;
         const message = typeof body?.message === "string" ? body.message : "";
-        const code = String(body?.code ?? "");
-        if (code === "-50" && !/range|date|limit|exceed/i.test(message)) {
-          throw new Error(`FYERS_HTTP_422: ${message.slice(0, 120)}`);
+        if (/(?:range\s+exceeds|exceeds?\s+(?:the\s+)?(?:allowed\s+)?(?:limit|maximum)|exceeds?\b[^.]{0,40}\bmaximum\b|maximum\s+range|days?\s+limit|limit\s+exceeded)/i.test(message)) {
+          throw new Error("RANGE_EXCEEDS_PROVIDER_LIMIT:FYERS_HTTP_422");
         }
-        throw new Error("RANGE_EXCEEDS_PROVIDER_LIMIT:FYERS_HTTP_422");
+        throw new Error(`FYERS_HTTP_422: ${message.slice(0, 120)}`);
       }
       throw new Error(`FYERS_HTTP_${response.status}`);
     }
