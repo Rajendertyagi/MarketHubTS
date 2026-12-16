@@ -206,3 +206,41 @@ describe("FyersOptionChainAdapter — exact expiry selection", () => {
     await expect(adapter.fetchOptionChain(request())).rejects.toThrow("COOLDOWN");
   });
 });
+
+describe("FyersOptionChainAdapter — provider error code whitelist", () => {
+  /** Discovery response carrying a provider-controlled failure code. */
+  const failingFetch = (code: unknown) => async (): Promise<Response> => json({ s: "error", code });
+
+  async function classify(code: unknown): Promise<Error & { detail?: unknown }> {
+    const adapter = new FyersOptionChainAdapter({ token: "t", now: () => NOW, fetchImpl: failingFetch(code) });
+    try {
+      await adapter.fetchOptionChain(request());
+    } catch (error) {
+      return error as Error & { detail?: unknown };
+    }
+    throw new Error("expected fetchOptionChain to reject");
+  }
+
+  test("numeric -403 is embedded verbatim (whitelisted): no entitlement marker, no raw-value detail", async () => {
+    const error = await classify(-403);
+    expect(error.message).toBe("FYERS_ERROR_-403");
+    expect(error.message).not.toContain("ENTITLEMENT");
+    expect(error.detail).toBeUndefined();
+  });
+
+  test("adversarial codes are reported as unknown; raw value only in sanitized bounded detail", async () => {
+    const cases: Array<{ raw: unknown; sanitized: string }> = [
+      { raw: "DATE_LIMIT", sanitized: "DATE_LIMIT" },
+      { raw: { a: 1 }, sanitized: "[object Object]" },
+      { raw: ["x"], sanitized: "x" }
+    ];
+    for (const { raw, sanitized } of cases) {
+      const error = await classify(raw);
+      expect(error.message).toBe("FYERS_ERROR_unknown");
+      expect(error.message).not.toContain(sanitized); // raw value never in the classification string
+      expect(typeof error.detail).toBe("string");
+      expect(error.detail).toBe(sanitized);
+      expect((error.detail as string).length).toBeLessThanOrEqual(120);
+    }
+  });
+});

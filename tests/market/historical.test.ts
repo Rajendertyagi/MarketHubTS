@@ -326,7 +326,7 @@ describe("HistoricalCandleService", () => {
 
   test("alternate provider fills a gap; original UNAVAILABLE note retained; no overwrite", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
-    const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");
+    const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT_REQUIRED"); // WP4: explicit adapter marker
     const b = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
     const h = harness([a, b]);
     try {
@@ -461,7 +461,7 @@ describe("HistoricalCandleService", () => {
   });
 
   test("a provider with an existing permanent UNAVAILABLE note is not retried", async () => {
-    const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");
+    const a = new FakeProvider("UPSTOX", [], "ENTITLEMENT_REQUIRED");
     const b = new FakeProvider("FYERS", [candle(Date.parse("2026-01-05T00:00:00Z"), 105, "FYERS")]);
     const h = harness([a, b]);
     try {
@@ -662,6 +662,63 @@ describe("HistoricalCandleService", () => {
     }
   });
 
+  // WP4: ENTITLEMENT is classified only on the explicit marker thrown by
+  // adapter code on HTTP 403. Provider-controlled text (numeric 403 codes, a
+  // bare ENTITLEMENT substring, PLUS) is never classified as permanent
+  // entitlement. NO_DATA remains a legacy substring (tracked).
+  test("WP4: explicit ENTITLEMENT_REQUIRED marker is ENTITLEMENT (permanent note)", async () => {
+    const provider = new FakeProvider("UPSTOX", [], "ENTITLEMENT_REQUIRED");
+    const h = harness([provider]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.unavailable).toHaveLength(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("ENTITLEMENT");
+      expect(result.providerOutcomes).toEqual([{ provider: "UPSTOX", outcome: "PERMANENT" }]);
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).some(
+        (n) => n.kind === "UNAVAILABLE" && n.reasonCode === "ENTITLEMENT"
+      )).toBe(true);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("WP4: 403 text without the marker is REQUEST_ERROR with no permanent note", async () => {
+    for (const message of ["FYERS_ERROR_-403", "HTTP 403-ish text"]) {
+      const provider = new FakeProvider("FYERS", [], message);
+      const h = harness([provider]);
+      try {
+        const result = await h.service.fetchOnDemand(request());
+        expect(result.unavailable, message).toHaveLength(1);
+        expect(result.unavailable[0]!.reasonCode, message).toBe("REQUEST_ERROR");
+        expect(result.providerOutcomes, message).toEqual([{ provider: "FYERS", outcome: "TRANSIENT" }]);
+        expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length, message).toBe(0);
+      } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+    }
+  });
+
+  test("WP4: bare ENTITLEMENT substring is not the marker: REQUEST_ERROR, no permanent note", async () => {
+    // The exact text that used to classify as entitlement: marker-only narrowing.
+    const provider = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");
+    const h = harness([provider]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.unavailable).toHaveLength(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+      expect(result.providerOutcomes).toEqual([{ provider: "UPSTOX", outcome: "TRANSIENT" }]);
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("WP4: PLUS alone in text is REQUEST_ERROR, not entitlement", async () => {
+    const provider = new FakeProvider("UPSTOX", [], "PLUS subscription required");
+    const h = harness([provider]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.unavailable).toHaveLength(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+      expect(result.providerOutcomes).toEqual([{ provider: "UPSTOX", outcome: "TRANSIENT" }]);
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
   test("canonical-ID-only request resolves active catalog mapping before provider call", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const p = new FakeProvider("UPSTOX", [candle(ts, 100)]);
@@ -754,7 +811,7 @@ describe("HistoricalCandleService", () => {
 
   test("preference provider failing falls back to the other provider and reports both tried", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
-    const upstox = new FakeProvider("UPSTOX", [], "ENTITLEMENT denied");
+    const upstox = new FakeProvider("UPSTOX", [], "ENTITLEMENT_REQUIRED");
     const fyers = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
     const h = harness([fyers, upstox]); // reversed registration must not matter
     try {

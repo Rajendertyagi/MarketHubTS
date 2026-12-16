@@ -593,14 +593,17 @@ export class HistoricalCandleService {
     const raw = error instanceof Error ? error.message : String(error);
     const code = raw.toUpperCase();
     let reasonCode: DataUnavailableReport["reasonCode"];
-    if (code.includes("ENTITLEMENT") || code.includes("403") || code.includes("PLUS")) reasonCode = "ENTITLEMENT";
+    if (code.includes("ENTITLEMENT_REQUIRED")) reasonCode = "ENTITLEMENT";
     // No permanent DATE_LIMIT from provider text: availability-window
     // DATE_LIMIT notes are created directly at their call sites (from the
     // documented PROVIDER_HISTORY_AVAILABILITY table), never via
-    // toUnavailable. ENTITLEMENT above is text-derived but safe once
-    // provider code/message text cannot be embedded in classification
-    // strings; the structured detail below is diagnostics only and is
-    // never consulted for classification.
+    // toUnavailable. ENTITLEMENT is classified only on the explicit
+    // marker thrown by adapter code on HTTP 403 (never on provider-
+    // controlled text such as numeric `403`/`-403` codes, a bare
+    // `ENTITLEMENT` substring or `PLUS`); the structured detail below is
+    // diagnostics only and is never consulted for classification.
+    // NO_DATA remains a legacy substring classification with no adapter
+    // producer (tracked; not claimed as marker-only).
     else if (code.includes("NO_DATA")) reasonCode = "NO_DATA";
     else reasonCode = "REQUEST_ERROR"; // reported, never persisted as a permanent note
     // Structured provider detail (e.g. FYERS 422 sanitized message) is

@@ -2,7 +2,7 @@ import type {
   OptionChainSnapshotEnvelope, OptionChainStrike, ProviderId
 } from "@markethub/contracts";
 import {
-  fetchWithTimeout, fetchWithRetry,
+  fetchWithTimeout, fetchWithRetry, sanitizeError,
   type FetchLike, type OptionChainProvider, type OptionChainRequest
 } from "@markethub/market-core";
 import {
@@ -114,7 +114,21 @@ export class FyersOptionChainAdapter implements OptionChainProvider {
     try { payload = await response.json(); } catch { throw new Error("MALFORMED_200"); }
     if (!payload || typeof payload !== "object") throw new Error("MALFORMED_200");
     const obj = payload as { s?: unknown; code?: unknown };
-    if (obj.s !== "ok") throw new Error(`FYERS_ERROR_${String(obj.code ?? "unknown")}`);
+    if (obj.s !== "ok") {
+      // Whitelist the provider-controlled code before embedding it in any
+      // classification message (same discipline as the historical adapter):
+      // only a numeric code (or "unknown") may appear. Any other raw value is
+      // reported as "unknown" in the message and may travel only on the
+      // structured `detail` field for operator diagnostics.
+      const rawCode = String(obj.code ?? "unknown");
+      const code = /^-?\d+$/.test(rawCode) ? rawCode : "unknown";
+      const codeDetail = code === "unknown" && rawCode !== "unknown"
+        ? sanitizeError(rawCode).slice(0, 120)
+        : undefined;
+      throw codeDetail !== undefined
+        ? Object.assign(new Error(`FYERS_ERROR_${code}`), { detail: codeDetail })
+        : new Error(`FYERS_ERROR_${code}`);
+    }
     return payload;
   }
 
