@@ -451,6 +451,63 @@ describe("FyersHistoricalAdapter", () => {
     await expect(rangeLimit.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
   });
 
+  test("WP2: generic 422 throws bare FYERS_HTTP_422 with sanitized detail retained and no RANGE/INTERVAL in the message", async () => {
+    for (const message of ["invalid range parameter", "invalid interval value"]) {
+      const adapter = new FyersHistoricalAdapter({
+        token: "t", now: () => NOW,
+        fetchImpl: async () => json({ s: "error", code: -50, message }, 422)
+      });
+      let caught: unknown;
+      try { await adapter.fetchCandles(request()); } catch (e) { caught = e; }
+      expect(caught).toBeInstanceOf(Error);
+      const msg = (caught as Error).message;
+      expect(msg).toBe("FYERS_HTTP_422");
+      expect(msg).not.toContain("RANGE");
+      expect(msg).not.toContain("INTERVAL");
+      expect((caught as { detail?: unknown }).detail).toBe(message);
+    }
+  });
+
+  test("WP2: bare 'limit exceeded' 422 is generic (tightened regex requires range/date/day context)", async () => {
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "error", code: -50, message: "limit exceeded" }, 422)
+    });
+    let caught: unknown;
+    try { await adapter.fetchCandles(request()); } catch (e) { caught = e; }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe("FYERS_HTTP_422");
+    expect((caught as { detail?: unknown }).detail).toBe("limit exceeded");
+  });
+
+  test("WP2: adversarial invalid-parameter messages pairing a date word with maximum stay generic", async () => {
+    for (const message of [
+      "date exceeds maximum allowed length",
+      "invalid date format, maximum length 10",
+      "maximum parameter count reached"
+    ]) {
+      const adapter = new FyersHistoricalAdapter({
+        token: "t", now: () => NOW,
+        fetchImpl: async () => json({ s: "error", code: -50, message }, 422)
+      });
+      let caught: unknown;
+      try { await adapter.fetchCandles(request()); } catch (e) { caught = e; }
+      expect((caught as Error).message, message).toBe("FYERS_HTTP_422");
+    }
+  });
+
+  test("WP2: genuine range-limit 422 throws the bare RANGE_EXCEEDS_PROVIDER_LIMIT marker with detail retained", async () => {
+    const adapter = new FyersHistoricalAdapter({
+      token: "t", now: () => NOW,
+      fetchImpl: async () => json({ s: "error", code: -50, message: "date range exceeds limit" }, 422)
+    });
+    let caught: unknown;
+    try { await adapter.fetchCandles(request()); } catch (e) { caught = e; }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe("RANGE_EXCEEDS_PROVIDER_LIMIT");
+    expect((caught as { detail?: unknown }).detail).toBe("date range exceeds limit");
+  });
+
   test("422 is classified as a clear date-limit/range result; 403 is entitlement; 429 sets Data API cooldown", async () => {
     const bad = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({ code: -50, message: "date range exceeds the allowed limit" }, 422) });
     await expect(bad.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");

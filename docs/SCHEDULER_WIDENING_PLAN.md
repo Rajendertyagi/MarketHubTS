@@ -30,7 +30,7 @@
 | Provider | Current official Standard limit | MarketHub guardrail on `develop` |
 |---|---|---|
 | FYERS Data APIs | 5 requests/sec, 50/min, 5,000/day | 1 request per 1.3 sec; 500/day scheduled/backfill ceiling; 100/day backfill ceiling |
-| Upstox Standard APIs | 50 requests/sec, 500/min, 2,000/30 min per API/user (Historical Candle V3 page; the Rate Limits page currently states the third figure as 2,000/day — discrepancy noted, guardrail is far below either) | 1 request/sec; 200 per rolling 30 min per API bucket; 100/day backfill ceiling |
+| Upstox Standard APIs | 50 requests/sec, 500/min, 2,000/30 min per API/user | 1 request/sec; 200 per rolling 30 min per API bucket; 100/day backfill ceiling |
 
 The 500/day FYERS and 200/30 min Upstox values are **conservative application limits**, not the brokers' published limits. FYERS' daily gate is shared across its Data API category. Upstox historical and option-chain requests use separate buckets. Gate counters include physical requests across request contexts; interactive requests are not refused by the scheduled ceiling, but they still consume recorded capacity/headroom. Calls made by other apps are invisible to MarketHub. FYERS' daily counter is keyed to IST in the app; the broker's reset timezone is not established by the official material, so never treat midnight rollover as proof of a broker reset.
 

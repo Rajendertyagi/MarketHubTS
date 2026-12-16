@@ -3,7 +3,7 @@ import type {
 } from "@markethub/contracts";
 import {
   CASH_SESSION, IST_SESSION_OPEN_MINUTES, containingCandleStart, lastCompletedCandleStart,
-  fetchWithTimeout, fetchWithRetry,
+  fetchWithTimeout, fetchWithRetry, sanitizeError,
   type FetchLike, type HistoricalProvider, type HistoricalFetchOutcome, type SessionProfile
 } from "@markethub/market-core";
 import {
@@ -288,17 +288,26 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
         // Official: -50 = invalid request parameters (general), not
         // necessarily a range limit. Default every 422 to a non-permanent
         // request error (FYERS_HTTP_422, never negatively cached as
-        // DATE_LIMIT); classify DATE_LIMIT (RANGE_EXCEEDS_PROVIDER_LIMIT)
-        // only for genuine range-limit semantics — e.g. "range exceeds",
-        // "exceeds ... limit/maximum", "maximum range", "days limit".
-        // Bare "date"/"limit" substrings (e.g. "invalid date parameter")
-        // are NOT sufficient.
+        // DATE_LIMIT); classify DATE_LIMIT only via the explicit bare
+        // marker RANGE_EXCEEDS_PROVIDER_LIMIT for genuine range-limit
+        // semantics. The tightened regex requires range/date/day context
+        // near limit/exceed wording (bare "limit exceeded" and bare
+        // "date"/"limit" substrings such as "invalid date parameter" are
+        // NOT sufficient). The sanitized provider message never enters
+        // the classification string; it travels on the structured
+        // `detail` field for operator diagnostics (consumed by the
+        // historical service's unavailable report detail).
         const body = await response.json().catch(() => null) as { code?: unknown; message?: unknown } | null;
         const message = typeof body?.message === "string" ? body.message : "";
-        if (/(?:range\s+exceeds|exceeds?\s+(?:the\s+)?(?:allowed\s+)?(?:limit|maximum)|exceeds?\b[^.]{0,40}\bmaximum\b|maximum\s+range|days?\s+limit|limit\s+exceeded)/i.test(message)) {
-          throw new Error("RANGE_EXCEEDS_PROVIDER_LIMIT:FYERS_HTTP_422");
+        // Sanitized + bounded: diagnostics only, never part of classification.
+        const detail = sanitizeError(message).slice(0, 120);
+        // A range limit needs RANGE or DAYS context near limit/exceed wording.
+        // A bare "date" word is not enough (e.g. "date exceeds maximum allowed
+        // length" is a format/length error, not a history-range limit).
+        if (/(?:\b(?:date\s+)?range\b[^.]{0,40}\b(?:exceed\w*|limit|maximum|max)\b|\bexceed\w*\b[^.]{0,40}\b(?:range|days?)\b|\bmax(?:imum)?\s+(?:range|days?)\b|\bdays?\s+limit\b)/i.test(message)) {
+          throw Object.assign(new Error("RANGE_EXCEEDS_PROVIDER_LIMIT"), { detail });
         }
-        throw new Error(`FYERS_HTTP_422: ${message.slice(0, 120)}`);
+        throw Object.assign(new Error("FYERS_HTTP_422"), { detail });
       }
       throw new Error(`FYERS_HTTP_${response.status}`);
     }

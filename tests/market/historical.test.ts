@@ -567,6 +567,96 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
+  // WP2: FYERS generic 422 (bare FYERS_HTTP_422 + structured detail) must
+  // never classify DATE_LIMIT via RANGE/INTERVAL words in the detail.
+  test("WP2: FYERS 422 'invalid range parameter' is REQUEST_ERROR with no permanent note; detail retained in report", async () => {
+    const provider: HistoricalProvider = {
+      id: "FYERS",
+      fetchCandles: async () => {
+        throw Object.assign(new Error("FYERS_HTTP_422"), { detail: "invalid range parameter" });
+      }
+    };
+    const h = harness([provider]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.unavailable).toHaveLength(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+      expect(result.unavailable[0]!.detail).toContain("invalid range parameter");
+      expect(result.providerOutcomes).toEqual([{ provider: "FYERS", outcome: "TRANSIENT" }]);
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("WP2: FYERS 422 'invalid interval value' is REQUEST_ERROR with no permanent note; detail retained in report", async () => {
+    const provider: HistoricalProvider = {
+      id: "FYERS",
+      fetchCandles: async () => {
+        throw Object.assign(new Error("FYERS_HTTP_422"), { detail: "invalid interval value" });
+      }
+    };
+    const h = harness([provider]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.unavailable).toHaveLength(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+      expect(result.unavailable[0]!.detail).toContain("invalid interval value");
+      expect(result.providerOutcomes).toEqual([{ provider: "FYERS", outcome: "TRANSIENT" }]);
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("WP2: genuine FYERS range-limit marker is DATE_LIMIT with a permanent note persisted", async () => {
+    const provider: HistoricalProvider = {
+      id: "FYERS",
+      fetchCandles: async () => {
+        throw Object.assign(new Error("RANGE_EXCEEDS_PROVIDER_LIMIT"), { detail: "date range exceeds limit" });
+      }
+    };
+    const h = harness([provider]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.unavailable).toHaveLength(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("DATE_LIMIT");
+      expect(result.unavailable[0]!.detail).toContain("date range exceeds limit");
+      expect(result.providerOutcomes).toEqual([{ provider: "FYERS", outcome: "PERMANENT" }]);
+      const notes = h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]!.reasonCode).toBe("DATE_LIMIT");
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("WP2: RANGE_ENDS_IN_INCOMPLETE_CANDLE is non-permanent REQUEST_ERROR with no DATE_LIMIT note", async () => {
+    const provider: HistoricalProvider = {
+      id: "FYERS",
+      fetchCandles: async () => { throw new Error("RANGE_ENDS_IN_INCOMPLETE_CANDLE"); }
+    };
+    const h = harness([provider]);
+    try {
+      const result = await h.service.fetchOnDemand(request());
+      expect(result.unavailable).toHaveLength(1);
+      expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+      expect(result.providerOutcomes).toEqual([{ provider: "FYERS", outcome: "TRANSIENT" }]);
+      expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  });
+
+  test("WP2: Upstox UNSUPPORTED_INTERVAL / UNSUPPORTED_EXPIRED_INTERVAL are non-permanent REQUEST_ERROR with no DATE_LIMIT note", async () => {
+    for (const message of ["UNSUPPORTED_INTERVAL:7m", "UNSUPPORTED_EXPIRED_INTERVAL:1M"]) {
+      const provider: HistoricalProvider = {
+        id: "UPSTOX",
+        fetchCandles: async () => { throw new Error(message); }
+      };
+      const h = harness([provider]);
+      try {
+        const result = await h.service.fetchOnDemand(request());
+        expect(result.unavailable).toHaveLength(1);
+        expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+        expect(result.providerOutcomes).toEqual([{ provider: "UPSTOX", outcome: "TRANSIENT" }]);
+        expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+      } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+    }
+  });
+
   test("canonical-ID-only request resolves active catalog mapping before provider call", async () => {
     const ts = Date.parse("2026-01-05T00:00:00Z");
     const p = new FakeProvider("UPSTOX", [candle(ts, 100)]);
