@@ -22,7 +22,7 @@
 - Enabling `historical_scheduler_enabled` makes every enabled config with a valid non-null schedule eligible—not just the configs named in a stage. Inventory must be checked first.
 - Historical fetches use the canonical service and merge-all policy: try each eligible provider; one provider's failure must not prevent the other from contributing. Do not pin a provider or duplicate market-data logic. An AUTH outcome on one provider plus candles from the other still advances the cursor (job SUCCEEDS); only unresolved failures park the job. An `AUTH_REQUIRED` parked job needs an explicit Resume (WebUI/API) after authentication is restored — it does not self-resume.
 - One shared gated `FetchLike` counts each physical HTTP attempt, including adapter retries and chunks. FYERS history/quotes/depth/option-chain use the shared FYERS Data API gate; Upstox has separate API buckets, including a dedicated historical-candle bucket.
-- `fetchWithRetry` permits up to **three total attempts**. The job field `providerRequests` is currently populated from `providersTried.length`; it counts provider IDs tried for a chunk, **not physical attempts**. Do not require it to equal rate-gate counter deltas when retries or other requests occurred. Use gate state for physical totals and job rows for logical provider coverage.
+- `fetchWithRetry` permits up to **three total attempts** by default (five if configured; no caller configures more). The job field `providerRequests` is currently populated from `providersTried.length`; it counts provider IDs tried for a chunk, **not physical attempts**. Do not require it to equal rate-gate counter deltas when retries or other requests occurred. Use gate state for physical totals and job rows for logical provider coverage.
 - Turning the scheduler enqueue setting OFF is **not a kill switch**: already queued jobs can still be claimed and run. Disable the newest configs and explicitly cancel queued work during rollback; allow or cancel an in-flight chunk deliberately.
 
 ## 3. Quotas: official limits vs MarketHub app guardrails
@@ -30,7 +30,7 @@
 | Provider | Current official Standard limit | MarketHub guardrail on `develop` |
 |---|---|---|
 | FYERS Data APIs | 5 requests/sec, 50/min, 5,000/day | 1 request per 1.3 sec; 500/day scheduled/backfill ceiling; 100/day backfill ceiling |
-| Upstox Standard APIs | 50 requests/sec, 500/min, 2,000/30 min per API/user | 1 request/sec; 200 per rolling 30 min per API bucket; 100/day backfill ceiling |
+| Upstox Standard APIs | 50 requests/sec, 500/min, 2,000/30 min per API/user (Historical Candle V3 page; the Rate Limits page currently states the third figure as 2,000/day — discrepancy noted, guardrail is far below either) | 1 request/sec; 200 per rolling 30 min per API bucket; 100/day backfill ceiling |
 
 The 500/day FYERS and 200/30 min Upstox values are **conservative application limits**, not the brokers' published limits. FYERS' daily gate is shared across its Data API category. Upstox historical and option-chain requests use separate buckets. Gate counters include physical requests across request contexts; interactive requests are not refused by the scheduled ceiling, but they still consume recorded capacity/headroom. Calls made by other apps are invisible to MarketHub. FYERS' daily counter is keyed to IST in the app; the broker's reset timezone is not established by the official material, so never treat midnight rollover as proof of a broker reset.
 
