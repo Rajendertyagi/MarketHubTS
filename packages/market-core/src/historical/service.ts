@@ -594,11 +594,13 @@ export class HistoricalCandleService {
     const code = raw.toUpperCase();
     let reasonCode: DataUnavailableReport["reasonCode"];
     if (code.includes("ENTITLEMENT") || code.includes("403") || code.includes("PLUS")) reasonCode = "ENTITLEMENT";
-    // DATE_LIMIT only on explicit machine-readable markers — never on
-    // RANGE/INTERVAL substrings in arbitrary messages (e.g. a generic
-    // FYERS 422 "invalid range parameter", RANGE_ENDS_IN_INCOMPLETE_CANDLE,
-    // or Upstox UNSUPPORTED_INTERVAL are non-permanent REQUEST_ERRORs).
-    else if (code.includes("DATE_LIMIT") || code.includes("RANGE_EXCEEDS_PROVIDER_LIMIT")) reasonCode = "DATE_LIMIT";
+    // No permanent DATE_LIMIT from provider text: availability-window
+    // DATE_LIMIT notes are created directly at their call sites (from the
+    // documented PROVIDER_HISTORY_AVAILABILITY table), never via
+    // toUnavailable. ENTITLEMENT above is text-derived but safe once
+    // provider code/message text cannot be embedded in classification
+    // strings; the structured detail below is diagnostics only and is
+    // never consulted for classification.
     else if (code.includes("NO_DATA")) reasonCode = "NO_DATA";
     else reasonCode = "REQUEST_ERROR"; // reported, never persisted as a permanent note
     // Structured provider detail (e.g. FYERS 422 sanitized message) is

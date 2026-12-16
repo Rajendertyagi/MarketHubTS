@@ -285,29 +285,16 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
       if (response.status === 401) throw new Error("FYERS_AUTH_REQUIRED: HTTP 401 (token invalid or expired)");
       if (response.status === 403) throw new Error("ENTITLEMENT_REQUIRED");
       if (response.status === 422) {
-        // Official: -50 = invalid request parameters (general), not
-        // necessarily a range limit. Default every 422 to a non-permanent
-        // request error (FYERS_HTTP_422, never negatively cached as
-        // DATE_LIMIT); classify DATE_LIMIT only via the explicit bare
-        // marker RANGE_EXCEEDS_PROVIDER_LIMIT for genuine range-limit
-        // semantics. The tightened regex requires range/date/day context
-        // near limit/exceed wording (bare "limit exceeded" and bare
-        // "date"/"limit" substrings such as "invalid date parameter" are
-        // NOT sufficient). The sanitized provider message never enters
-        // the classification string; it travels on the structured
-        // `detail` field for operator diagnostics (consumed by the
-        // historical service's unavailable report detail).
+        // Official: -50 = invalid request parameters (general). No
+        // documented machine-readable code distinguishes a history-range
+        // limit, so every 422 is the bare non-permanent FYERS_HTTP_422
+        // (never negatively cached as DATE_LIMIT). The sanitized provider
+        // message never enters the classification string; it travels on
+        // the structured `detail` field for operator diagnostics only
+        // (consumed by the historical service's unavailable report detail).
         const body = await response.json().catch(() => null) as { code?: unknown; message?: unknown } | null;
         const message = typeof body?.message === "string" ? body.message : "";
-        // Sanitized + bounded: diagnostics only, never part of classification.
-        const detail = sanitizeError(message).slice(0, 120);
-        // A range limit needs RANGE or DAYS context near limit/exceed wording.
-        // A bare "date" word is not enough (e.g. "date exceeds maximum allowed
-        // length" is a format/length error, not a history-range limit).
-        if (/(?:\b(?:date\s+)?range\b[^.]{0,40}\b(?:exceed\w*|limit|maximum|max)\b|\bexceed\w*\b[^.]{0,40}\b(?:range|days?)\b|\bmax(?:imum)?\s+(?:range|days?)\b|\bdays?\s+limit\b)/i.test(message)) {
-          throw Object.assign(new Error("RANGE_EXCEEDS_PROVIDER_LIMIT"), { detail });
-        }
-        throw Object.assign(new Error("FYERS_HTTP_422"), { detail });
+        throw Object.assign(new Error("FYERS_HTTP_422"), { detail: sanitizeError(message).slice(0, 120) });
       }
       throw new Error(`FYERS_HTTP_${response.status}`);
     }
@@ -335,7 +322,15 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
       // Documented FYERS auth/token error codes (Troubleshooting): -8 (token
       // expired), -15/-16/-17 (invalid token variants). 403-style permission
       // errors stay entitlement/permanent; unknown codes stay transient.
-      const code = String(obj.code ?? "unknown");
+      // Whitelist the provider-controlled code before embedding it in any
+      // classification message: only a numeric code (or "unknown") may
+      // appear; any other raw value is reported as "unknown" in the
+      // message and may travel only on the structured `detail` field.
+      const rawCode = String(obj.code ?? "unknown");
+      const code = /^-?\d+$/.test(rawCode) ? rawCode : "unknown";
+      const codeDetail = code === "unknown" && rawCode !== "unknown"
+        ? sanitizeError(rawCode).slice(0, 120)
+        : undefined;
       if (["-8", "-15", "-16", "-17"].includes(code)) {
         throw new Error(`FYERS_AUTH_REQUIRED: code ${code}`);
       }
@@ -343,7 +338,9 @@ export class FyersHistoricalAdapter implements HistoricalProvider {
       if (code === "-360") {
         throw new Error("TRANSIENT_THROTTLE_429");
       }
-      throw new Error(`FYERS_ERROR_${code}`);
+      throw codeDetail !== undefined
+        ? Object.assign(new Error(`FYERS_ERROR_${code}`), { detail: codeDetail })
+        : new Error(`FYERS_ERROR_${code}`);
     }
     const columns = expired && Array.isArray(obj.columns) ? obj.columns.map(String) : [];
     const candles: HistoricalCandle[] = [];

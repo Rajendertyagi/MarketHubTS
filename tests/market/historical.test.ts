@@ -605,24 +605,29 @@ describe("HistoricalCandleService", () => {
     } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
   });
 
-  test("WP2: genuine FYERS range-limit marker is DATE_LIMIT with a permanent note persisted", async () => {
-    const provider: HistoricalProvider = {
-      id: "FYERS",
-      fetchCandles: async () => {
-        throw Object.assign(new Error("RANGE_EXCEEDS_PROVIDER_LIMIT"), { detail: "date range exceeds limit" });
-      }
-    };
-    const h = harness([provider]);
-    try {
-      const result = await h.service.fetchOnDemand(request());
-      expect(result.unavailable).toHaveLength(1);
-      expect(result.unavailable[0]!.reasonCode).toBe("DATE_LIMIT");
-      expect(result.unavailable[0]!.detail).toContain("date range exceeds limit");
-      expect(result.providerOutcomes).toEqual([{ provider: "FYERS", outcome: "PERMANENT" }]);
-      const notes = h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999);
-      expect(notes).toHaveLength(1);
-      expect(notes[0]!.reasonCode).toBe("DATE_LIMIT");
-    } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+  test("WP3: FYERS 422 adversarial messages are REQUEST_ERROR with no permanent note; detail retained in report", async () => {
+    for (const detail of [
+      "invalid range parameter; maximum length is 100 characters",
+      "unsupported range parameter with max length 10",
+      "date range exceeds limit",
+      "maximum range exceeded"
+    ]) {
+      const provider: HistoricalProvider = {
+        id: "FYERS",
+        fetchCandles: async () => {
+          throw Object.assign(new Error("FYERS_HTTP_422"), { detail });
+        }
+      };
+      const h = harness([provider]);
+      try {
+        const result = await h.service.fetchOnDemand(request());
+        expect(result.unavailable, detail).toHaveLength(1);
+        expect(result.unavailable[0]!.reasonCode).toBe("REQUEST_ERROR");
+        expect(result.unavailable[0]!.detail).toContain(detail);
+        expect(result.providerOutcomes).toEqual([{ provider: "FYERS", outcome: "TRANSIENT" }]);
+        expect(h.candles.getRangeNotes(CANON, "1D", 0, 9999999999999).length).toBe(0);
+      } finally { closeDatabaseHandle(h.handle); removeTempDir(h.dir); }
+    }
   });
 
   test("WP2: RANGE_ENDS_IN_INCOMPLETE_CANDLE is non-permanent REQUEST_ERROR with no DATE_LIMIT note", async () => {

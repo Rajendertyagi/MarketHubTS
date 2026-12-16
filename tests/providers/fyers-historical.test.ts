@@ -428,27 +428,15 @@ describe("FyersHistoricalAdapter", () => {
     });
     await expect(invalidParams.fetchCandles(request())).rejects.toThrow("FYERS_HTTP_422");
     await expect(invalidParams.fetchCandles(request())).rejects.not.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
-
-    const rangeLimit = new FyersHistoricalAdapter({
-      token: "t", now: () => NOW,
-      fetchImpl: async () => json({ s: "error", code: -50, message: "date range exceeds limit" }, 422)
-    });
-    await expect(rangeLimit.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
   });
 
-  test("WP-C1 regression: 422 'invalid date parameter' is not permanent; genuine range-limit stays DATE_LIMIT", async () => {
+  test("WP-C1 regression: 422 'invalid date parameter' is not permanent", async () => {
     const invalidDate = new FyersHistoricalAdapter({
       token: "t", now: () => NOW,
       fetchImpl: async () => json({ s: "error", code: -50, message: "invalid date parameter" }, 422)
     });
     await expect(invalidDate.fetchCandles(request())).rejects.toThrow("FYERS_HTTP_422");
     await expect(invalidDate.fetchCandles(request())).rejects.not.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
-
-    const rangeLimit = new FyersHistoricalAdapter({
-      token: "t", now: () => NOW,
-      fetchImpl: async () => json({ s: "error", code: -50, message: "date range exceeds limit" }, 422)
-    });
-    await expect(rangeLimit.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
   });
 
   test("WP2: generic 422 throws bare FYERS_HTTP_422 with sanitized detail retained and no RANGE/INTERVAL in the message", async () => {
@@ -496,21 +484,46 @@ describe("FyersHistoricalAdapter", () => {
     }
   });
 
-  test("WP2: genuine range-limit 422 throws the bare RANGE_EXCEEDS_PROVIDER_LIMIT marker with detail retained", async () => {
+  test("WP3: adversarial 422 messages are bare FYERS_HTTP_422 with detail retained and no permanent marker in classification", async () => {
+    for (const message of [
+      "invalid range parameter; maximum length is 100 characters",
+      "unsupported range parameter with max length 10",
+      "date range exceeds limit",
+      "maximum range exceeded"
+    ]) {
+      const adapter = new FyersHistoricalAdapter({
+        token: "t", now: () => NOW,
+        fetchImpl: async () => json({ s: "error", code: -50, message }, 422)
+      });
+      let caught: unknown;
+      try { await adapter.fetchCandles(request()); } catch (e) { caught = e; }
+      expect(caught).toBeInstanceOf(Error);
+      const classification = (caught as Error).message;
+      expect(classification, message).toBe("FYERS_HTTP_422");
+      expect(classification).not.toContain("DATE_LIMIT");
+      expect(classification).not.toContain("RANGE_EXCEEDS_PROVIDER_LIMIT");
+      expect((caught as { detail?: unknown }).detail).toBe(message);
+    }
+  });
+
+  test("WP3: non-numeric provider code in error body never enters classification (FYERS_ERROR_unknown)", async () => {
     const adapter = new FyersHistoricalAdapter({
       token: "t", now: () => NOW,
-      fetchImpl: async () => json({ s: "error", code: -50, message: "date range exceeds limit" }, 422)
+      fetchImpl: async () => json({ s: "error", code: "DATE_LIMIT" })
     });
     let caught: unknown;
     try { await adapter.fetchCandles(request()); } catch (e) { caught = e; }
     expect(caught).toBeInstanceOf(Error);
-    expect((caught as Error).message).toBe("RANGE_EXCEEDS_PROVIDER_LIMIT");
-    expect((caught as { detail?: unknown }).detail).toBe("date range exceeds limit");
+    const classification = (caught as Error).message;
+    expect(classification).toBe("FYERS_ERROR_unknown");
+    expect(classification).not.toContain("DATE_LIMIT");
+    expect(classification).not.toContain("RANGE_EXCEEDS_PROVIDER_LIMIT");
+    expect((caught as { detail?: unknown }).detail).toBe("DATE_LIMIT");
   });
 
-  test("422 is classified as a clear date-limit/range result; 403 is entitlement; 429 sets Data API cooldown", async () => {
+  test("422 is generic FYERS_HTTP_422; 403 is entitlement; 429 sets Data API cooldown", async () => {
     const bad = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({ code: -50, message: "date range exceeds the allowed limit" }, 422) });
-    await expect(bad.fetchCandles(request())).rejects.toThrow("RANGE_EXCEEDS_PROVIDER_LIMIT");
+    await expect(bad.fetchCandles(request())).rejects.toThrow("FYERS_HTTP_422");
     const forbidden = new FyersHistoricalAdapter({ token: "t", fetchImpl: async () => json({}, 403) });
     await expect(forbidden.fetchCandles(request())).rejects.toThrow("ENTITLEMENT_REQUIRED");
     const throttled = new FyersHistoricalAdapter({ token: "t", now: () => NOW, fetchImpl: async () => json({}, 429, { "retry-after": "5" }) });
@@ -647,6 +660,43 @@ describe("FyersHistoricalAdapter", () => {
     // No fabricated candles: only 4 unique timestamps.
     expect(outcome.candles.length).toBe(4);
     expect(outcome.candles.every((c) => c.provider === "FYERS")).toBe(true);
+  });
+
+  test("WP3: multi-chunk 1D range splits into 366-day requests with contiguous boundaries", async () => {
+    const calls: URL[] = [];
+    const day = 24 * 60 * 60 * 1000;
+    const fromMs = Date.parse("2024-01-01T00:00:00.000Z");
+    const toMs = fromMs + 800 * day; // 800 days => 3 chunks (366,366,68)
+    const adapter = new FyersHistoricalAdapter({
+      // Clock well after toMs so the whole range is in completed candles.
+      token: "t", now: () => toMs + 7 * day,
+      fetchImpl: async (u) => {
+        const url = new URL(String(u));
+        calls.push(url);
+        const rf = Number(url.searchParams.get("range_from"));
+        return json({ s: "ok", candles: [[rf + 60, 10, 11, 9, 10.5, 100, 0]] });
+      }
+    });
+    const outcome = await adapter.fetchCandles(request({ interval: "1D", fromMs, toMs }));
+    expect(calls.length).toBe(3);
+    for (const url of calls) {
+      expect(`${url.origin}${url.pathname}`).toBe("https://api-t1.fyers.in/data/history");
+      expect(url.searchParams.get("resolution")).toBe("1D");
+      expect(url.searchParams.get("date_format")).toBe("0");
+    }
+    const ranges = calls.map((u) => ({
+      from: Number(u.searchParams.get("range_from")),
+      to: Number(u.searchParams.get("range_to"))
+    }));
+    expect(ranges[0]!.from).toBe(Math.floor(fromMs / 1000));
+    expect(ranges[2]!.to).toBe(Math.floor(toMs / 1000));
+    for (let i = 1; i < ranges.length; i++) {
+      expect(ranges[i]!.from).toBe(ranges[i - 1]!.to + 1); // contiguous seconds, no overlap
+    }
+    // Each chunk span <= 366 days (1D/1W/1M limit), unlike intraday 100 days.
+    for (const r of ranges) expect(r.to - r.from).toBeLessThanOrEqual(366 * 24 * 60 * 60);
+    expect(ranges[0]!.to - ranges[0]!.from).toBeGreaterThan(100 * 24 * 60 * 60);
+    expect(outcome.candles.length).toBe(3);
   });
 
   test("multi-chunk respects cooldown/throttle between chunks and does not issue further requests", async () => {
