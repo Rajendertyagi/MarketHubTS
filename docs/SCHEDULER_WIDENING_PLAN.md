@@ -9,16 +9,29 @@ Move from canary-proven scheduled sync to standing operation in stages, each sta
 ## Standing constraints (all stages)
 
 - Free tier only: FYERS Standard (500/day app cap, 1.3 s spacing, expired intraday OFF, no Prime attestation, budget ≤10); Upstox (200/30 min per bucket app cap, 1 s spacing, expired history Plus-denied).
-- Merge-all doubles per-chunk provider calls vs fallback-only; budget math below uses merge-all.
+- Merge-all: 2 provider calls per config-tick in total (one per provider). Physical attempts can reach ~3× planned fetches with adapter retries; budget math below uses planned fetches and must be reconciled against gate counters.
+- **The runner has no market-hours gate:** `enqueueDue` runs 24/7 whenever the scheduler is enabled, so a 60-min cadence means ~24 ticks/config/day (out-of-session ticks fetch the last completed candles and consume the same daily counters). Volume math below uses 24/7. (Alternative model — enable only during sessions — is an owner decision; it needs daily manual toggling or a future session-gate code change, out of scope here.)
 - Enqueue gate is not a kill switch: disabling stops new scheduled jobs only.
 - FYERS daily re-login (06:30 IST expiry) remains the standing operational prerequisite; scheduled ticks during FYERS auth outage record AUTH outcomes and pause per existing semantics (no fabricated data).
 - No bulk backfill without separate authorization; no expired-contract scheduling until its availability decision is made.
+- **Config inventory (verified 2026-12-16):** exactly two configs exist, both enabled in DB with enqueue OFF: `canary-nifty` (`cat:v1|NSE|INDEX|INDEX|CODE:NIFTY`, 5m, 60-min) and `canary-sbin` (`cat:v1|NSE|CASH|EQUITY|ISIN:INE062A01020`, 5m, 60-min). Enabling the gate restarts exactly these two.
+
+## Per-stage execution procedure (all stages)
+
+1. Record initial state (scheduler status, configs inventory, gate counters via read-only `app_meta` inspection, provider status).
+2. Verified closed-folder DB backup (SHA-256 recorded in evidence).
+3. Pre-seed any new instrument (preview → bounded backfill) if stored candles are absent.
+4. Create/enable the stage's configs; enable scheduled enqueue.
+5. Observe ≥1 full tick per new config; reconcile gate counters vs per-job `providerRequests`.
+6. Record evidence (`docs/evidence/scheduler-widening-<stage>-<date>.md`); update `PROJECT_STATUS.md`.
+7. Keep running (standing stages) or disable enqueue per owner decision; confirm no QUEUED/RUNNING jobs remain if disabling.
 
 ## Stage W1 — Standing canary configs (lowest risk)
 
 Keep the two proven configs (`canary-nifty`, `canary-sbin`, `5m`, 60-min cadence) running as standing scheduled sync.
 
-- **Volume:** 2 configs × ~7 ticks/day (09:15–15:30) × 2 providers ≈ 28 fetches/day/provider — <6% of FYERS daily cap, trivial for Upstox.
+- **Volume (24/7, merge-all):** 2 configs × 24 ticks × 2 providers = 96 calls/day total = **48/provider/day ≈ 9.6% of the FYERS 500 cap**. Upstox: ≤2 ticks per 30-min window → ≤4 historical-bucket requests/30 min, far under the 200 cap.
+- **Preconditions:** configs still enabled (verified above), gate valid, fresh FYERS login for the day.
 - **Duration:** until owner decides W2 or stops.
 - **Exit criteria:** ≥5 consecutive trading days with no AUTH storm, no cursor regression, gate counters reconciling daily.
 
@@ -26,15 +39,15 @@ Keep the two proven configs (`canary-nifty`, `canary-sbin`, `5m`, 60-min cadence
 
 Add liquid NSE indices (e.g. BANKNIFTY, FINNIFTY, MIDCPNIFTY) at `5m`/60-min, one config per index, added one per day with a tick observed before adding the next.
 
-- **Volume:** +3 configs ≈ +42 fetches/day/provider. Cumulative <15% of FYERS cap.
+- **Volume (24/7, merge-all):** 5 configs × 24 × 2 = 240 calls/day total = **120/provider/day ≈ 24% of FYERS cap**.
 - **Precondition:** each instrument has stored `5m` candles (bounded pre-seed per instrument, separately previewed) or an authorized initial backfill.
 
 ## Stage W3 — Equity watchlist expansion
 
 Add owner-selected liquid equities (suggested ≤10) at `5m`/60-min, same one-per-day cadence and pre-seed rule.
 
-- **Volume:** 10 equities ≈ +140 fetches/day/provider. Cumulative ≈ 35% of FYERS daily cap — still inside free tier with headroom for interactive use.
-- **Guardrail:** if FYERS daily counter exceeds 70% by 15:00 IST on any day, pause expansion and review cadence (e.g. 120-min) before adding more.
+- **Volume (24/7, merge-all):** 15 configs × 24 × 2 = 720 calls/day total = **360/provider/day ≈ 72% of FYERS cap** — too high. W3 therefore requires a cadence change first (e.g. 120-min → ~36%/provider) or fewer equities (≤5 → ~48%/provider at 60-min). Owner decision at W3 gate.
+- **Guardrail:** if the FYERS daily counter (including out-of-session ticks) exceeds **50%** on any day, pause expansion and review cadence before adding more.
 
 ## Stage W4 — Interval/cadence tuning (optional)
 
