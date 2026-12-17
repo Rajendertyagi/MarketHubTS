@@ -48,5 +48,14 @@ Two post-standing tick pairs completed empty, with no provider calls:
 
 ### Exit-gate tracking
 
-- W1 exit tracking is **open**: the ≥5-consecutive-trading-day count runs **from 2026-12-17** (2026-12-16 was activation/canary day and is not counted toward the five). Exit requires, per day: no AUTH storm, no cursor regression, and gate counters reconciling daily against the standing plan (48 fetches/provider/day planned).
+- W1 exit tracking is **open**: the ≥5-consecutive-trading-day count runs **from 2026-12-18** (2026-12-16 was activation/canary day; 2026-12-17 was a recovery day with no qualifying W1 session). Exit requires, per day: no AUTH storm, no cursor regression, and gate counters reconciling daily against the standing plan (48 fetches/provider/day planned).
 - No future trading day is claimed as passed in this evidence. W2 remains not approved until the five-day exit criteria are met and a new owner go is given.
+
+### Recovery - controlled startup (2026-12-17, owner-approved)
+
+- The API had been stopped since 2026-12-16 evening, so no W1 ticks ran on 2026-12-17 before recovery; the owner ruled 2026-12-17 a **recovery day**, not a qualifying session.
+- Preflight (read-only): exactly 2 enabled W1 configs (`5m`/60m); no QUEUED/RUNNING/PAUSED jobs (12 SUCCEEDED); gate state valid; FYERS token expired at 06:30 IST with no login yet.
+- Verified backup after WAL checkpoint (uncheckpointed WAL would have made a plain copy stale): SHA-256 `9A72C057A21D2580DAEF27CED6018C172A17C61352D32F434E930E17FB848EF7`, 356,962,304 bytes, key copied.
+- Enqueue temporarily disabled in `app_meta` while the API was stopped (readback `false`); API started with no jobs claimed; FYERS login completed (`AUTHENTICATED`, `persistenceState: SAVED`, expiry `2026-12-18T01:00Z` = 06:30 IST); enqueue re-enabled via the scheduler API.
+- Post-recovery tick: SBIN `d1451232-6ae4-4d65-9a72-272eb2028a7b` and NIFTY `b3872f73-aaa4-4e21-9318-6e4c9027492d` both **SUCCEEDED** with `providersTried [FYERS, UPSTOX]`, no unavailable outcomes, 77 candles inserted each, cursors advanced.
+- Gate reconciliation (IST 2026-12-17): FYERS requests=2, UPSTOX requests=2 (one physical call per provider per job across 2 jobs), backfillAttempts=0 - exact match with job evidence. No budget reset, config edits, backfill or W2 activation.
