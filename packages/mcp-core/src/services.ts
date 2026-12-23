@@ -3,8 +3,9 @@ import type {
   CandleRangeRequest, CanonicalInstrument, ComponentUpdate, DataUnavailableReport, HealthStatus, ProviderId
 } from "@markethub/contracts";
 import {
-  candleGapSchema, candleRangeNoteSchema, historicalCandleSchema, liveSnapshotSchema,
-  optionChainSnapshotSchema, providerStatusMapSchema, type SnapshotPageSelector,
+  candleAggregationResultSchema, candleCoverageReportSchema, candleGapSchema, candleRangeNoteSchema, gapFillResultSchema,
+  historicalCandleSchema, liveSnapshotSchema, optionChainSnapshotSchema, provisionalPreviewSchema,
+  providerStatusMapSchema, type SnapshotPageSelector,
   type McpActivityStartRequest, type McpActivityStartResult,
   type McpActivityCompleteRequest, type McpActivityCompleteResult
 } from "@markethub/contracts";
@@ -30,6 +31,10 @@ export type McpOptionChainSnapshot = z.infer<typeof optionChainSnapshotSchema>;
 export type McpHistoricalCandle = z.infer<typeof historicalCandleSchema>;
 export type McpCandleGap = z.infer<typeof candleGapSchema>;
 export type McpCandleRangeNote = z.infer<typeof candleRangeNoteSchema>;
+export type McpDerivedCandles = z.infer<typeof candleAggregationResultSchema>;
+export type McpProvisionalPreview = z.infer<typeof provisionalPreviewSchema>;
+export type McpGapFillResult = z.infer<typeof gapFillResultSchema>;
+export type McpCoverageReport = z.infer<typeof candleCoverageReportSchema>;
 
 /**
  * Structural mirror of realtime OutboundEvent, kept local so mcp-core needs no
@@ -70,6 +75,12 @@ export type McpFeedPage =
 export interface McpCoverageStatus {
   gaps: McpCandleGap[];
   unavailableNotes: McpCandleRangeNote[];
+  /**
+   * Latest bounded coverage report produced by the same request (calendar-backed
+   * expectation vs stored rows), or null when no report was produced. Mirrors
+   * the REST `/api/historical/coverage` `coverage` field.
+   */
+  coverage: McpCoverageReport | null;
 }
 export interface McpHistoricalFetchResult {
   candles: McpHistoricalCandle[];
@@ -199,6 +210,12 @@ export interface McpServices {
   getCachedCandles(req: CandleRangeRequest): Promise<McpResult<{ candles: McpHistoricalCandle[] }>>;
   getCoverage(req: CandleRangeRequest): Promise<McpResult<McpCoverageStatus>>;
   fetchHistorical(req: CandleRangeRequest): Promise<McpResult<McpHistoricalFetchResult>>;
+  /** P2 — derived-interval read (base aggregation only; never legacy stored derived rows). */
+  getDerivedCandles?(req: CandleRangeRequest): Promise<McpResult<McpDerivedCandles>>;
+  /** P2 — provisional in-memory preview (never persisted). */
+  getProvisionalPreview?(req: CandleRangeRequest): Promise<McpResult<McpProvisionalPreview>>;
+  /** P2 — on-demand gap fill (bounded chunks; may persist candles). */
+  fillHistoricalGaps?(req: CandleRangeRequest & { maxChunks?: number }): Promise<McpResult<McpGapFillResult>>;
   listSnapshots(filter: { configId?: string; fromMs?: number; toMs?: number }): Promise<McpResult<{ snapshots: McpOptionChainSnapshot[] }>>;
   /** B3 — discriminated selector + opaque cursor, forwarded unchanged by both adapters. */
   listSnapshotsPage(req: { selector: SnapshotPageSelector; limit: number; cursor?: string }): Promise<McpSnapshotPageResult>;

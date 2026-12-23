@@ -2,6 +2,7 @@ import {
   parseHistoricalSchedule,
   providerPolicySchema,
   istDateString,
+  isBaseCandleInterval,
   parseIstDateOnly,
   type CandleInterval,
   type CandleRangeNote,
@@ -17,6 +18,7 @@ import {
   CASH_SESSION, EXPIRING_INDEX_DERIVATIVE_SESSION, FNO_SESSION,
   intervalStepMs, lastCompletedCandleStart, planHistoricalChunks, planIncrementalRange, type SessionProfile
 } from "./schedule";
+import { assessCandleCoverage, type CoverageDay } from "./coverage";
 import { runWithRequestContext } from "./request-context";
 import type { ChunkFetchOutcome } from "./service";
 
@@ -152,6 +154,20 @@ export interface RunnerCalendarDecision {
   endMinutes: number | null;
   special: boolean;
   source: string;
+  /** Official windows when the calendar supplies them (special sessions, breaks). */
+  windows?: Array<{ openMinutes: number; endMinutes: number }>;
+}
+
+/**
+ * Futures rollover event produced by the premarket master pass (front-month
+ * contract changed for one underlying). P2 turns it into base-interval
+ * backfill work for the NEW contract; the expired contract's rows are kept.
+ */
+export interface FuturesRolloverEvent {
+  underlyingCanonicalId: string;
+  previousCanonicalId: string;
+  currentCanonicalId: string;
+  detectedAtMs: number;
 }
 
 /**
@@ -169,8 +185,26 @@ export interface RunnerCandleStore {
   /** Latest stored candle start (indexed ORDER BY ts DESC LIMIT 1). When absent,
    * the runner pages getCandles to the end. */
   getLatestCandleTs?(canonicalId: string, interval: CandleInterval): number | null;
-  upsertCandles(candles: HistoricalCandle[], options?: { refresh?: boolean }): { conflicts: number; inserted?: number; unchanged?: number; refreshed?: number };
+  /** P2 gap-aware coverage: indexed keyset page of stored starts (ascending). */
+  getCandleTimestampsPage?(
+    canonicalId: string,
+    interval: CandleInterval,
+    fromMs: number,
+    toMs: number,
+    afterTsMs: number | null,
+    limit?: number
+  ): number[];
+  upsertCandles(candles: HistoricalCandle[], options?: { refresh?: boolean; finalize?: boolean; baseOnly?: boolean }): {
+    conflicts: number; inserted?: number; unchanged?: number; refreshed?: number;
+    finalized?: number; rejectedProvisional?: number; rejectedDerived?: number; rejectedInvalid?: number;
+  };
   addRangeNote(note: CandleRangeNote): void;
+  /**
+   * Range notes overlapping a window (authoritative UNAVAILABLE notes suppress
+   * coverage expectations). Optional: without this seam no suppression happens
+   * (the pre-seam behavior), so simple test doubles stay valid.
+   */
+  getRangeNotes?(canonicalId: string, interval: CandleInterval, fromMs: number, toMs: number): CandleRangeNote[];
   /** One BEGIN IMMEDIATE at B priority; when absent the runner persists sequentially (test doubles). */
   withWriteTransaction?<T>(fn: () => T): { committed: true; value: T } | { committed: false; reason: "WRITE_BUSY" };
 }
@@ -202,6 +236,12 @@ export interface HistoricalScheduleRunnerOptions {
   calendar?: RunnerCalendarSource;
   /** WebUI-owned cutover switch: when true (and a calendar is configured) scheduled work is session-scoped EOD. */
   sessionSchedulerEnabled?: () => boolean;
+  /**
+   * P2 futures rollover source (premarket master pass). Each event enqueues a
+   * one-time 30-day 1m + 1-year 1D backfill for the NEW front-month contract;
+   * the expired contract's rows are untouched. Absent = no rollover work.
+   */
+  rolloverEvents?: () => FuturesRolloverEvent[];
   /** Requested routing mode persisted at enqueue (WebUI setting); defaults to the config policy or AUTO. */
   requestedRouting?: () => { mode: "AUTO" | "MANUAL" | "PREFER"; provider: ProviderId | null };
   /** Bound on chunks drained per tick for session-scoped jobs (default 100). */
@@ -430,6 +470,10 @@ export class HistoricalScheduleRunner {
         }
       }
     }
+    // P2: futures rollover backfills for the NEW front-month contract (the
+    // expired contract's rows are preserved). The rollover record is produced
+    // by the premarket master pass; absent source = no work.
+    this.enqueueRolloverBackfills(now);
     const maxSessions = this.opts.maxCatchUpSessions ?? 5;
     // The due-session scan only depends on (exchange, segment), so it runs at
     // most once per scope per tick instead of once per config.
@@ -446,6 +490,10 @@ export class HistoricalScheduleRunner {
       const due = await dueDates;
       if (due === null) continue; // nothing verified for any scanned date: fail closed, enqueue nothing
       const interval = config.interval as CandleInterval;
+      // P2 base-interval retirement: the session scheduler stores native 1m/1D
+      // only. Legacy derived-interval configs keep their old interval path
+      // (session scheduler OFF) until cutover; no new derived writes here.
+      if (!isBaseCandleInterval(interval)) continue;
       const routing = this.requestedRoutingFor(config);
       // Oldest first, bounded: older sessions become explicit backfill work.
       for (const sessionDate of [...due].reverse()) {
@@ -465,38 +513,44 @@ export class HistoricalScheduleRunner {
         const dayStart = parseIstDateOnly(sessionDate);
         if (!Number.isFinite(dayStart)) continue;
         const intraday = intervalStepMs(interval) !== null;
-        let fromMs = intraday ? dayStart + decision.openMinutes * 60_000 : dayStart;
-        const toMs = intraday ? dayStart + decision.endMinutes * 60_000 - 1 : dayStart + 24 * 60 * 60_000 - 1;
+        const sessionFromMs = intraday ? dayStart + decision.openMinutes * 60_000 : dayStart;
+        const sessionToMs = intraday ? dayStart + decision.endMinutes * 60_000 - 1 : dayStart + 24 * 60 * 60_000 - 1;
         const dueMs = dayStart + (decision.endMinutes + EOD_DUE_DELAY_MINUTES) * 60_000;
         if (dueMs > nowMs) continue; // EOD not due yet
-        // Only missing ranges: resume after the latest stored candle instead of
-        // re-fetching stored data, and skip a fully covered session. The
-        // indexed latest-candle query is global, so it is only trusted when it
-        // lies inside this session window; a newer candle beyond the window
-        // says nothing about an older missing session, so that case falls back
-        // to the bounded range read and the session is still enqueued.
+        // P2 gap-aware coverage: expected starts come from the verified session
+        // windows, stored rows are streamed in keyset pages. A session is
+        // complete only when NO gaps remain (the P1 latest-candle shortcut
+        // treated a single late candle as full coverage).
+        const coverage = this.assessSessionCoverage({
+          canonicalId: config.canonicalId,
+          interval,
+          sessionDate,
+          dayStart,
+          decision,
+          fromMs: sessionFromMs,
+          toMs: sessionToMs
+        });
+        if (coverage.complete) continue;
+        // Incomplete without missing runs (unverifiable window, truncated
+        // assessment): there is no range to fetch.
+        if (coverage.missing.length === 0) continue;
+        // One coalesced span per session occurrence. The durable enqueue
+        // identity is (canonical, interval, kind, session, task), so disjoint
+        // missing runs cannot be separate jobs; enqueueing only the first run
+        // would strand the later gaps forever (the occurrence then owns a job
+        // and is never re-planned). Re-fetching present bars between gaps is
+        // idempotent (first write wins), so correctness is unaffected.
+        // mergeMissingRanges is used by the service for multi-day gap-fill
+        // planning, where ranges are not bound to one occurrence.
+        const firstMissing = coverage.missing[0]!;
+        const lastMissing = coverage.missing[coverage.missing.length - 1]!;
         const step = intervalStepMs(interval);
-        if (this.opts.candles.getLatestCandleTs) {
-          const latest = this.opts.candles.getLatestCandleTs(config.canonicalId, interval);
-          if (latest !== null && latest >= fromMs && latest <= toMs) {
-            if (step === null || latest + step > toMs) continue; // covered
-            fromMs = latest + step;
-          } else if (latest !== null && latest > toMs) {
-            const stored = this.opts.candles.getCandles(config.canonicalId, interval, fromMs, toMs);
-            if (stored.length > 0) {
-              const boundedLatest = Math.max(...stored.map((s) => s.tsMs));
-              if (step === null || boundedLatest + step > toMs) continue; // covered
-              fromMs = boundedLatest + step;
-            }
-          }
-        } else {
-          const stored = this.opts.candles.getCandles(config.canonicalId, interval, fromMs, toMs);
-          if (stored.length > 0) {
-            const latest = Math.max(...stored.map((s) => s.tsMs));
-            if (step === null || latest + step > toMs) continue; // covered
-            fromMs = latest + step;
-          }
-        }
+        const fromMs = firstMissing.fromMs;
+        const toMs = Math.min(
+          sessionToMs,
+          step !== null ? lastMissing.toMs + step - 1 : lastMissing.toMs
+        );
+        if (fromMs > toMs) continue;
         this.opts.jobs.enqueue({
           runId: crypto.randomUUID(),
           configId: config.id,
@@ -514,6 +568,108 @@ export class HistoricalScheduleRunner {
         });
       }
     }
+  }
+
+  /**
+   * One-time base-interval backfill for a rolled future. Bounded (events and
+   * intervals per tick), idempotent per (contract, interval, IST day) through
+   * the existing job occurrence identity, and never touching the expired
+   * contract's history.
+   */
+  private enqueueRolloverBackfills(now: Date): void {
+    const events = this.opts.rolloverEvents?.() ?? [];
+    if (events.length === 0) return;
+    const nowMs = now.getTime();
+    const dayStart = parseIstDateOnly(istDateString(nowMs));
+    if (!Number.isFinite(dayStart)) return;
+    const plan: Array<{ interval: "1m" | "1D"; days: number }> = [
+      { interval: "1m", days: 30 },
+      { interval: "1D", days: 365 }
+    ];
+    for (const event of events.slice(0, 12)) {
+      if (!event.currentCanonicalId || event.currentCanonicalId === event.previousCanonicalId) continue;
+      for (const { interval, days } of plan) {
+        const fromMs = nowMs - days * DAY_MS;
+        const config: HistoricalSyncConfig = {
+          id: `rollover:${event.currentCanonicalId}:${interval}`,
+          canonicalId: event.currentCanonicalId,
+          interval,
+          enabled: true,
+          dateRangeJson: JSON.stringify({ from: new Date(fromMs).toISOString(), to: new Date(nowMs).toISOString() }),
+          scheduleJson: null,
+          providerPolicyJson: JSON.stringify({ mode: "AUTO" }),
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString()
+        };
+        this.opts.jobs.enqueue({
+          runId: crypto.randomUUID(),
+          configId: config.id,
+          canonicalId: config.canonicalId,
+          interval,
+          kind: "BACKFILL",
+          requestedFromMs: fromMs,
+          requestedToMs: nowMs,
+          scheduledForMs: dayStart,
+          taskKind: "ROLLOVER_BACKFILL",
+          requestedMode: "AUTO",
+          configSnapshotJson: JSON.stringify(config),
+          now
+        });
+      }
+    }
+  }
+
+  /**
+   * Calendar-backed session coverage: expected starts come from the verified
+   * official windows, stored rows from bounded keyset pages. The session is
+   * complete only when no gaps remain.
+   */
+  private assessSessionCoverage(input: {
+    canonicalId: string;
+    interval: CandleInterval;
+    sessionDate: string;
+    dayStart: number;
+    decision: RunnerCalendarDecision;
+    fromMs: number;
+    toMs: number;
+  }): { complete: boolean; missing: Array<{ fromMs: number; toMs: number }> } {
+    const windows = input.decision.windows && input.decision.windows.length > 0
+      ? input.decision.windows
+      : input.decision.openMinutes !== null && input.decision.endMinutes !== null
+        ? [{ openMinutes: input.decision.openMinutes, endMinutes: input.decision.endMinutes }]
+        : [];
+    const day: CoverageDay = { dayStartMs: input.dayStart, state: "OPEN", windows };
+    // Authoritative range notes for this session window: a permanently
+    // unavailable range must not be re-enqueued forever. Absent seam = no
+    // suppression, exactly the pre-seam behavior.
+    const notes = this.opts.candles.getRangeNotes?.(input.canonicalId, input.interval, input.fromMs, input.toMs) ?? [];
+    const report = assessCandleCoverage({
+      canonicalId: input.canonicalId,
+      interval: input.interval,
+      fromMs: input.fromMs,
+      toMs: input.toMs,
+      days: [day],
+      notes,
+      readStoredPage: (after, limit) =>
+        this.readStoredTimestampsPage(input.canonicalId, input.interval, input.fromMs, input.toMs, after, limit)
+    });
+    return { complete: report.complete, missing: report.missing };
+  }
+
+  /** Indexed keyset page when the store supports it; bounded range read otherwise. */
+  private readStoredTimestampsPage(
+    canonicalId: string,
+    interval: CandleInterval,
+    fromMs: number,
+    toMs: number,
+    afterTsMs: number | null,
+    limit: number
+  ): number[] {
+    if (this.opts.candles.getCandleTimestampsPage) {
+      return this.opts.candles.getCandleTimestampsPage(canonicalId, interval, fromMs, toMs, afterTsMs, limit);
+    }
+    const from = afterTsMs === null ? fromMs : Math.max(fromMs, afterTsMs + 1);
+    return this.opts.candles.getCandles(canonicalId, interval, from, toMs).map((c) => c.tsMs).slice(0, limit);
   }
 
   /**
@@ -793,7 +949,12 @@ export class HistoricalScheduleRunner {
       // One atomic transaction: candle writes, notes, ledger-guarded counters
       // and the cursor checkpoint commit together (or roll back together).
       const applyChunk = (): void => {
-        const up = this.opts.candles.upsertCandles(chunkOutcome.candles);
+        // P2 finalization: final REST rows may replace provisional same-provider
+        // rows; session jobs additionally refuse any derived-interval write.
+        const up = this.opts.candles.upsertCandles(chunkOutcome.candles, {
+          finalize: true,
+          ...(job.sessionDate ? { baseOnly: true } : {})
+        });
         for (const note of chunkOutcome.notes) this.opts.candles.addRangeNote(note);
         if (!canAdvance) return; // candles are kept; the cursor must not move
         const ok = this.opts.jobs.checkpoint({

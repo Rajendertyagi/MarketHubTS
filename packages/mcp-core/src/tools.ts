@@ -110,16 +110,37 @@ export function registerTools(server: McpServer, services: McpServices, transpor
     inputSchema: historicalCandlesInput,
     annotations: mayPersist
   }, async (args, ctx) => record(services, transport, historicalCandlesDescriptor.name, ctx, args as Record<string, unknown>, ["canonicalId", "interval", "mode", "from", "to"], async () => {
-    const range = parseRange(args.from, args.to);
-    if ("error" in range) return failure({ category: "validation", message: range.error });
-    const request = { canonicalId: args.canonicalId, interval: args.interval, fromMs: range.fromMs, toMs: range.toMs };
+    // preview needs no range; every other mode does.
+    let fromMs = 0;
+    let toMs = 0;
+    if (args.mode !== "preview") {
+      if (args.from === undefined || args.to === undefined) {
+        return failure({ category: "validation", message: `from and to are required for mode ${args.mode}` });
+      }
+      const range = parseRange(args.from, args.to);
+      if ("error" in range) return failure({ category: "validation", message: range.error });
+      fromMs = range.fromMs;
+      toMs = range.toMs;
+    }
+    const request = { canonicalId: args.canonicalId, interval: args.interval, fromMs, toMs };
+    const unavailableInComposition = { ok: false as const, error: { category: "unavailable" as const, message: "unavailable in this composition" } };
     const result = args.mode === "cached"
       ? await services.getCachedCandles(request)
       : args.mode === "coverage"
         ? await services.getCoverage(request)
-        : await services.fetchHistorical(request);
+        : args.mode === "derived"
+          ? services.getDerivedCandles ? await services.getDerivedCandles(request) : unavailableInComposition
+          : args.mode === "preview"
+            ? services.getProvisionalPreview ? await services.getProvisionalPreview(request) : unavailableInComposition
+            : args.mode === "gapFill"
+              ? services.fillHistoricalGaps
+                ? await services.fillHistoricalGaps(args.maxChunks !== undefined ? { ...request, maxChunks: args.maxChunks } : request)
+                : unavailableInComposition
+              : await services.fetchHistorical(request);
     return result.ok ? success(result.value) : failure(result.error);
   }, () => {
+    if (args.mode === "preview") return undefined;
+    if (args.from === undefined || args.to === undefined) return undefined;
     const r = parseRange(args.from, args.to);
     if ("error" in r) return undefined;
     return { kind: "historical", canonicalId: args.canonicalId, interval: args.interval, fromMs: r.fromMs, toMs: r.toMs };

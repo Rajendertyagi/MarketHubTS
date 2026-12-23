@@ -36,7 +36,7 @@ export const marketSnapshotDescriptor = {
 
 export const historicalCandlesDescriptor = {
   name: "historical_candles",
-  description: "Read cached candles or derived coverage for a canonical instrument and range. The onDemand mode may cache retrieved candles (a bounded persistence side effect); cached and coverage modes are read-only. Never changes saved sync configuration."
+  description: "Read cached base candles, derived intervals (5m/15m/30m/60m from 1m, W/M from 1D), provisional live preview, or derived coverage for a canonical instrument and range. The onDemand and gapFill modes may cache retrieved candles (a bounded persistence side effect); cached, coverage, derived and preview modes are read-only. Never changes saved sync configuration."
 } as const;
 
 export const optionChainSnapshotDescriptor = {

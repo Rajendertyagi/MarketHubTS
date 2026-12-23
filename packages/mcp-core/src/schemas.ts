@@ -32,9 +32,14 @@ export const marketSnapshotInput = z.object({ canonicalId: z.string().min(1).opt
 export const historicalCandlesInput = z.object({
   canonicalId: z.string().min(1),
   interval,
-  from: z.string().min(1),
-  to: z.string().min(1),
-  mode: z.enum(["cached", "coverage", "onDemand"])
+  from: z.string().min(1).optional(),
+  to: z.string().min(1).optional(),
+  // derived/preview/gapFill are the P2 base-candle surfaces:
+  // - derived aggregates base intervals only (legacy stored 5m+ rows are never served)
+  // - preview returns the provisional in-memory forming bucket (never persisted)
+  // - gapFill fetches only missing ranges (bounded maxChunks; may persist candles)
+  mode: z.enum(["cached", "coverage", "onDemand", "derived", "preview", "gapFill"]),
+  maxChunks: z.number().int().min(1).max(200).optional()
 });
 
 /** Strict mode-specific option-chain input. */

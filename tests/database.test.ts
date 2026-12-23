@@ -95,7 +95,7 @@ function candle(overrides: Partial<HistoricalCandle> = {}): HistoricalCandle {
     canonicalId: "v1|NSE|EQ|EQ|CODE:SBIN", interval: "1D", tsMs: 1700000000000,
     open: 100, high: 102, low: 99, close: 101, volume: 1000, oi: null,
     provider: "UPSTOX",
-    provenance: { source: "provider-feed", provider: "UPSTOX", receivedAt: "2026-01-01T00:00:00.000Z" },
+    provenance: { source: "provider-rest", provider: "UPSTOX", receivedAt: "2026-01-01T00:00:00.000Z" },
     receivedAtMs: 1700000000000,
     ...overrides
   };

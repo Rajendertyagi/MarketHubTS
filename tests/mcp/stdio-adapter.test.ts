@@ -13,6 +13,42 @@ function stubApi() {
       if (url.pathname === "/api/catalog/search") {
         return Response.json({ instruments: [], nextCursor: null });
       }
+      if (url.pathname === "/api/historical/coverage") {
+        const canonicalId = url.searchParams.get("canonicalId");
+        if (canonicalId === "malformed-coverage") {
+          return Response.json({ gaps: [], unavailableNotes: [], coverage: { canonicalId: "A" } });
+        }
+        return Response.json({
+          gaps: [], basis: null, confirmed: false, unavailableNotes: [],
+          coverage: canonicalId === "with-report"
+            ? {
+                canonicalId: "A", interval: "1D", fromMs: 0, toMs: 1, basis: "CALENDAR_BACKED",
+                expectedCount: 1, presentCount: 0, unavailableCovered: 0,
+                missing: [{ fromMs: 0, toMs: 1 }], complete: false, truncated: false
+              }
+            : null
+        });
+      }
+      if (url.pathname === "/api/historical/derived") {
+        return Response.json({
+          canonicalId: "A", sourceInterval: "1m", targetInterval: "5m", fromMs: 0, toMs: 1,
+          sessionSource: "CALENDAR", candles: [], partialBuckets: [], expectedBuckets: 0,
+          unverifiedDays: 0, complete: false, reason: "stub"
+        });
+      }
+      if (url.pathname === "/api/historical/preview") {
+        return Response.json({
+          canonicalId: "A", interval: "1m", sessionDate: "2026-01-01",
+          sessionSource: "CALENDAR", candle: null, reason: "stub"
+        });
+      }
+      if (url.pathname === "/api/historical/gap-fill") {
+        return Response.json({
+          canonicalId: "A", interval: "1m", fromMs: 0, toMs: 1, status: "NO_GAPS",
+          missingBefore: [], chunks: [], remaining: [], unavailable: [],
+          providersTried: [], deduplicated: false, reason: null
+        });
+      }
       if (url.pathname === "/api/market/events") {
         const after = url.searchParams.get("after");
         if (after === "bad") {
@@ -122,6 +158,53 @@ describe("M6-B1 STDIO adapter", () => {
       expect(paths[0]).toContain("text=NIFTY");
       expect(paths[0]).toContain("limit=10");
       expect(paths[0]).toContain("cursor=id-1");
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  test("P2 derived/preview/gap-fill call the local endpoints and validate responses", async () => {
+    const { server, paths, base } = stubApi();
+    try {
+      const services = createStdioServices(base);
+      const derived = await services.getDerivedCandles!({ canonicalId: "A", interval: "5m", fromMs: 0, toMs: 1 });
+      expect(derived.ok).toBe(true);
+      const preview = await services.getProvisionalPreview!({ canonicalId: "A", interval: "1m", fromMs: 0, toMs: 0 });
+      expect(preview.ok).toBe(true);
+      const fill = await services.fillHistoricalGaps!({ canonicalId: "A", interval: "1m", fromMs: 0, toMs: 1, maxChunks: 2 });
+      expect(fill.ok).toBe(true);
+      expect(paths.some((p) => p.startsWith("/api/historical/derived?"))).toBe(true);
+      expect(paths.some((p) => p.startsWith("/api/historical/preview?"))).toBe(true);
+      expect(paths.some((p) => p.startsWith("/api/historical/gap-fill"))).toBe(true);
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  test("getCoverage validates and forwards coverage metadata, null when absent", async () => {
+    const { server, base } = stubApi();
+    try {
+      const services = createStdioServices(base);
+      const request = { canonicalId: "A", interval: "1D" as const, fromMs: 0, toMs: 1 };
+
+      const absent = await services.getCoverage(request);
+      expect(absent.ok).toBe(true);
+      if (absent.ok) expect(absent.value.coverage).toBeNull();
+
+      const present = await services.getCoverage({ ...request, canonicalId: "with-report" });
+      expect(present.ok).toBe(true);
+      if (present.ok) {
+        expect(present.value.coverage).toEqual({
+          canonicalId: "A", interval: "1D", fromMs: 0, toMs: 1, basis: "CALENDAR_BACKED",
+          expectedCount: 1, presentCount: 0, unavailableCovered: 0,
+          missing: [{ fromMs: 0, toMs: 1 }], complete: false, truncated: false
+        });
+      }
+
+      // Present-but-malformed metadata is rejected, never forwarded partially.
+      const malformed = await services.getCoverage({ ...request, canonicalId: "malformed-coverage" });
+      expect(malformed.ok).toBe(false);
+      if (!malformed.ok) expect(malformed.error.message).toBe("Invalid coverage response");
     } finally {
       await server.stop(true);
     }

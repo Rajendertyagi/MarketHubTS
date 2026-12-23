@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   parseIstDateOnly,
+  type CandleRangeNote,
   type CandleRangeRequest,
   type HistoricalCandle,
   type HistoricalSyncConfig,
@@ -112,7 +113,7 @@ class MemoryJobStore implements RunnerJobStore {
 
 function config(over: Partial<HistoricalSyncConfig> = {}): HistoricalSyncConfig {
   return {
-    id: "cfg-1", canonicalId: CANON, interval: "5m", enabled: true,
+    id: "cfg-1", canonicalId: CANON, interval: "1m", enabled: true,
     dateRangeJson: null, scheduleJson: '{"everyMinutes":5}', providerPolicyJson: null,
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", ...over
   };
@@ -155,6 +156,8 @@ function harness(opts: {
   days?: Record<string, DayDecision>;
   clock?: number;
   stored?: number[];
+  /** Authoritative range notes served by the candle store's optional seam. */
+  rangeNotes?: CandleRangeNote[];
   maxChunksPerTick?: number;
   maxJobsPerTick?: number;
   maxCalendarRefreshesPerTick?: number;
@@ -168,11 +171,13 @@ function harness(opts: {
   catalog?: RunnerCatalogSource;
   requestedRouting?: () => { mode: RoutingMode; provider: ProviderId | null };
   providers?: HistoricalProvider[];
+  rolloverEvents?: () => import("../../packages/market-core/src/index").FuturesRolloverEvent[];
 } = {}) {
   const jobs = new MemoryJobStore();
   const clock = { now: opts.clock ?? WED_1605 };
   const stored = (opts.stored ?? []).slice().sort((a, b) => a - b);
   const calls: CandleRangeRequest[] = [];
+  const upsertOptions: Array<{ refresh?: boolean; finalize?: boolean; baseOnly?: boolean } | undefined> = [];
   const calendar = fakeCalendar(opts.days ?? {
     [WED]: { state: "OPEN", openMinutes: 555, endMinutes: 945 }
   });
@@ -181,9 +186,13 @@ function harness(opts: {
       stored.filter((ts) => ts >= fromMs && ts <= toMs).map((tsMs) => ({ tsMs })),
     getCoveredTimestamps: (_id: string, _interval: string, fromMs: number, toMs: number) =>
       stored.filter((ts) => ts >= fromMs && ts <= toMs),
-    getRangeNotes: () => [],
+    getCandleTimestampsPage: (_id: string, _interval: string, fromMs: number, toMs: number, afterTsMs: number | null, limit = 5000) =>
+      stored.filter((ts) => ts >= fromMs && ts <= toMs && (afterTsMs === null || ts > afterTsMs)).slice(0, limit),
+    getRangeNotes: (_id: string, _interval: string, fromMs: number, toMs: number) =>
+      (opts.rangeNotes ?? []).filter((n) => n.rangeEndMs >= fromMs && n.rangeStartMs <= toMs),
     getLatestCandleTs: () => (stored.length > 0 ? stored[stored.length - 1]! : null),
-    upsertCandles: (candles: HistoricalCandle[]) => {
+    upsertCandles: (candles: HistoricalCandle[], options?: { refresh?: boolean; finalize?: boolean; baseOnly?: boolean }) => {
+      upsertOptions.push(options);
       stored.push(...candles.map((c) => c.tsMs));
       stored.sort((x, y) => x - y);
       return { inserted: candles.length, unchanged: 0, conflicts: 0, refreshed: 0 };
@@ -219,6 +228,7 @@ function harness(opts: {
     ...(opts.maxJobsPerTick !== undefined ? { maxJobsPerTick: opts.maxJobsPerTick } : {}),
     ...(opts.maxCalendarRefreshesPerTick !== undefined ? { maxCalendarRefreshesPerTick: opts.maxCalendarRefreshesPerTick } : {}),
     requestedRouting: opts.requestedRouting ?? (() => ({ mode: "AUTO", provider: null })),
+    ...(opts.rolloverEvents ? { rolloverEvents: opts.rolloverEvents } : {}),
     ...(opts.chunkSpacingMs ? { chunkSpacingMs: opts.chunkSpacingMs } : {}),
     ...(opts.sleep ? { sleep: opts.sleep } : {}),
     now: () => clock.now,
@@ -226,7 +236,7 @@ function harness(opts: {
     tickIntervalMs: 1000,
     scheduledEnqueueEnabled: () => true
   });
-  return { jobs, runner, calls, stored, clock, calendar };
+  return { jobs, runner, calls, stored, clock, calendar, upsertOptions };
 }
 
 function fakeProvider(
@@ -355,19 +365,71 @@ describe("session-calendar scheduler (P1)", () => {
     expect(enqueued).toEqual(["2026-01-01", "2026-01-02", "2026-01-05", "2026-01-06", "2026-01-07"]);
   });
 
-  test("only missing ranges are enqueued (resumes after the latest stored candle)", async () => {
-    const storedTs = istDayStart(WED) + 600 * MIN;
-    const h = harness({ stored: [storedTs] });
+  test("only missing ranges are enqueued (resumes after stored coverage, gap-aware)", async () => {
+    // Every minute from the open through 10:00 is stored except nothing before;
+    // the first missing start is 10:01, not "after the latest candle" blindly.
+    const open = istDayStart(WED) + 555 * MIN;
+    const storedTs: number[] = [];
+    for (let t = open; t <= istDayStart(WED) + 600 * MIN; t += MIN) storedTs.push(t);
+    const h = harness({ stored: storedTs });
     await h.runner.runOnce(h.clock.now);
     expect(h.jobs.rows.length).toBe(1);
-    expect(h.jobs.rows[0]!.requestedFromMs).toBe(storedTs + 5 * MIN); // 5m interval resumes
+    expect(h.jobs.rows[0]!.requestedFromMs).toBe(istDayStart(WED) + 601 * MIN);
+    expect(h.jobs.rows[0]!.requestedToMs).toBe(istDayStart(WED) + 945 * MIN - 1);
+  });
+
+  test("a single late candle does not make a session complete (no false complete)", async () => {
+    // The P1 shortcut treated the latest candle as full coverage. A 1m session
+    // with only its last candle stored still has 374 missing starts.
+    const last = istDayStart(WED) + 944 * MIN;
+    const h = harness({ stored: [last] });
+    await h.runner.runOnce(h.clock.now);
+    const job = h.jobs.rows[0]!;
+    expect(job).toBeDefined();
+    expect(job.requestedFromMs).toBe(istDayStart(WED) + 555 * MIN);
+    expect(job.requestedToMs).toBe(istDayStart(WED) + 944 * MIN - 1); // end of the last missing minute (943)
   });
 
   test("fully covered session is skipped", async () => {
-    const storedTs = istDayStart(WED) + 945 * MIN - 5 * MIN; // last 5m candle start before close
-    const h = harness({ stored: [storedTs] });
+    const open = istDayStart(WED) + 555 * MIN;
+    const storedTs: number[] = [];
+    for (let t = open; t < istDayStart(WED) + 945 * MIN; t += MIN) storedTs.push(t);
+    const h = harness({ stored: storedTs });
     await h.runner.runOnce(h.clock.now);
     expect(h.jobs.rows.length).toBe(0);
+  });
+
+  test("a note-covered gap is not re-enqueued forever (UNAVAILABLE notes suppress expectations)", async () => {
+    const open = istDayStart(WED) + 555 * MIN;
+    const close = istDayStart(WED) + 945 * MIN;
+    const storedTs: number[] = [];
+    for (let t = open + 5 * MIN; t < close; t += MIN) storedTs.push(t);
+    const note: CandleRangeNote = {
+      canonicalId: CANON, interval: "1m", provider: "UPSTOX",
+      rangeStartMs: open, rangeEndMs: open + 4 * MIN, kind: "UNAVAILABLE",
+      reasonCode: "ENTITLEMENT", reasonJson: "{}", requestedAtMs: 0, updatedAtMs: 0
+    };
+    const h = harness({ stored: storedTs, rangeNotes: [note] });
+    await h.runner.runOnce(h.clock.now);
+    // The only missing starts are permanently unavailable: covered, not re-fetched.
+    expect(h.jobs.rows.length).toBe(0);
+  });
+
+  test("a store without the range-note seam keeps the pre-seam behavior (no suppression)", async () => {
+    const open = istDayStart(WED) + 555 * MIN;
+    const close = istDayStart(WED) + 945 * MIN;
+    const storedTs: number[] = [];
+    for (let t = open + 5 * MIN; t < close; t += MIN) storedTs.push(t);
+    const note: CandleRangeNote = {
+      canonicalId: CANON, interval: "1m", provider: "UPSTOX",
+      rangeStartMs: open, rangeEndMs: open + 4 * MIN, kind: "UNAVAILABLE",
+      reasonCode: "ENTITLEMENT", reasonJson: "{}", requestedAtMs: 0, updatedAtMs: 0
+    };
+    const h = harness({ stored: storedTs, rangeNotes: [note] });
+    delete (h.runner["opts"].candles as { getRangeNotes?: unknown }).getRangeNotes;
+    await h.runner.runOnce(h.clock.now);
+    expect(h.jobs.rows.length).toBe(1);
+    expect(h.jobs.rows[0]!.requestedFromMs).toBe(open);
   });
 
   test("newer data beyond a session does not hide an older missing session", async () => {
@@ -385,9 +447,10 @@ describe("session-calendar scheduler (P1)", () => {
     expect(tuesday).toBeDefined();
     expect(tuesday!.requestedFromMs).toBe(istDayStart(TUE) + 555 * MIN);
     expect(tuesday!.requestedToMs).toBe(istDayStart(TUE) + 945 * MIN - 1);
-    // Wednesday itself still resumes after its stored candle.
+    // Wednesday itself is still gap-aware: a single candle at 10:00 leaves the
+    // whole 09:15-10:00 head missing, so the job starts at the session open.
     const wednesday = h.jobs.rows.find((r) => r.sessionDate === WED);
-    expect(wednesday!.requestedFromMs).toBe(istDayStart(WED) + 605 * MIN);
+    expect(wednesday!.requestedFromMs).toBe(istDayStart(WED) + 555 * MIN);
   });
 
   test("due-session scan is memoized per exchange/segment within a tick", async () => {
@@ -400,19 +463,29 @@ describe("session-calendar scheduler (P1)", () => {
     expect(h.calendar.sessionCalls.filter((d) => d === "2025-12-31").length).toBe(1);
   });
 
-  test("session enqueue reads the indexed latest candle instead of the full session array", async () => {
-    const h = harness({ stored: [istDayStart(WED) + 600 * MIN] });
+  test("session enqueue streams stored timestamps in keyset pages (no full session array)", async () => {
+    const open = istDayStart(WED) + 555 * MIN;
+    const storedTs: number[] = [];
+    for (let t = open; t <= istDayStart(WED) + 600 * MIN; t += MIN) storedTs.push(t);
+    const h = harness({ stored: storedTs });
+    const pages: Array<number | null> = [];
+    const original = h.runner["opts"].candles.getCandleTimestampsPage!;
+    h.runner["opts"].candles.getCandleTimestampsPage = (...args) => {
+      pages.push(args[4] ?? null);
+      return original(...args);
+    };
     let getCandlesCalls = 0;
     h.runner["opts"].candles.getCandles = () => { getCandlesCalls++; return []; };
     await h.runner.runOnce(h.clock.now);
-    expect(getCandlesCalls).toBe(0); // indexed getLatestCandleTs path
-    expect(h.jobs.rows[0]!.requestedFromMs).toBe(istDayStart(WED) + 605 * MIN); // 5m resume
+    expect(getCandlesCalls).toBe(0); // keyset paging path
+    expect(pages.length).toBeGreaterThan(0);
+    expect(h.jobs.rows[0]!.requestedFromMs).toBe(istDayStart(WED) + 601 * MIN);
   });
 
   test("a session occurrence that already has a job is not re-planned", async () => {
     const h = harness();
     h.jobs.enqueue({
-      runId: "run-existing", configId: "cfg-1", canonicalId: CANON, interval: "5m", kind: "SCHEDULED_INCREMENTAL",
+      runId: "run-existing", configId: "cfg-1", canonicalId: CANON, interval: "1m", kind: "SCHEDULED_INCREMENTAL",
       requestedFromMs: istDayStart(WED) + 555 * MIN, requestedToMs: istDayStart(WED) + 945 * MIN - 1,
       scheduledForMs: istDayStart(WED) + (945 + 15) * MIN, sessionDate: WED, taskKind: "EOD",
       configSnapshotJson: JSON.stringify(config()), now: new Date(WED_1605)
@@ -635,5 +708,50 @@ describe("routing modes applied by the runner (P1)", () => {
     await h2.runner.runOnce(h2.clock.now);
     expect(h2.jobs.rows[0]!.requestedMode).toBe("MANUAL");
     expect(h2.calls[0]).toMatchObject({ routingMode: "MANUAL", provider: "UPSTOX" });
+  });
+});
+
+describe("P2 base-only session writes and rollover backfill", () => {
+  test("derived-interval configs are not enqueued by the session scheduler", async () => {
+    const h = harness({ configOver: { interval: "5m" } });
+    await h.runner.runOnce(h.clock.now);
+    expect(h.jobs.rows.length).toBe(0);
+  });
+
+  test("rollover enqueues 30-day 1m + 1-year 1D backfill for the new contract only", async () => {
+    const events = [{
+      underlyingCanonicalId: "v1|NSE|INDEX|INDEX|CODE:NIFTY",
+      previousCanonicalId: "v1|NSE|FO|INDEX_FUTURE|OLD",
+      currentCanonicalId: "v1|NSE|FO|INDEX_FUTURE|NEW",
+      detectedAtMs: WED_1605
+    }];
+    const h = harness({ rolloverEvents: () => events, configOver: { enabled: false } });
+    await h.runner.runOnce(h.clock.now);
+    const backfills = h.jobs.rows.filter((r) => r.kind === "BACKFILL");
+    expect(backfills.map((j) => j.interval).sort()).toEqual(["1D", "1m"]);
+    expect(backfills.every((j) => j.canonicalId === "v1|NSE|FO|INDEX_FUTURE|NEW")).toBe(true);
+    expect(backfills.every((j) => j.taskKind === "ROLLOVER_BACKFILL")).toBe(true);
+    expect(backfills.find((j) => j.interval === "1m")!.requestedFromMs).toBe(WED_1605 - 30 * DAY);
+    expect(backfills.find((j) => j.interval === "1D")!.requestedFromMs).toBe(WED_1605 - 365 * DAY);
+    // The expired contract is never touched.
+    expect(h.jobs.rows.some((r) => r.canonicalId === "v1|NSE|FO|INDEX_FUTURE|OLD")).toBe(false);
+    // One occurrence per contract/interval/IST day.
+    await h.runner.runOnce(h.clock.now);
+    expect(h.jobs.rows.filter((r) => r.kind === "BACKFILL").length).toBe(2);
+  });
+
+  test("session chunks persist with finalize+baseOnly; legacy jobs only finalize", async () => {
+    const h = harness();
+    await h.runner.runOnce(h.clock.now);
+    expect(h.upsertOptions.some((o) => o?.finalize === true && o?.baseOnly === true)).toBe(true);
+
+    const h2 = harness({ configOver: { enabled: false } });
+    h2.jobs.enqueue({
+      runId: "run-legacy-finalize", configId: null, canonicalId: CANON, interval: "1m", kind: "MANUAL_INCREMENTAL",
+      requestedFromMs: istDayStart(WED) + 555 * MIN, requestedToMs: istDayStart(WED) + 565 * MIN,
+      configSnapshotJson: JSON.stringify(config({ enabled: false })), now: new Date(WED_1605)
+    });
+    await h2.runner.runOnce(h2.clock.now);
+    expect(h2.upsertOptions.some((o) => o?.finalize === true && o?.baseOnly === undefined)).toBe(true);
   });
 });

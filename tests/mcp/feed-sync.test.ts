@@ -149,7 +149,7 @@ function makeHarness(opts: { replayMaxEvents?: number; replayMaxBytes?: number }
     getProviderStatus: async () => ({ ok: true, value: {} as never }),
     getLiveSnapshot: async () => ({ ok: true, value: service.getSnapshot() as never }),
     getCachedCandles: async () => ({ ok: true, value: { candles: [] } }),
-    getCoverage: async () => ({ ok: true, value: { gaps: [], unavailableNotes: [] } }),
+    getCoverage: async () => ({ ok: true, value: { gaps: [], unavailableNotes: [], coverage: null } }),
     fetchHistorical: async () => ({ ok: true, value: { candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] } }),
     listSnapshots: async () => ({ ok: true, value: { snapshots: [] } }),
     listSnapshotsPage: async () => ({ ok: true, value: { snapshots: [], nextCursor: null } }),

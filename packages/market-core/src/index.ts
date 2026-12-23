@@ -128,10 +128,19 @@ export type {
   RunnerHistoricalService,
   RunnerJob,
   RunnerJobStore,
-  RunnerTickResult
+  RunnerTickResult,
+  FuturesRolloverEvent
 } from "./historical/sync-runner";
-export type { HistoricalProvider, HistoricalFetchOutcome, HistoricalServiceOptions, HistoricalFetchResult, RetentionCleanupResult, CandleStore, RetentionReader, ProviderRoutingSignal } from "./historical/service";
+export type { HistoricalProvider, HistoricalFetchOutcome, HistoricalServiceOptions, HistoricalFetchResult, RetentionCleanupResult, CandleStore, RetentionReader, ProviderRoutingSignal, HistoricalCalendarSource, LivePreviewSource } from "./historical/service";
 export { assessGaps } from "./historical/gaps";
+export { aggregateCandles, sessionAlignedBucketStart } from "./historical/aggregation";
+export type { AggregateCandlesInput, SessionWindowDay } from "./historical/aggregation";
+export { assessCandleCoverage, buildCoverageDays, COVERAGE_MAX_DAYS, mergeMissingRanges } from "./historical/coverage";
+export type { AssessCandleCoverageInput, CoverageDay } from "./historical/coverage";
+export { buildProvisionalPreview, sessionWindowAt } from "./historical/preview";
+export type { PreviewQuoteSource, ProvisionalPreviewInput } from "./historical/preview";
+export { baseRetentionCutoffs, classifyCandleFinalization, defaultBackfillRange, isCanonicalHistoryInterval } from "./historical/base-candles";
+export type { FinalizationDecision, FinalizationInput } from "./historical/base-candles";
 export {
   DEFAULT_SESSION_TTL_MS,
   MARKET_HOLIDAYS_CACHE_KIND,

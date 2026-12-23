@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, lte } from "drizzle-orm";
 import type { Database } from "bun:sqlite";
 import type {
   CandleRangeNote,
@@ -6,12 +6,30 @@ import type {
   HistoricalCandle,
   HistoricalSyncConfig
 } from "@markethub/contracts";
+import {
+  compactProvenanceJson,
+  isBaseCandleInterval,
+  isDerivedCandleInterval,
+  isFinalCandleProvenance,
+  isProvisionalCandleProvenance,
+  isStructurallyValidCandle,
+  parseCandleProvenance
+} from "@markethub/contracts";
 import { candleRangeNotes, historicalCandles, historicalSyncConfigs } from "../schema";
 import type { MarketHubDb } from "../index";
 
 export interface UpsertCandlesOptions {
   /** Owner-initiated same-provider refresh; the only path that may replace a stored candle. */
   refresh?: boolean;
+  /**
+   * P2 finalization: a structurally valid FINAL REST candle may replace a
+   * PROVISIONAL row from the same provider. Cross-provider replacement is
+   * never allowed; a differing final row keeps the original and records a
+   * CONFLICT range note with both provenances.
+   */
+  finalize?: boolean;
+  /** P2 retirement: reject derived-interval writes on this path (legacy rows stay stored). */
+  baseOnly?: boolean;
 }
 
 export interface UpsertCandlesResult {
@@ -19,6 +37,14 @@ export interface UpsertCandlesResult {
   unchanged: number;
   conflicts: number;
   refreshed: number;
+  /** Provisional rows replaced by a final REST row (finalize path only). */
+  finalized: number;
+  /** Candles refused because they were provisional (never persisted). */
+  rejectedProvisional: number;
+  /** Candles refused because the path only accepts base intervals. */
+  rejectedDerived: number;
+  /** Candles refused by structural OHLCV validation (finalize path only). */
+  rejectedInvalid: number;
 }
 
 function sameValues(a: HistoricalCandle, b: HistoricalCandle): boolean {
@@ -38,7 +64,9 @@ function toRow(c: HistoricalCandle) {
     volume: c.volume,
     oi: c.oi,
     provider: c.provider,
-    provenanceJson: JSON.stringify(c.provenance),
+    // P2 provenance compaction: lossless short-key encoding; legacy full JSON
+    // rows remain readable through parseCandleProvenance.
+    provenanceJson: compactProvenanceJson(c.provenance),
     receivedAt: new Date(c.receivedAtMs).toISOString()
   };
 }
@@ -80,11 +108,17 @@ export class CandleRepository {
   upsertCandles(candles: HistoricalCandle[], options: UpsertCandlesOptions = {}): UpsertCandlesResult {
     const ownTransaction = !this.inTransaction;
     if (ownTransaction) this.guard?.assertWritable("I"); // G0-C #21/#22: before BEGIN IMMEDIATE
-    const result: UpsertCandlesResult = { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 };
+    const result: UpsertCandlesResult = {
+      inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0,
+      finalized: 0, rejectedProvisional: 0, rejectedDerived: 0, rejectedInvalid: 0
+    };
     if (candles.length === 0) return result;
     if (ownTransaction) this.sqlite.exec("BEGIN IMMEDIATE");
     try {
       for (const candle of candles) {
+        // P2: a forming/partial bucket is an in-memory preview, never durable history.
+        if (candle.provisional === true) { result.rejectedProvisional++; continue; }
+        if (options.baseOnly && isDerivedCandleInterval(candle.interval)) { result.rejectedDerived++; continue; }
         const existing = this.db.select().from(historicalCandles).where(
           and(
             eq(historicalCandles.canonicalId, candle.canonicalId),
@@ -93,6 +127,15 @@ export class CandleRepository {
           )
         ).get();
         if (!existing) {
+          // P2 storage invariant (same policy as classifyCandleFinalization):
+          // only a final REST observation becomes durable base history. This is
+          // enforced on every insert path, not just `finalize`, and legacy
+          // derived intervals keep their previous import behaviour.
+          if (isBaseCandleInterval(candle.interval) && !isFinalCandleProvenance(candle.provenance)) {
+            result.rejectedProvisional++;
+            continue;
+          }
+          if (options.finalize && !isStructurallyValidCandle(candle)) { result.rejectedInvalid++; continue; }
           this.db.insert(historicalCandles).values(toRow(candle)).run();
           result.inserted++;
           continue;
@@ -104,7 +147,7 @@ export class CandleRepository {
           open: existing.open, high: existing.high, low: existing.low, close: existing.close,
           volume: existing.volume, oi: existing.oi,
           provider: existing.provider as HistoricalCandle["provider"],
-          provenance: JSON.parse(existing.provenanceJson) as HistoricalCandle["provenance"],
+          provenance: parseCandleProvenance(existing.provenanceJson),
           receivedAtMs: Date.parse(existing.receivedAt)
         };
         if (sameValues(existingCandle, candle)) {
@@ -120,6 +163,28 @@ export class CandleRepository {
             )
           ).run();
           result.refreshed++;
+          continue;
+        }
+        // P2 finalization: ONLY a final REST observation from the SAME provider
+        // may replace a provisional row. A different final row (same or other
+        // provider) is a discrepancy: keep the original, record the note.
+        if (
+          options.finalize &&
+          isFinalCandleProvenance(candle.provenance) &&
+          isProvisionalCandleProvenance(existingCandle.provenance) &&
+          existingCandle.provider === candle.provider &&
+          candle.receivedAtMs >= existingCandle.receivedAtMs
+        ) {
+          // Validated replacement only: a malformed final row never overwrites.
+          if (!isStructurallyValidCandle(candle)) { result.rejectedInvalid++; continue; }
+          this.db.update(historicalCandles).set(toRow(candle)).where(
+            and(
+              eq(historicalCandles.canonicalId, candle.canonicalId),
+              eq(historicalCandles.interval, candle.interval),
+              eq(historicalCandles.tsMs, candle.tsMs)
+            )
+          ).run();
+          result.finalized++;
           continue;
         }
         // Conflicting value from another provider (or a late response) — record, do not overwrite.
@@ -138,10 +203,15 @@ export class CandleRepository {
     const now = new Date().toISOString();
     const reasonJson = JSON.stringify({
       storedProvider: stored.provider,
+      storedSource: stored.provenance.source,
+      storedReceivedAtMs: stored.receivedAtMs,
       stored: { open: stored.open, high: stored.high, low: stored.low, close: stored.close, volume: stored.volume, oi: stored.oi },
       competingProvider: incoming.provider,
+      competingSource: incoming.provenance.source,
+      competingReceivedAtMs: incoming.receivedAtMs,
       competing: { open: incoming.open, high: incoming.high, low: incoming.low, close: incoming.close, volume: incoming.volume, oi: incoming.oi },
-      tsMs: incoming.tsMs
+      tsMs: incoming.tsMs,
+      resolution: "KEPT_ORIGINAL_FOR_OWNER_REPAIR"
     });
     const key = {
       canonicalId: incoming.canonicalId,
@@ -193,9 +263,39 @@ export class CandleRepository {
       open: r.open, high: r.high, low: r.low, close: r.close,
       volume: r.volume, oi: r.oi,
       provider: r.provider as HistoricalCandle["provider"],
-      provenance: JSON.parse(r.provenanceJson) as HistoricalCandle["provenance"],
+      provenance: parseCandleProvenance(r.provenanceJson),
       receivedAtMs: Date.parse(r.receivedAt)
     }));
+  }
+
+  /**
+   * Keyset page of stored candle starts for one instrument/interval, ordered
+   * ascending. This is the streaming primitive behind gap-aware coverage:
+   * callers walk a bounded range in pages (primary-key range scan) instead of
+   * materializing the whole range.
+   */
+  getCandleTimestampsPage(
+    canonicalId: string,
+    interval: HistoricalCandle["interval"],
+    fromMs: number,
+    toMs: number,
+    afterTsMs: number | null,
+    limit = 5000
+  ): number[] {
+    const bounded = Math.max(1, Math.min(limit, 20000));
+    const conditions = [
+      eq(historicalCandles.canonicalId, canonicalId),
+      eq(historicalCandles.interval, interval),
+      gte(historicalCandles.tsMs, fromMs),
+      lte(historicalCandles.tsMs, toMs)
+    ];
+    if (afterTsMs !== null) conditions.push(gt(historicalCandles.tsMs, afterTsMs));
+    return this.db.select({ tsMs: historicalCandles.tsMs }).from(historicalCandles)
+      .where(and(...conditions))
+      .orderBy(asc(historicalCandles.tsMs))
+      .limit(bounded)
+      .all()
+      .map((r) => r.tsMs);
   }
 
   /** Covered timestamps are derived from actual stored rows — never a fictional coverage claim. */
@@ -281,6 +381,33 @@ export class CandleRepository {
       );
       deleted += result.changes;
       if (result.changes < limit) break;
+    }
+    return deleted;
+  }
+
+  /**
+   * P2 retention-aware cleanup. Deletes only intervals with an explicit
+   * retention window (1m by default); `1D` is retained indefinitely and legacy
+   * derived-interval rows are never deleted here (separate owner-approved
+   * export/archive/delete). Bounded batches, same as cleanupCandles.
+   */
+  cleanupBaseCandles(cutoffsByInterval: Partial<Record<HistoricalCandle["interval"], number>>, batchLimit = 1000): number {
+    this.guard?.assertWritable("I");
+    const limit = Math.max(1, Math.min(batchLimit, 10000));
+    let deleted = 0;
+    for (const [interval, cutoffMs] of Object.entries(cutoffsByInterval)) {
+      if (cutoffMs === undefined || !Number.isFinite(cutoffMs)) continue;
+      while (true) {
+        const result = this.sqlite.run(
+          `DELETE FROM historical_candles WHERE rowid IN (
+             SELECT rowid FROM historical_candles
+             WHERE interval = ? AND ts_ms <= ? LIMIT ?
+           )`,
+          [interval, cutoffMs, limit]
+        );
+        deleted += result.changes;
+        if (result.changes < limit) break;
+      }
     }
     return deleted;
   }

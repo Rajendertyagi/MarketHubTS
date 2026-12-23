@@ -1,7 +1,7 @@
 import type {
   CandleRangeRequest, HistoricalCandle, ProviderId
 } from "@markethub/contracts";
-import { istDateString } from "@markethub/contracts";
+import { istDateString, istDayStartMs } from "@markethub/contracts";
 import {
   fetchWithTimeout, fetchWithRetry, normalizeCandleStartMs, parseRetryAfter, sanitizeError,
   type FetchLike, type HistoricalProvider, type HistoricalFetchOutcome
@@ -218,11 +218,46 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
       throwIfAborted();
       const chunkBlocked = this.cooldown.notBeforeMs !== null && this.now() < this.cooldown.notBeforeMs;
       if (chunkBlocked) throw new Error("UPSTOX_HISTORICAL_COOLDOWN");
+      // Current-session requests (the chunk starts inside today's IST session
+      // and the session is still running) use the documented intraday V3
+      // endpoint; completed dates always use historical V3.
+      if (this.useIntradayEndpoint(request, chunk)) {
+        chunkCandles.push(await this.fetchIntradayChunk(request, chunk.fromMs, chunk.toMs, native, mapped!, options.signal));
+        continue;
+      }
       const candles = await this.fetchSingleChunk(request, chunk.fromMs, chunk.toMs, native, expiredToken, mapped, options.signal);
       chunkCandles.push(candles);
     }
 
     return { candles: mergeDedupCandles(chunkCandles) };
+  }
+
+  /**
+   * Intraday V3 is for the CURRENT session only (official docs): the chunk must
+   * start on today's IST date, within the session, and the session must still be
+   * running. Daily and expired requests never use it, and a historical range
+   * that merely extends into today keeps historical V3.
+   */
+  private useIntradayEndpoint(request: CandleRangeRequest, chunk: { fromMs: number; toMs: number }): boolean {
+    if (request.expired) return false;
+    if (request.interval === "1D" || request.interval === "1W" || request.interval === "1M") return false;
+    const nowMs = this.now();
+    const todayStart = istDayStartMs(nowMs);
+    if (chunk.fromMs < todayStart || chunk.fromMs > nowMs) return false;
+    const sessionEndMs = todayStart + (request.sessionEndMinutes ?? 930) * 60_000;
+    return nowMs < sessionEndMs;
+  }
+
+  private async fetchIntradayChunk(
+    request: CandleRangeRequest,
+    fromMs: number,
+    toMs: number,
+    native: string,
+    mapped: { unit: string; value: string },
+    signal?: AbortSignal
+  ): Promise<HistoricalCandle[]> {
+    const url = `${API_BASE}/v3/historical-candle/intraday/${encodeURIComponent(native)}/${mapped.unit}/${mapped.value}`;
+    return this.requestCandles(url, request, fromMs, toMs, signal);
   }
 
   private async fetchSingleChunk(
@@ -239,7 +274,17 @@ export class UpstoxHistoricalAdapter implements HistoricalProvider {
     const url = request.expired
       ? `${API_BASE}/v2/expired-instruments/historical-candle/${encodeURIComponent(native)}/${expiredToken}/${to}/${from}`
       : `${API_BASE}/v3/historical-candle/${encodeURIComponent(native)}/${mapped!.unit}/${mapped!.value}/${to}/${from}`;
+    return this.requestCandles(url, request, fromMs, toMs, signal);
+  }
 
+  /** Shared request/response handling for every historical endpoint family. */
+  private async requestCandles(
+    url: string,
+    request: CandleRangeRequest,
+    fromMs: number,
+    toMs: number,
+    signal?: AbortSignal
+  ): Promise<HistoricalCandle[]> {
     const response = await fetchWithRetry(
       (u, init, t) => this.fetchImpl(u, init, t),
       url,

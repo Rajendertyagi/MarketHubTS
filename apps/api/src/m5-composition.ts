@@ -157,6 +157,10 @@ export interface M5ServiceConstructionOptions {
   catalog?: CatalogRepository;
   /** WebUI-owned default routing for historical requests without an explicit mode. */
   defaultRouting?: () => { mode: import("@markethub/contracts").RoutingMode; provider: import("@markethub/contracts").ProviderId | null };
+  /** P2 session calendar for session-aligned aggregation and coverage verification. */
+  calendar?: import("@markethub/market-core").HistoricalCalendarSource;
+  /** P2 in-memory live quote source for provisional previews. */
+  live?: import("@markethub/market-core").LivePreviewSource;
 }
 
 /**
@@ -176,7 +180,9 @@ export function createM5Services(options: M5ServiceConstructionOptions): {
       ...(options.catalog ? { catalog: options.catalog } : {}),
       ...(options.writeGuard ? { writeGuard: options.writeGuard } : {}),
       ...(options.now ? { now: options.now } : {}),
-      ...(options.defaultRouting ? { defaultRouting: options.defaultRouting } : {})
+      ...(options.defaultRouting ? { defaultRouting: options.defaultRouting } : {}),
+      ...(options.calendar ? { calendar: options.calendar } : {}),
+      ...(options.live ? { live: options.live } : {})
     }),
     snapshotService: new OptionChainSnapshotService({
       snapshots: options.snapshots,

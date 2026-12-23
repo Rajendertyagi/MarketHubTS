@@ -1,6 +1,7 @@
 import {
   healthStatusSchema, providerStatusMapSchema, liveSnapshotSchema, historicalCandleSchema,
-  candleGapSchema, candleRangeNoteSchema, optionChainSnapshotSchema,
+  candleGapSchema, candleCoverageReportSchema, candleRangeNoteSchema, optionChainSnapshotSchema,
+  candleAggregationResultSchema, gapFillResultSchema, provisionalPreviewSchema,
   mcpActivityStartResultSchema, mcpActivityCompleteResultSchema, sanitizeSensitiveText
 } from "@markethub/contracts";
 import type { McpServices } from "@markethub/mcp-core";
@@ -157,8 +158,11 @@ export function createStdioServices(apiBase: string): McpServices {
         if (!res.ok) return { ok: false, error: { category: res.status === 400 ? "validation" : "unavailable", message: sanitizeMessage(json?.message, `status ${res.status}`) } };
         const gaps = zArray(json?.gaps, candleGapSchema);
         const notes = zArray(json?.unavailableNotes, candleRangeNoteSchema);
-        return gaps.ok && notes.ok
-          ? { ok: true, value: { gaps: gaps.value, unavailableNotes: notes.value } }
+        // Coverage metadata is nullable: absent or null means no report was produced
+        // for this request. A present-but-malformed report is rejected, never coerced.
+        const coverage = candleCoverageReportSchema.nullable().safeParse(json?.coverage ?? null);
+        return gaps.ok && notes.ok && coverage.success
+          ? { ok: true, value: { gaps: gaps.value, unavailableNotes: notes.value, coverage: coverage.data } }
           : { ok: false, error: { category: "unavailable", message: "Invalid coverage response" } };
       } catch (error) {
         return { ok: false, error: { category: "unavailable", message: error instanceof Error ? error.message : String(error) } };
@@ -178,6 +182,49 @@ export function createStdioServices(apiBase: string): McpServices {
           return { ok: false, error: { category: "unavailable", message: "Invalid historical fetch response" } };
         }
         return { ok: true, value: { candles: candles.value, gaps: gaps.value, unavailable: json.unavailable, conflicts: json.conflicts, providersTried: json.providersTried } };
+      } catch (error) {
+        return { ok: false, error: { category: "unavailable", message: error instanceof Error ? error.message : String(error) } };
+      }
+    },
+    getDerivedCandles: async (req) => {
+      try {
+        const params = new URLSearchParams({
+          canonicalId: req.canonicalId, interval: req.interval, from: String(req.fromMs), to: String(req.toMs)
+        });
+        const res = await fetch(`${apiBase}/api/historical/derived?${params}`);
+        const json = await res.json();
+        if (!res.ok) return { ok: false, error: { category: res.status === 400 ? "validation" : "unavailable", message: sanitizeMessage(json?.message, `status ${res.status}`) } };
+        const parsed = candleAggregationResultSchema.safeParse(json);
+        return parsed.success ? { ok: true, value: parsed.data } : { ok: false, error: { category: "unavailable", message: "Invalid derived-candles response" } };
+      } catch (error) {
+        return { ok: false, error: { category: "unavailable", message: error instanceof Error ? error.message : String(error) } };
+      }
+    },
+    getProvisionalPreview: async (req) => {
+      try {
+        const params = new URLSearchParams({ canonicalId: req.canonicalId, interval: req.interval });
+        const res = await fetch(`${apiBase}/api/historical/preview?${params}`);
+        const json = await res.json();
+        if (!res.ok) return { ok: false, error: { category: res.status === 400 ? "validation" : "unavailable", message: sanitizeMessage(json?.message, `status ${res.status}`) } };
+        const parsed = provisionalPreviewSchema.safeParse(json);
+        return parsed.success ? { ok: true, value: parsed.data } : { ok: false, error: { category: "unavailable", message: "Invalid preview response" } };
+      } catch (error) {
+        return { ok: false, error: { category: "unavailable", message: error instanceof Error ? error.message : String(error) } };
+      }
+    },
+    fillHistoricalGaps: async (req) => {
+      try {
+        const res = await fetch(`${apiBase}/api/historical/gap-fill`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            canonicalId: req.canonicalId, interval: req.interval, fromMs: req.fromMs, toMs: req.toMs,
+            ...(req.maxChunks !== undefined ? { maxChunks: req.maxChunks } : {})
+          })
+        });
+        const json = await res.json();
+        if (!res.ok) return { ok: false, error: { category: res.status === 400 ? "validation" : "unavailable", message: sanitizeMessage(json?.message, `status ${res.status}`) } };
+        const parsed = gapFillResultSchema.safeParse(json);
+        return parsed.success ? { ok: true, value: parsed.data } : { ok: false, error: { category: "unavailable", message: "Invalid gap-fill response" } };
       } catch (error) {
         return { ok: false, error: { category: "unavailable", message: error instanceof Error ? error.message : String(error) } };
       }

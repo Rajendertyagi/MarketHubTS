@@ -2,9 +2,12 @@ import type { Hono } from "hono";
 import {
   apiErrorSchema,
   backfillRequestSchema,
+  candleAggregationResultSchema,
   candleGapSchema,
   candleRangeNoteSchema,
   candleRangeRequestSchema,
+  gapFillRequestSchema,
+  gapFillResultSchema,
   historicalCandleSchema,
   historicalRoutingSettingsSchema,
   historicalSchedulerBudgetResetSchema,
@@ -20,6 +23,7 @@ import {
   marketSessionSchema,
   parseHistoricalRoutingSettings,
   parseHistoricalSchedule,
+  provisionalPreviewSchema,
   retentionCleanupResultSchema,
   retentionSettingsSchema,
   retentionSettingsViewSchema,
@@ -31,6 +35,7 @@ import {
 } from "@markethub/contracts";
 import type { CatalogRepository, HistoricalCandleService, MarketSessionCalendar } from "@markethub/market-core";
 import {
+  baseRetentionCutoffs,
   parseRateGateState,
   previewBackfill,
   rateGateLimitsFor,
@@ -91,7 +96,13 @@ export function applyRetentionCleanup(
   return {
     ran: true,
     reason: null,
-    candlesDeleted: candleDays !== undefined ? candles.cleanupCandles(current - candleDays * DAY_MS) : 0,
+    // P2: base-aware cleanup when the repository supports it (1m capped at
+    // 365 days, 1D retained indefinitely, legacy derived rows untouched).
+    candlesDeleted: candleDays !== undefined
+      ? typeof candles.cleanupBaseCandles === "function"
+        ? candles.cleanupBaseCandles(baseRetentionCutoffs(current, candleDays))
+        : candles.cleanupCandles(current - candleDays * DAY_MS)
+      : 0,
     snapshotsDeleted: snapshotDays !== undefined ? snapshots.cleanupSnapshots(current - snapshotDays * DAY_MS) : 0,
     activitiesDeleted: activityDays !== undefined && activities ? activities.cleanupActivities(current - activityDays * DAY_MS) : 0
   };
@@ -163,7 +174,47 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     const status = deps.service.getCoverageStatus(request);
     const gaps = status.gaps.map((gap) => candleGapSchema.parse(gap));
     const unavailableNotes = status.unavailableNotes.map((note) => candleRangeNoteSchema.parse(note));
-    return c.json({ gaps, basis: gaps[0]?.basis ?? null, confirmed: false, unavailableNotes });
+    // P2 coverage metadata (calendar-backed expectation vs stored rows).
+    const coverage = deps.service.getLastCoverageReport();
+    return c.json({ gaps, basis: gaps[0]?.basis ?? null, confirmed: false, unavailableNotes, coverage });
+  });
+
+  // P2 derived-interval read: aggregates base intervals only. Legacy stored
+  // 5m+ rows are never consulted or mixed in by this surface.
+  app.get("/api/historical/derived", (c) => {
+    const request = parseRange(c);
+    if (!request) return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "canonicalId, interval, from and to are required" }), 400);
+    return c.json(candleAggregationResultSchema.parse(deps.service.getDerivedCandles(request)));
+  });
+
+  // P2 provisional preview from in-memory live values. Never persisted.
+  app.get("/api/historical/preview", (c) => {
+    const canonicalId = c.req.query("canonicalId");
+    const interval = c.req.query("interval");
+    const parsed = candleRangeRequestSchema.safeParse({ canonicalId, interval, fromMs: 0, toMs: 0 });
+    if (!parsed.success) return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "canonicalId and interval are required" }), 400);
+    return c.json(provisionalPreviewSchema.parse(deps.service.getProvisionalPreview(parsed.data as CandleRangeRequest)));
+  });
+
+  // P2 on-demand gap-fill: fetches only ranges missing from stored rows +
+  // authoritative notes + calendar. Each committed chunk is durable before the
+  // next provider call (no network I/O inside a SQLite transaction).
+  app.post("/api/historical/gap-fill", async (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Gap fill is local-owner only" }), 403);
+    }
+    const parsed = gapFillRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Invalid gap-fill request" }), 400);
+    const { maxChunks, ...request } = parsed.data;
+    try {
+      const result = await deps.service.fillGaps(request as CandleRangeRequest, maxChunks !== undefined ? { maxChunks } : {});
+      return c.json(gapFillResultSchema.parse(result));
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === "CATALOG_WRITE_BUSY") {
+        return c.json(apiErrorSchema.parse({ error: "CATALOG_WRITE_BUSY", message: "Catalog refresh owns the database write lock; retry shortly" }), 503);
+      }
+      throw error;
+    }
   });
 
   // On-demand fetch. Live historical providers are wired under the WP 4B-3

@@ -17,7 +17,7 @@ function candle(tsMs: number, close: number, provider: ProviderId = "UPSTOX"): H
   return {
     canonicalId: CANON, interval: "1D", tsMs, open: close - 1, high: close + 1, low: close - 2, close,
     volume: 100, oi: null, provider,
-    provenance: { source: "provider-feed", provider, receivedAt: new Date(tsMs).toISOString() },
+    provenance: { source: "provider-rest", provider, receivedAt: new Date(tsMs).toISOString() },
     receivedAtMs: tsMs
   };
 }

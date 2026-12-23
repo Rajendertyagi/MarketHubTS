@@ -5,6 +5,7 @@ import {
   HISTORICAL_SESSION_SCHEDULER_ENABLED_KEY,
   istDateString,
   parseHistoricalRoutingSettings,
+  type OhlcIntervalRecord,
   type ProviderId
 } from "@markethub/contracts";
 import { loadConfig, providerConfigFromAppConfig, redactConfigForLog } from "@markethub/config";
@@ -553,7 +554,8 @@ async function main() {
         openMinutes: decision.openMinutes,
         endMinutes: decision.endMinutes,
         special: decision.special,
-        source: decision.source
+        source: decision.source,
+        windows: decision.windows
       };
     },
     refreshForDate: ({ sessionDate }) => marketCalendar.refreshForDate({ sessionDate })
@@ -575,6 +577,21 @@ async function main() {
     optionChainProviders: restProviders.optionChain,
     catalog,
     writeGuard: writeCoordinator ?? undefined,
+    calendar: marketCalendar,
+    live: {
+      getSelectedQuote: (canonicalId: string) => {
+        const selected = service.getSelectedComponent(canonicalId, "quote");
+        if (!selected || selected.provider === null) return null;
+        const value = selected.value as { ohlc?: OhlcIntervalRecord[] } | null;
+        const derivatives = service.getSelectedComponent(canonicalId, "derivatives")?.value as { oi?: number } | null;
+        return {
+          provider: selected.provider,
+          receivedAtMs: selected.observation?.receivedAtMs ?? Date.now(),
+          ohlc: value?.ohlc ?? [],
+          ...(derivatives?.oi !== undefined ? { oi: derivatives.oi } : {})
+        };
+      }
+    },
     defaultRouting: () => {
       const routing = parseHistoricalRoutingSettings(appSettings.getMeta(HISTORICAL_ROUTING_SETTINGS_KEY));
       return { mode: routing.mode, provider: routing.provider };

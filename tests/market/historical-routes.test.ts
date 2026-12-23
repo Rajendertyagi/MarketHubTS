@@ -17,28 +17,36 @@ import {
 } from "../../packages/contracts/src/index";
 import { createApp } from "../../apps/api/src/app";
 import { applyRetentionCleanup } from "../../apps/api/src/historical-routes";
+import { createHttpMcpServices } from "../../apps/api/src/mcp-services";
 import { createLogger } from "../../apps/api/src/lib/logger";
+import { HistoricalCandleService, type HistoricalCalendarSource } from "../../packages/market-core/src/index";
 import { closeDatabaseHandle, removeTempDir } from "../helpers/fs-cleanup";
 
 const CANON = "v1|NSE|EQ|EQ|CODE:SBIN";
 const FROM = Date.parse("2025-12-31T18:30:00Z"); // IST 2026-01-01 00:00 — canonical daily start
 const TO = Date.parse("2026-01-31T00:00:00Z");
 
-function harness() {
+function harness(options: { calendar?: HistoricalCalendarSource } = {}) {
   resetConfigCache();
   const dir = mkdtempSync(join(tmpdir(), "mh-hist-routes-"));
   const dbPath = join(dir, "test.sqlite");
   const config = loadConfig({ env: { MARKETHUB_ENV: "test", MARKETHUB_DB_PATH: dbPath, MARKETHUB_PORT: "3999" } });
   const db = openDatabase({ dbPath });
   runMigrations(db.db, { migrationsFolder: defaultMigrationsFolder, sqlite: db.sqlite });
-  const app = createApp({ config, db, logger: createLogger("error"), startedAt: Date.now() });
   const localEnv = { requestIP: () => ({ address: "127.0.0.1" }) };
   const remoteEnv = { requestIP: () => ({ address: "8.8.8.8" }) };
   const candles = new CandleRepository(db.db, db.sqlite);
   const snapshots = new SnapshotRepository(db.db, db.sqlite);
   const settings = new AppSettings(db.db);
+  // One service instance shared by the REST routes and the MCP adapter, exactly
+  // as the application composition shares it, so parity tests compare the same source.
+  const historicalService = new HistoricalCandleService({
+    candles, settings, providers: [],
+    ...(options.calendar ? { calendar: options.calendar } : {})
+  });
+  const app = createApp({ config, db, logger: createLogger("error"), startedAt: Date.now(), historicalService });
   const cleanup = () => { closeDatabaseHandle(db); removeTempDir(dir); };
-  return { app, localEnv, remoteEnv, db, candles, snapshots, settings, cleanup };
+  return { app, localEnv, remoteEnv, db, candles, snapshots, settings, historicalService, cleanup };
 }
 
 type Harness = ReturnType<typeof harness>;
@@ -71,7 +79,7 @@ function seedCandle(tsMs: number): HistoricalCandle {
   return {
     canonicalId: CANON, interval: "1D", tsMs, open: 10, high: 12, low: 9, close: 11,
     volume: 100, oi: null, provider: "UPSTOX",
-    provenance: { source: "provider-feed", provider: "UPSTOX", receivedAt: "2026-01-01T00:00:00.000Z" },
+    provenance: { source: "provider-rest", provider: "UPSTOX", receivedAt: "2026-01-01T00:00:00.000Z" },
     receivedAtMs: tsMs
   };
 }
@@ -130,6 +138,53 @@ describe("M5 historical/snapshot API routes", () => {
     } finally { h.cleanup(); }
   });
 
+  test("P2 derived, preview and gap-fill surfaces", async () => {
+    const h = harness();
+    try {
+      const day = Date.parse("2026-01-05T09:15:00+05:30");
+      // Legacy stored 5m row that canonical derived reads must never serve.
+      h.candles.upsertCandles([{
+        ...seedCandle(day), interval: "5m", open: 998, high: 1000, low: 997, close: 999
+      }]);
+      for (let i = 0; i < 5; i++) {
+        h.candles.upsertCandles([{
+          ...seedCandle(day + i * 60_000), interval: "1m",
+          open: 100, high: 101 + i, low: 99, close: 100 + i
+        }]);
+      }
+      const range = `canonicalId=${encodeURIComponent(CANON)}&interval=5m&from=${day}&to=${day + 4 * 60_000}`;
+      const candles = await json(await h.app.request(`/api/historical/candles?${range}`, {}, h.localEnv));
+      expect(candles.candles.length).toBe(1);
+      expect(candles.candles[0].close).toBe(104);
+      expect(candles.candles.some((c: any) => c.close === 999)).toBe(false);
+
+      const derived = await json(await h.app.request(`/api/historical/derived?${range}`, {}, h.localEnv));
+      expect(derived.targetInterval).toBe("5m");
+      expect(derived.sourceInterval).toBe("1m");
+      expect(derived.candles.length).toBe(1);
+
+      const preview = await json(await h.app.request(
+        `/api/historical/preview?canonicalId=${encodeURIComponent(CANON)}&interval=1m`, {}, h.localEnv
+      ));
+      expect(preview.candle).toBeNull(); // no live observation in this composition
+      expect(typeof preview.reason).toBe("string");
+
+      const remote = await h.app.request("/api/historical/gap-fill", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ canonicalId: CANON, interval: "1m", fromMs: day, toMs: day + 60_000 })
+      }, h.remoteEnv);
+      expect(remote.status).toBe(403);
+
+      const local = await json(await h.app.request("/api/historical/gap-fill", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ canonicalId: CANON, interval: "1m", fromMs: day, toMs: day + 60_000 })
+      }, h.localEnv));
+      // No session calendar in this composition: fail closed, fetch nothing.
+      expect(local.status).toBe("UNAVAILABLE");
+      expect(local.reason).toContain("calendar unavailable");
+    } finally { h.cleanup(); }
+  });
+
   test("coverage reports authoritative unavailable periods alongside gaps", async () => {
     const h = harness();
     try {
@@ -147,6 +202,39 @@ describe("M5 historical/snapshot API routes", () => {
       expect(body.unavailableNotes.length).toBe(1);
       expect(body.unavailableNotes[0].reasonCode).toBe("NO_DATA");
       expect(body.unavailableNotes[0].provider).toBe("FYERS");
+    } finally { h.cleanup(); }
+  });
+
+  test("MCP coverage exposes the same payload fields as the REST coverage route", async () => {
+    // Weekday sessions are OPEN so the request produces a calendar-backed report.
+    const calendar: HistoricalCalendarSource = {
+      getSession: ({ sessionDate }) => {
+        const weekday = new Date(`${sessionDate}T00:00:00Z`).getUTCDay();
+        return weekday === 0 || weekday === 6
+          ? { state: "CLOSED", windows: [] }
+          : { state: "OPEN", windows: [{ openMinutes: 9 * 60 + 15, endMinutes: 15 * 60 + 30 }] };
+      }
+    };
+    const h = harness({ calendar });
+    try {
+      const request = { canonicalId: CANON, interval: "1D" as const, fromMs: FROM, toMs: TO };
+      const rest = await json(await h.app.request(
+        `/api/historical/coverage?canonicalId=${encodeURIComponent(CANON)}&interval=1D&from=${FROM}&to=${TO}`, {}, h.localEnv
+      ));
+      const mcpServices = createHttpMcpServices(
+        { version: "0.1.0" } as never, {} as never, {} as never, {} as never, {} as never, {} as never,
+        h.historicalService, {} as never, {} as never
+      );
+      const mcp = await mcpServices.getCoverage(request);
+      expect(mcp.ok).toBe(true);
+      if (!mcp.ok) return;
+
+      // The MCP result carries the same bounded metadata as REST, not a parallel interpretation.
+      expect(Object.keys(mcp.value).sort()).toEqual(["coverage", "gaps", "unavailableNotes"]);
+      expect(mcp.value.gaps).toEqual(rest.gaps);
+      expect(mcp.value.unavailableNotes).toEqual(rest.unavailableNotes);
+      expect(rest.coverage).not.toBeNull();
+      expect(mcp.value.coverage).toEqual(rest.coverage);
     } finally { h.cleanup(); }
   });
 
@@ -329,7 +417,7 @@ describe("M5 historical/snapshot API routes", () => {
           candles: [{
             canonicalId: req.canonicalId, interval: req.interval, tsMs: FROM, open: 1, high: 2, low: 0.5, close: 1.5,
             volume: 10, oi: null, provider: "UPSTOX",
-            provenance: { source: "provider-feed", provider: "UPSTOX", receivedAt: "2026-01-01T00:00:00.000Z" },
+            provenance: { source: "provider-rest", provider: "UPSTOX", receivedAt: "2026-01-01T00:00:00.000Z" },
             receivedAtMs: FROM
           }]
         };

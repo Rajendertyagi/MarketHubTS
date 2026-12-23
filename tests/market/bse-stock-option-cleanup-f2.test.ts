@@ -452,7 +452,7 @@ describe("F2 search visibility (MCP schema + tool handler + STDIO + WebUI)", () 
       getProviderStatus: async () => unavailable as never,
       getLiveSnapshot: async () => unavailable as never,
       getCachedCandles: async () => ({ ok: true, value: { candles: [] } }),
-      getCoverage: async () => ({ ok: true, value: { gaps: [], unavailableNotes: [] } }),
+      getCoverage: async () => ({ ok: true, value: { gaps: [], unavailableNotes: [], coverage: null } }),
       fetchHistorical: async () => unavailable as never,
       listSnapshots: async () => ({ ok: true, value: { snapshots: [] } }),
       listSnapshotsPage: async () => ({ ok: true, value: { snapshots: [], nextCursor: null } }),

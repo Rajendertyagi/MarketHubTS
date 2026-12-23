@@ -181,6 +181,7 @@ describe("M6-B2 STDIO adapter", () => {
 /** Fake injected services that record calls, for direct HTTP-adapter verification. */
 function fakeDeps() {
   const calls: string[] = [];
+  let lastCoverageReport: unknown = null;
   const auth = {
     UPSTOX: { id: "UPSTOX", enabled: true, authState: "AUTHENTICATED", streamingState: "STREAMING", validatedAt: null, expiresAt: null, expiryKnown: false, capabilities: [], limits: [], restrictions: [], error: null, lastErrorAt: null },
     FYERS: { id: "FYERS", enabled: true, authState: "NOT_CONFIGURED", streamingState: "NOT_STARTED", validatedAt: null, expiresAt: null, expiryKnown: false, capabilities: [], limits: [], restrictions: [], error: null, lastErrorAt: null }
@@ -197,6 +198,7 @@ function fakeDeps() {
   const historicalService = {
     getCached: (req: { canonicalId: string }) => { calls.push(`getCached:${req.canonicalId}`); return []; },
     getCoverageStatus: (req: { canonicalId: string }) => { calls.push(`getCoverage:${req.canonicalId}`); return { gaps: [], unavailableNotes: [] }; },
+    getLastCoverageReport: () => lastCoverageReport,
     fetchOnDemand: async (req: { canonicalId: string }) => { calls.push(`fetchOnDemand:${req.canonicalId}`); return { candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }; },
     fetchChunk: async (req: { canonicalId: string }) => { calls.push(`fetchOnDemand:${req.canonicalId}`); return { candles: [], notes: [], unavailable: [], providersTried: [], providerOutcomes: [], authRequired: false, collapsedConflicts: 0 }; },
     persistChunk: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] })
@@ -213,7 +215,11 @@ function fakeDeps() {
     prepareCapture: async (req: { underlyingCanonicalId: string }) => { calls.push(`captureOnDemand:${req.underlyingCanonicalId}`); calls.push(`captureContext:${currentRequestContext() ?? "NONE"}`); return { snapshot: null, error: "no provider available" }; },
     storeCapture: (snapshot: unknown) => ({ snapshot, error: null })
   } as never;
-  return { services: createHttpMcpServices(config, db, catalog, hub, registry, service, historicalService, snapshotService, {} as never), calls, auth };
+  return {
+    services: createHttpMcpServices(config, db, catalog, hub, registry, service, historicalService, snapshotService, {} as never),
+    calls, auth,
+    setLastCoverageReport: (report: unknown) => { lastCoverageReport = report; }
+  };
 }
 
 describe("M6-B2 HTTP adapter (direct factory)", () => {
@@ -235,6 +241,31 @@ describe("M6-B2 HTTP adapter (direct factory)", () => {
     expect(calls).toContain(`captureOnDemand:${A}`);
     // A live user capture must run as INTERACTIVE, not as scheduled traffic.
     expect(calls).toContain("captureContext:INTERACTIVE");
+  });
+
+  test("getCoverage includes the latest coverage report, null when absent, and rejects malformed metadata", async () => {
+    const { services, setLastCoverageReport } = fakeDeps();
+    const request = { canonicalId: A, interval: "1D" as const, fromMs: 1, toMs: 2 };
+
+    const absent = await services.getCoverage(request);
+    expect(absent.ok).toBe(true);
+    if (absent.ok) expect(absent.value.coverage).toBeNull();
+
+    const report = {
+      canonicalId: A, interval: "1D", fromMs: 1, toMs: 2, basis: "CALENDAR_BACKED",
+      expectedCount: 1, presentCount: 0, unavailableCovered: 0,
+      missing: [{ fromMs: 1, toMs: 2 }], complete: false, truncated: false
+    };
+    setLastCoverageReport(report);
+    const present = await services.getCoverage(request);
+    expect(present.ok).toBe(true);
+    if (present.ok) expect(present.value.coverage).toEqual(report);
+
+    // Never coerced: a report that violates the shared contract fails the read.
+    setLastCoverageReport({ ...report, interval: "not-an-interval" });
+    const malformed = await services.getCoverage(request);
+    expect(malformed.ok).toBe(false);
+    if (!malformed.ok) expect(malformed.error.category).toBe("internal");
   });
 
   test("captureSnapshot returns ok:true with null snapshot (service boundary)", async () => {
@@ -314,7 +345,7 @@ describe("M6-B2 HTTP adapter (direct factory)", () => {
     const services = createHttpMcpServices(
       config, {} as never, {} as never, {} as never, { getStatuses: () => ({}) } as never,
       { getSnapshot: () => ({ revision: 0, capturedAtMs: 0, items: [], connections: [] }), getConnectionStatus: () => ({ state: "NOT_STARTED" }) } as never,
-      { getCached: () => [], getCoverageStatus: () => ({ gaps: [], unavailableNotes: [] }), fetchOnDemand: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }), fetchChunk: async () => ({ candles: [], notes: [], unavailable: [], providersTried: [], providerOutcomes: [], authRequired: false, collapsedConflicts: 0 }), persistChunk: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }) } as never,
+      { getCached: () => [], getCoverageStatus: () => ({ gaps: [], unavailableNotes: [] }), getLastCoverageReport: () => null, fetchOnDemand: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }), fetchChunk: async () => ({ candles: [], notes: [], unavailable: [], providersTried: [], providerOutcomes: [], authRequired: false, collapsedConflicts: 0 }), persistChunk: async () => ({ candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] }) } as never,
       { listSnapshots: () => [], listSnapshotsPage: () => ({ ok: true, snapshots: [], nextCursor: null }), getSnapshot: () => null, captureOnDemand: async () => ({ snapshot: null, error: "x" }), prepareCapture: async () => ({ snapshot: null, error: "x" }), storeCapture: () => ({ snapshot: null, error: "x" }) } as never,
       {} as never, undefined, undefined, onDemand, futuresChain
     );

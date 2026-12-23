@@ -29,6 +29,61 @@ describe("UpstoxHistoricalAdapter", () => {
     expect(candles[0]!.provider).toBe("UPSTOX");
   });
 
+  test("current-session intraday requests use the intraday V3 endpoint; completed dates use historical V3", async () => {
+    const nowInside = Date.parse("2026-01-09T10:00:00+05:30");
+    const from = Date.parse("2026-01-09T09:15:00+05:30");
+    let url = "";
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => nowInside,
+      fetchImpl: async (u) => {
+        url = String(u);
+        return json({ status: "success", data: { candles: [["2026-01-09T09:15:00+05:30", 10, 12, 9, 11, 100, 50]] } });
+      }
+    });
+    const out = await adapter.fetchCandles(request({
+      canonicalId: "v1|NSE|FO|INDEX_OPTION|CODE:NIFTY|EXP:2026-01-15", nativeIdentifier: "NSE_FO|1",
+      interval: "1m", fromMs: from, toMs: nowInside, sessionEndMinutes: 945
+    }));
+    expect(url).toContain("/v3/historical-candle/intraday/NSE_FO%7C1/minutes/1");
+    expect(url).not.toContain("/days/");
+    expect(out.candles.length).toBe(1);
+
+    // After the session close the date is completed: historical V3.
+    url = "";
+    const afterClose = new UpstoxHistoricalAdapter({
+      token: "t", now: () => Date.parse("2026-01-09T16:00:00+05:30"),
+      fetchImpl: async (u) => { url = String(u); return json({ status: "success", data: { candles: [] } }); }
+    });
+    await afterClose.fetchCandles(request({
+      interval: "1m", fromMs: from, toMs: Date.parse("2026-01-09T15:29:00+05:30"), sessionEndMinutes: 945
+    }));
+    expect(url).toContain("/v3/historical-candle/NSE_EQ%7CINE848E01016/minutes/1/");
+    expect(url).not.toContain("/intraday/");
+  });
+
+  test("intraday endpoint is never used for a historical range or a daily request", async () => {
+    const nowInside = Date.parse("2026-01-09T10:00:00+05:30");
+    const urls: string[] = [];
+    const adapter = new UpstoxHistoricalAdapter({
+      token: "t", now: () => nowInside,
+      fetchImpl: async (u) => { urls.push(String(u)); return json({ status: "success", data: { candles: [] } }); }
+    });
+    // Starts yesterday even though it extends into today.
+    await adapter.fetchCandles(request({
+      interval: "1m", fromMs: Date.parse("2026-01-08T09:15:00+05:30"), toMs: nowInside, sessionEndMinutes: 945
+    }));
+    expect(urls.every((u) => !u.includes("/intraday/"))).toBe(true);
+
+    // Daily always uses historical V3 (native daily is never derived from a partial intraday session).
+    urls.length = 0;
+    await adapter.fetchCandles(request({
+      interval: "1D", fromMs: Date.parse("2026-01-09T00:00:00+05:30"), toMs: nowInside
+    }));
+    expect(urls.length).toBe(1);
+    expect(urls[0]).toContain("/v3/historical-candle/");
+    expect(urls[0]).not.toContain("/intraday/");
+  });
+
   test("expired V2 endpoint uses documented interval tokens and is distinct from V3", async () => {
     let url = "";
     const adapter = new UpstoxHistoricalAdapter({

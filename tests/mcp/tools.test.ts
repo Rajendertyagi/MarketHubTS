@@ -2,11 +2,17 @@ import { describe, expect, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMcpServer, TOOL_DESCRIPTORS, type McpServices } from "../../packages/mcp-core/src/index";
-import { healthStatusSchema } from "../../packages/contracts/src/index";
+import { candleCoverageReportSchema, healthStatusSchema } from "../../packages/contracts/src/index";
 
 const HEALTH = healthStatusSchema.parse({
   status: "ok", service: "markethub-api", timestamp: "2026-01-01T00:00:00.000Z",
   version: "0.1.0", checks: { api: "ok", database: "ok" }
+});
+
+const COVERAGE_REPORT = candleCoverageReportSchema.parse({
+  canonicalId: "COVERED", interval: "1D", fromMs: 1, toMs: 2, basis: "CALENDAR_BACKED",
+  expectedCount: 1, presentCount: 0, unavailableCovered: 0,
+  missing: [{ fromMs: 1, toMs: 2 }], complete: false, truncated: false
 });
 
 const SNAPSHOT = {
@@ -31,8 +37,14 @@ const services: McpServices = {
   getProviderStatus: async () => ({ ok: true, value: PROVIDERS as never }),
   getLiveSnapshot: async () => ({ ok: true, value: SNAPSHOT as never }),
   getCachedCandles: async (req) => { calls.push(`cached:${req.canonicalId}:${req.fromMs}:${req.toMs}`); return { ok: true, value: { candles: [] } }; },
-  getCoverage: async (req) => { calls.push(`coverage:${req.canonicalId}`); return { ok: true, value: { gaps: [], unavailableNotes: [] } }; },
+  getCoverage: async (req) => {
+    calls.push(`coverage:${req.canonicalId}`);
+    return { ok: true, value: { gaps: [], unavailableNotes: [], coverage: req.canonicalId === "COVERED" ? COVERAGE_REPORT : null } };
+  },
   fetchHistorical: async (req) => { calls.push(`fetch:${req.canonicalId}:${req.fromMs}:${req.toMs}`); return { ok: true, value: { candles: [], gaps: [], unavailable: [], conflicts: 0, providersTried: [] } }; },
+  getDerivedCandles: async (req) => { calls.push(`derived:${req.canonicalId}:${req.interval}:${req.fromMs}:${req.toMs}`); return { ok: true, value: { candles: [] } as never }; },
+  getProvisionalPreview: async (req) => { calls.push(`preview:${req.canonicalId}:${req.interval}`); return { ok: true, value: { candle: null } as never }; },
+  fillHistoricalGaps: async (req) => { calls.push(`gapfill:${req.canonicalId}:${req.interval}:${req.maxChunks ?? ""}`); return { ok: true, value: { status: "NO_GAPS" } as never }; },
   listSnapshots: async (filter) => { calls.push(`list:${filter.configId ?? ""}`); return { ok: true, value: { snapshots: [] } }; },
   listSnapshotsPage: async (req) => { calls.push(`page:${req.selector.kind}`); return { ok: true, value: { snapshots: [], nextCursor: null } }; },
   getSnapshot: async (id) => id === "missing" ? { ok: false, error: { category: "unavailable", message: "Snapshot not found" } } : { ok: true, value: { id, configId: null, capturedAt: "2026-01-01T00:00:00.000Z", provider: "UPSTOX", envelope: { strikes: [] }, provenance: {} } as never },
@@ -167,6 +179,48 @@ describe("M6-B2 shared tools", () => {
       canonicalId: "A", interval: "1D", from: "2026-01-03T00:00:00Z", to: "2026-01-02T00:00:00Z", mode: "cached"
     } });
     expect(reversed.isError).toBe(true);
+    await client.close(); await handler.close();
+  });
+
+  test("historical_candles coverage mode forwards the coverage report and null", async () => {
+    const { client, handler } = await connect();
+    const args = { interval: "1D", from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z", mode: "coverage" };
+
+    const none = await client.callTool({ name: "historical_candles", arguments: { ...args, canonicalId: "NONE" } });
+    expect(none.isError).not.toBe(true);
+    expect((none.structuredContent as { coverage?: unknown }).coverage).toBeNull();
+
+    const present = await client.callTool({ name: "historical_candles", arguments: { ...args, canonicalId: "COVERED" } });
+    expect(present.isError).not.toBe(true);
+    expect((present.structuredContent as { coverage?: unknown }).coverage).toEqual(COVERAGE_REPORT);
+    await client.close(); await handler.close();
+  });
+
+  test("historical_candles P2 modes route to the shared base-candle services", async () => {
+    const { client, handler } = await connect();
+    const derived = await client.callTool({ name: "historical_candles", arguments: {
+      canonicalId: "P2", interval: "5m", from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z", mode: "derived"
+    } });
+    expect(derived.isError).not.toBe(true);
+    expect(calls.some((c) => c.startsWith("derived:P2:5m:"))).toBe(true);
+
+    const preview = await client.callTool({ name: "historical_candles", arguments: {
+      canonicalId: "P2", interval: "1m", mode: "preview"
+    } });
+    expect(preview.isError).not.toBe(true);
+    expect(calls.some((c) => c === "preview:P2:1m")).toBe(true);
+
+    const gap = await client.callTool({ name: "historical_candles", arguments: {
+      canonicalId: "P2", interval: "1m", from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z", mode: "gapFill", maxChunks: 2
+    } });
+    expect(gap.isError).not.toBe(true);
+    expect(calls.some((c) => c === "gapfill:P2:1m:2")).toBe(true);
+
+    // Range-required modes still reject a missing range.
+    const noRange = await client.callTool({ name: "historical_candles", arguments: {
+      canonicalId: "P2", interval: "1m", mode: "gapFill"
+    } });
+    expect(noRange.isError).toBe(true);
     await client.close(); await handler.close();
   });
 

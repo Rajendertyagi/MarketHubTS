@@ -1,6 +1,6 @@
 import type { AppConfig } from "@markethub/config";
 import { checkDatabase, type DatabaseHandle, type McpActivityRepository } from "@markethub/database";
-import { healthStatusSchema, providerStatusMapSchema, type HistoricalSchedulerStatus } from "@markethub/contracts";
+import { candleCoverageReportSchema, healthStatusSchema, providerStatusMapSchema, type HistoricalSchedulerStatus } from "@markethub/contracts";
 import { nowIso } from "@markethub/shared";
 import type { McpResult, McpServices } from "@markethub/mcp-core";
 import type {
@@ -97,7 +97,37 @@ export function createHttpMcpServices(
     },
     getLiveSnapshot: async () => ({ ok: true, value: service.getSnapshot() }),
     getCachedCandles: async (req) => ({ ok: true, value: { candles: historicalService.getCached(req) } }),
-    getCoverage: async (req) => ({ ok: true, value: historicalService.getCoverageStatus(req) }),
+    getCoverage: async (req) => {
+      const status = historicalService.getCoverageStatus(req);
+      // Latest report from the same request; null when none was produced. Validated
+      // against the shared contract so MCP cannot drift from the REST payload shape.
+      const coverage = candleCoverageReportSchema.nullable().safeParse(historicalService.getLastCoverageReport());
+      if (!coverage.success) {
+        return { ok: false, error: { category: "internal", message: "Invalid coverage report" } };
+      }
+      return { ok: true, value: { gaps: status.gaps, unavailableNotes: status.unavailableNotes, coverage: coverage.data } };
+    },
+    getDerivedCandles: async (req) => ({ ok: true, value: historicalService.getDerivedCandles(req) }),
+    getProvisionalPreview: async (req) => ({ ok: true, value: historicalService.getProvisionalPreview(req) }),
+    fillHistoricalGaps: async (req) => {
+      const { maxChunks, ...request } = req;
+      try {
+        const value = await historicalService.fillGaps(
+          request,
+          maxChunks !== undefined ? { maxChunks } : {}
+        );
+        return { ok: true, value };
+      } catch (error) {
+        if ((error as { code?: string } | null)?.code === "CATALOG_WRITE_BUSY") return busy();
+        return {
+          ok: false,
+          error: {
+            category: "provider",
+            message: error instanceof Error ? error.message.slice(0, 300) : "Gap fill failed"
+          }
+        };
+      }
+    },
     fetchHistorical: async (req) => {
       // G0 integration fix #5: hold ONE active write scope for the whole
       // operation. A preflight-only check let a refresh acquire OWNED while the

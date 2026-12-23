@@ -1,27 +1,73 @@
 import {
   effectiveRoutingMode,
   providerPolicySchema,
+  DAY_MS,
+  derivationSourceInterval,
+  gapFillResultSchema,
+  isBaseCandleInterval,
+  istDateString,
+  istDayStartMs,
+  type CandleAggregationResult,
+  type CandleCoverageReport,
+  type AggregatedCandle,
   type CandleGap, type CandleRangeNote, type CandleRangeRequest, type CatalogWriteGuard,
-  type DataUnavailableReport, type HistoricalCandle, type HistoricalSyncConfig, type ProviderId,
-  type ProviderInstrumentMapping, type RetentionSettings, type RoutingMode, type UnavailableReasonCode
+  type DataUnavailableReport, type GapFillChunkResult, type GapFillResult, type HistoricalCandle,
+  type HistoricalSyncConfig, type MarketSegment, type MarketSessionWindow, type ProviderId,
+  type ProviderInstrumentMapping, type ProvisionalPreview, type RetentionSettings, type RoutingMode,
+  type UnavailableReasonCode
 } from "@markethub/contracts";
 import type { CatalogRepository } from "../types";
+import { aggregateCandles, type SessionWindowDay } from "./aggregation";
 import { assessGaps } from "./gaps";
+import { assessCandleCoverage, buildCoverageDays, COVERAGE_MAX_DAYS, mergeMissingRanges } from "./coverage";
+import { buildProvisionalPreview, type PreviewQuoteSource } from "./preview";
 import { normalizeCandleStartMs } from "./candle-time";
 import { availabilityStartMs } from "./backfill";
+import { planHistoricalChunks } from "./schedule";
 
 /** Structural seams — market-core never imports the database package. */
 export interface CandleStore {
   getCandles(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): HistoricalCandle[];
   getCoveredTimestamps(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): number[];
+  /** P2 streaming page (indexed keyset scan). Optional for legacy test doubles. */
+  getCandleTimestampsPage?(
+    canonicalId: string,
+    interval: HistoricalCandle["interval"],
+    fromMs: number,
+    toMs: number,
+    afterTsMs: number | null,
+    limit?: number
+  ): number[];
   getRangeNotes(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): CandleRangeNote[];
   /** Counters are optional so simple test doubles still satisfy the seam; the
-   * SQLite repository reports inserted/unchanged/conflicts/refreshed. */
+   * SQLite repository reports inserted/unchanged/conflicts/refreshed plus the
+   * P2 finalization counters. */
   upsertCandles(
     candles: HistoricalCandle[],
-    options?: { refresh?: boolean }
-  ): { conflicts: number; inserted?: number; unchanged?: number; refreshed?: number };
+    options?: { refresh?: boolean; finalize?: boolean; baseOnly?: boolean }
+  ): {
+    conflicts: number; inserted?: number; unchanged?: number; refreshed?: number;
+    finalized?: number; rejectedProvisional?: number; rejectedDerived?: number; rejectedInvalid?: number;
+  };
   addRangeNote(note: CandleRangeNote): void;
+  /** One caller-owned transaction (no provider I/O inside). Optional for doubles. */
+  withWriteTransaction?<T>(fn: () => T): { committed: true; value: T } | { committed: false; reason: "WRITE_BUSY" };
+}
+
+/**
+ * Calendar seam for session-aligned reads and coverage. Structurally satisfied
+ * by MarketSessionCalendar's getSession decision.
+ */
+export interface HistoricalCalendarSource {
+  getSession(input: { exchange: string; segment: MarketSegment; sessionDate: string }): {
+    state: "OPEN" | "CLOSED" | "UNKNOWN";
+    windows: MarketSessionWindow[];
+  };
+}
+
+/** In-memory live quote seam for provisional previews (never persisted). */
+export interface LivePreviewSource {
+  getSelectedQuote(canonicalId: string): PreviewQuoteSource | null;
 }
 
 export interface RetentionReader {
@@ -102,6 +148,10 @@ export interface HistoricalServiceOptions {
    * values always win.
    */
   defaultRouting?: () => { mode: RoutingMode; provider: ProviderId | null };
+  /** P2 session calendar for session-aligned aggregation and coverage verification. */
+  calendar?: HistoricalCalendarSource;
+  /** P2 in-memory live quote source for provisional previews. */
+  live?: LivePreviewSource;
 }
 
 export interface CoverageStatus {
@@ -123,7 +173,10 @@ export interface HistoricalFetchResult {
   conflicts: number;
   providersTried: ProviderId[];
   /** Replay-safe persistence totals for this call (repository counters). */
-  persisted: { inserted: number; unchanged: number; conflicts: number; refreshed: number };
+  persisted: {
+    inserted: number; unchanged: number; conflicts: number; refreshed: number;
+    finalized?: number; rejectedProvisional?: number; rejectedDerived?: number; rejectedInvalid?: number;
+  };
   /** Per-provider classification used by the scheduler to decide whether a
    * chunk may be checkpointed: PERSISTED rows, authoritative NO_DATA or
    * PERMANENT restriction, plain EMPTY, or unresolved TRANSIENT/AUTH. */
@@ -164,6 +217,18 @@ export interface RetentionCleanupResult {
   snapshotsDeleted: number;
 }
 
+/** Strip aggregation-only metadata so derived reads stay plain candles for legacy consumers. */
+function toHistoricalCandle(candle: AggregatedCandle): HistoricalCandle {
+  const { constituentCount: _c, expectedConstituents: _e, coverage: _v, oiObservedAtMs: _o, ...rest } = candle;
+  return {
+    canonicalId: rest.canonicalId, interval: rest.interval, tsMs: rest.tsMs,
+    open: rest.open, high: rest.high, low: rest.low, close: rest.close,
+    volume: rest.volume, oi: rest.oi, provider: rest.provider,
+    provenance: rest.provenance, receivedAtMs: rest.receivedAtMs,
+    ...(rest.provisional !== undefined ? { provisional: rest.provisional } : {})
+  };
+}
+
 export class HistoricalCandleService {
   private readonly now: () => number;
   constructor(private readonly options: HistoricalServiceOptions) {
@@ -171,6 +236,11 @@ export class HistoricalCandleService {
   }
 
   getCached(request: CandleRangeRequest): HistoricalCandle[] {
+    // P2 derived-interval retirement: canonical derived reads are computed
+    // from base intervals and NEVER served from legacy stored 5m+ rows.
+    if (!isBaseCandleInterval(request.interval)) {
+      return this.getDerivedCandles(request).candles.map(toHistoricalCandle);
+    }
     return this.options.candles.getCandles(request.canonicalId, request.interval, request.fromMs, request.toMs);
   }
 
@@ -181,17 +251,386 @@ export class HistoricalCandleService {
   }
 
   /**
+   * Gap-aware coverage report (P2): expected starts come from the verified
+   * session calendar, stored rows are streamed in bounded pages and
+   * authoritative UNAVAILABLE notes suppress their ranges. Without a calendar
+   * the basis is SESSION_UNKNOWN and `complete` is never true.
+   */
+  getCoverageReport(request: CandleRangeRequest, options: { maxDays?: number } = {}): CandleCoverageReport {
+    const { days, truncated } = buildCoverageDays({
+      fromMs: request.fromMs,
+      toMs: request.toMs,
+      maxDays: options.maxDays ?? COVERAGE_MAX_DAYS,
+      decideDay: (dayStartMs) => this.calendarDay(request.canonicalId, dayStartMs)
+    });
+    const notes = this.options.candles.getRangeNotes(request.canonicalId, request.interval, request.fromMs, request.toMs);
+    return assessCandleCoverage({
+      canonicalId: request.canonicalId,
+      interval: request.interval,
+      fromMs: request.fromMs,
+      toMs: request.toMs,
+      days,
+      daysTruncated: truncated,
+      readStoredPage: this.storedTimestampPage(request),
+      notes
+    });
+  }
+
+  /**
    * Full coverage status: candidate gaps PLUS authoritative unavailable
-   * periods. Without the latter, "no candles and no gaps" would be ambiguous
-   * between an unconfirmed gap and a known permanent restriction. Derived
-   * entirely from stored notes — never fabricated.
+   * periods. With a calendar the gaps come from the gap-aware report (a
+   * session is complete only when no gaps remain); without one the legacy
+   * approximation is kept, explicitly unconfirmed.
    */
   getCoverageStatus(request: CandleRangeRequest): CoverageStatus {
     const notes = this.options.candles.getRangeNotes(request.canonicalId, request.interval, request.fromMs, request.toMs);
+    const unavailableNotes = notes.filter((n) => n.kind === "UNAVAILABLE");
+    if (!this.options.calendar) {
+      this.lastCoverageReport = null;
+      return { gaps: this.getCoverage(request), unavailableNotes };
+    }
+    const report = this.getCoverageReport(request);
+    const gaps: CandleGap[] = report.missing.map((range) => ({
+      canonicalId: request.canonicalId,
+      interval: request.interval,
+      fromMs: range.fromMs,
+      toMs: range.toMs,
+      basis: "CALENDAR_BACKED",
+      confirmed: false,
+      reason: report.basis === "CALENDAR_BACKED"
+        ? "missing candle in a verified session window"
+        : "missing candle; older session status unverified"
+    }));
+    this.lastCoverageReport = report;
+    return { gaps, unavailableNotes };
+  }
+
+  /** Latest report produced by getCoverageStatus (route/MCP metadata; bounded). */
+  private lastCoverageReport: CandleCoverageReport | null = null;
+
+  getLastCoverageReport(): CandleCoverageReport | null {
+    return this.lastCoverageReport;
+  }
+
+  // --- P2: local derivation, preview and gap-fill ---------------------------------
+
+  /** In-flight fills keyed by the full request identity (see gapFillIdentity). */
+  private readonly gapFillsInFlight = new Map<string, Promise<GapFillResult>>();
+
+  /** Exchange/segment scope from the canonical ID (same convention as the runner). */
+  private instrumentScope(canonicalId: string): { exchange: string; segment: MarketSegment } {
+    const parts = canonicalId.split("|");
     return {
-      gaps: this.getCoverage(request),
-      unavailableNotes: notes.filter((n) => n.kind === "UNAVAILABLE")
+      exchange: parts[1] ?? "NSE",
+      segment: (parts[2] ?? "").toUpperCase() === "FO" ? "FO" : "CASH"
     };
+  }
+
+  /** Verified calendar decision for one IST day, or null when unverified/unavailable. */
+  private calendarDay(canonicalId: string, dayStartMs: number): { state: "OPEN" | "CLOSED" | "UNKNOWN"; windows: MarketSessionWindow[] } | null {
+    const calendar = this.options.calendar;
+    if (!calendar) return null;
+    try {
+      const decision = calendar.getSession({ ...this.instrumentScope(canonicalId), sessionDate: istDateString(dayStartMs) });
+      return { state: decision.state, windows: decision.windows };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Documented default session used only when no verified calendar decision
+   * exists. It is explicitly labelled DEFAULT by consumers; it is never
+   * presented as an official schedule. Cash 09:15-15:30, F&O 09:15-15:45.
+   */
+  private defaultWindows(canonicalId: string): MarketSessionWindow[] {
+    const { segment } = this.instrumentScope(canonicalId);
+    return [{ openMinutes: 9 * 60 + 15, endMinutes: segment === "FO" ? 15 * 60 + 45 : 15 * 60 + 30 }];
+  }
+
+  /** Streaming source pages: one bounded page alive at a time (no full-array load). */
+  private *readCandlePages(canonicalId: string, interval: HistoricalCandle["interval"], fromMs: number, toMs: number): Generator<HistoricalCandle> {
+    let cursor = fromMs;
+    for (;;) {
+      const page = this.options.candles.getCandles(canonicalId, interval, cursor, toMs);
+      if (page.length === 0) return;
+      yield* page;
+      const last = page[page.length - 1]!.tsMs;
+      if (last >= toMs) return;
+      cursor = last + 1;
+    }
+  }
+
+  /**
+   * Bounded stored-timestamp pager. Production implements the indexed keyset
+   * page; a legacy test double without it is read once and sliced (compat only,
+   * never the production path).
+   */
+  private storedTimestampPage(request: CandleRangeRequest): (afterTsMs: number | null, limit: number) => number[] {
+    const store = this.options.candles;
+    if (store.getCandleTimestampsPage) {
+      return (after, limit) =>
+        store.getCandleTimestampsPage!(request.canonicalId, request.interval, request.fromMs, request.toMs, after, limit);
+    }
+    let loaded: number[] | null = null;
+    return (after, limit) => {
+      loaded ??= [...store.getCoveredTimestamps(request.canonicalId, request.interval, request.fromMs, request.toMs)].sort((a, b) => a - b);
+      let index = 0;
+      if (after !== null) while (index < loaded.length && loaded[index]! <= after) index++;
+      return loaded.slice(index, index + limit);
+    };
+  }
+
+  /**
+   * Canonical derived read (P2): aggregate 5m/15m/30m/60m from stored 1m and
+   * W/M from stored 1D. Legacy stored derived rows are never consulted. The
+   * source is streamed page by page; only aggregated buckets are retained.
+   * Bounded: 31 days for a 1m source, 400 days for a 1D source.
+   */
+  getDerivedCandles(request: CandleRangeRequest): CandleAggregationResult {
+    const sourceInterval = derivationSourceInterval(request.interval);
+    const empty = (reason: string): CandleAggregationResult => ({
+      canonicalId: request.canonicalId,
+      sourceInterval: sourceInterval ?? "1D",
+      targetInterval: request.interval,
+      fromMs: request.fromMs,
+      toMs: request.toMs,
+      sessionSource: "NONE",
+      candles: [],
+      partialBuckets: [],
+      expectedBuckets: 0,
+      unverifiedDays: 0,
+      complete: false,
+      reason
+    });
+    if (sourceInterval === null) return empty("base interval: read stored candles");
+    if (request.fromMs > request.toMs) return empty("invalid range");
+    const maxDays = sourceInterval === "1m" ? 31 : 400;
+    const spanDays = Math.ceil((request.toMs - request.fromMs + 1) / DAY_MS);
+    if (spanDays > maxDays) return empty(`range exceeds ${maxDays} days for a ${sourceInterval} source`);
+    const target = request.interval;
+    // One calendar lookup per IST day, reused by every candle and the
+    // expected-bucket walk (a 30-day 1m read otherwise asks per minute).
+    const dayCache = new Map<number, SessionWindowDay | null>();
+    const windowsForDay = (dayStartMs: number): SessionWindowDay | null => {
+      if (dayCache.has(dayStartMs)) return dayCache.get(dayStartMs)!;
+      const decision = this.calendarDay(request.canonicalId, dayStartMs);
+      const value: SessionWindowDay | null = decision
+        ? decision.state === "UNKNOWN"
+          ? null // fail closed: counted unverified, never assumed
+          : { dayStartMs, windows: decision.windows, source: "CALENDAR" as const }
+        : { dayStartMs, windows: this.defaultWindows(request.canonicalId), source: "DEFAULT" as const };
+      dayCache.set(dayStartMs, value);
+      return value;
+    };
+    const tradingDayCache = new Map<number, boolean | null>();
+    const isTradingDay = (dayStartMs: number): boolean | null => {
+      if (tradingDayCache.has(dayStartMs)) return tradingDayCache.get(dayStartMs)!;
+      const decision = this.calendarDay(request.canonicalId, dayStartMs);
+      const value: boolean | null = decision && decision.state !== "UNKNOWN"
+        ? decision.state === "OPEN"
+        : null; // fail closed: UNKNOWN (and no calendar) is unverified, never "not a trading day"
+      tradingDayCache.set(dayStartMs, value);
+      return value;
+    };
+    return aggregateCandles({
+      canonicalId: request.canonicalId,
+      source: this.readCandlePages(request.canonicalId, sourceInterval, request.fromMs, request.toMs),
+      sourceInterval,
+      targetInterval: target,
+      fromMs: request.fromMs,
+      toMs: request.toMs,
+      maxDays,
+      windowsForDay,
+      isTradingDay
+    });
+  }
+
+  /**
+   * Provisional forming bucket from in-memory live values (never persisted).
+   * The quote source is the live component store; only a verified session
+   * window produces a candle and the result is always flagged provisional.
+   */
+  getProvisionalPreview(request: CandleRangeRequest): ProvisionalPreview {
+    const nowMs = this.now();
+    const dayStartMs = istDayStartMs(nowMs);
+    const decision = this.calendarDay(request.canonicalId, dayStartMs);
+    const windows = decision
+      ? decision.windows
+      : this.defaultWindows(request.canonicalId);
+    const sessionSource = decision ? "CALENDAR" : this.options.calendar ? "NONE" : "DEFAULT";
+    return buildProvisionalPreview({
+      canonicalId: request.canonicalId,
+      interval: request.interval,
+      nowMs,
+      dayStartMs,
+      windows,
+      sessionSource,
+      quote: this.options.live?.getSelectedQuote(request.canonicalId) ?? null
+    });
+  }
+
+  /**
+   * On-demand gap-fill (P2): detect missing base-interval ranges from actual
+   * rows + notes + calendar, fetch them in provider-safe chunks, commit each
+   * chunk durably (one transaction per instrument commit, no network inside),
+   * and report the remaining gaps honestly.
+   *
+   * Identical concurrent calls share ONE in-flight fill: a waiter awaits the
+   * same promise and receives the same outcome (marked `deduplicated: true`)
+   * or the same error, instead of re-executing. Calls that differ in range,
+   * provider, routing, listing bounds or chunk budget have different
+   * identities and run concurrently.
+   */
+  async fillGaps(
+    request: CandleRangeRequest,
+    options: {
+      maxChunks?: number;
+      signal?: AbortSignal;
+      onChunkCommitted?: (chunk: GapFillChunkResult) => void;
+      listingFromMs?: number;
+      listingToMs?: number;
+    } = {}
+  ): Promise<GapFillResult> {
+    const key = this.gapFillIdentity(request, options);
+    const inFlight = this.gapFillsInFlight.get(key);
+    if (inFlight) {
+      // True dedupe: join the identical fill. A rejection propagates to every
+      // waiter unchanged; a success is the shared outcome, only marked as joined.
+      const result = await inFlight;
+      return { ...result, deduplicated: true };
+    }
+    const run = this.fillGapsUnlocked(request, options);
+    this.gapFillsInFlight.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (this.gapFillsInFlight.get(key) === run) this.gapFillsInFlight.delete(key);
+    }
+  }
+
+  /**
+   * Stable identity of an in-flight fill: every input that can change what is
+   * fetched or returned. Per-caller callbacks and abort signals are excluded.
+   */
+  private gapFillIdentity(
+    request: CandleRangeRequest,
+    options: { maxChunks?: number; listingFromMs?: number; listingToMs?: number }
+  ): string {
+    return JSON.stringify([
+      request.canonicalId,
+      request.interval,
+      request.fromMs,
+      request.toMs,
+      request.provider ?? null,
+      request.nativeIdentifier ?? null,
+      request.expired ?? null,
+      request.sessionEndMinutes ?? null,
+      request.routingMode ?? null,
+      options.listingFromMs ?? null,
+      options.listingToMs ?? null,
+      options.maxChunks ?? null
+    ]);
+  }
+
+  private async fillGapsUnlocked(
+    request: CandleRangeRequest,
+    options: {
+      maxChunks?: number;
+      signal?: AbortSignal;
+      onChunkCommitted?: (chunk: GapFillChunkResult) => void;
+      listingFromMs?: number;
+      listingToMs?: number;
+    }
+  ): Promise<GapFillResult> {
+    const fromMs = Math.max(request.fromMs, options.listingFromMs ?? request.fromMs);
+    const toMs = Math.min(request.toMs, options.listingToMs ?? request.toMs);
+    const bounded: CandleRangeRequest = { ...request, fromMs, toMs };
+    const base = {
+      canonicalId: request.canonicalId, interval: request.interval, fromMs, toMs,
+      missingBefore: [] as GapFillResult["missingBefore"], chunks: [] as GapFillChunkResult[],
+      remaining: [] as GapFillResult["remaining"], unavailable: [] as GapFillResult["unavailable"],
+      providersTried: [] as ProviderId[], deduplicated: false
+    };
+    if (fromMs > toMs) {
+      return gapFillResultSchema.parse({ ...base, status: "PARTIAL", remaining: [{ fromMs: request.fromMs, toMs: request.toMs }], reason: "listing bounds exclude the requested range" });
+    }
+    const before = this.getCoverageReport(bounded);
+    base.missingBefore = before.missing;
+    if (before.basis !== "CALENDAR_BACKED") {
+      return gapFillResultSchema.parse({ ...base, status: "UNAVAILABLE", remaining: [{ fromMs, toMs }], reason: "session calendar unavailable: missing ranges cannot be verified, nothing fetched" });
+    }
+    if (before.missing.length === 0 && before.complete) {
+      return gapFillResultSchema.parse({ ...base, status: "NO_GAPS", reason: null });
+    }
+    if (before.missing.length === 0 && !before.complete) {
+      return gapFillResultSchema.parse({ ...base, status: "PARTIAL", remaining: [{ fromMs, toMs }], reason: before.truncated ? "coverage assessment truncated" : "coverage unverified" });
+    }
+    const planned: Array<{ fromMs: number; toMs: number }> = [];
+    // Coverage keeps exact runs; planning merges adjacent runs so one multi-day
+    // backfill is split by provider limits, not by IST day boundaries.
+    const mergeGapMs = request.interval === "1D" ? 7 * DAY_MS : 3 * DAY_MS;
+    for (const range of mergeMissingRanges(before.missing, mergeGapMs)) {
+      for (const chunk of planHistoricalChunks(range.fromMs, range.toMs, request.interval)) planned.push(chunk);
+    }
+    const maxChunks = Math.max(1, Math.min(options.maxChunks ?? 8, 200));
+    const selected = planned.slice(0, maxChunks);
+    const providers = new Set<ProviderId>();
+    let stopped: string | null = null;
+    for (const chunk of selected) {
+      if (options.signal?.aborted) { stopped = "cancelled"; break; }
+      let outcome;
+      let persisted;
+      try {
+        outcome = await this.fetchChunk(
+          { ...bounded, fromMs: chunk.fromMs, toMs: chunk.toMs },
+          options.signal ? { signal: options.signal } : {}
+        );
+        persisted = await this.persistChunk({ ...bounded, fromMs: chunk.fromMs, toMs: chunk.toMs }, outcome);
+      } catch (error) {
+        if ((error as { code?: string } | null)?.code === "CATALOG_WRITE_BUSY") {
+          stopped = "write coordinator busy";
+          break;
+        }
+        throw error;
+      }
+      for (const p of outcome.providersTried) providers.add(p);
+      base.unavailable.push(...persisted.unavailable);
+      const chunkResult: GapFillChunkResult = {
+        fromMs: chunk.fromMs, toMs: chunk.toMs,
+        inserted: persisted.persisted.inserted,
+        unchanged: persisted.persisted.unchanged,
+        conflicts: persisted.persisted.conflicts,
+        refreshed: persisted.persisted.refreshed,
+        providersTried: outcome.providersTried
+      };
+      base.chunks.push(chunkResult);
+      options.onChunkCommitted?.(chunkResult);
+      if (persisted.skipped) { stopped = "write coordinator busy"; break; }
+      const hasAuth = outcome.authRequired || outcome.providerOutcomes.some((o) => o.outcome === "AUTH");
+      const onlyDeferred = outcome.providerOutcomes.length > 0 && outcome.providerOutcomes.every((o) => o.outcome === "DEFERRED");
+      if (hasAuth) { stopped = "auth required"; break; }
+      if (onlyDeferred) { stopped = "rate limited"; break; }
+    }
+    base.providersTried = [...providers];
+    const after = this.getCoverageReport(bounded);
+    base.remaining = after.missing;
+    const exhaustedPlan = planned.length > selected.length;
+    if (stopped !== null) {
+      return gapFillResultSchema.parse({
+        ...base,
+        status: stopped === "cancelled" ? "PARTIAL" : "UNAVAILABLE",
+        reason: stopped
+      });
+    }
+    if (after.missing.length === 0 && after.complete) {
+      return gapFillResultSchema.parse({ ...base, status: "COMPLETE", reason: null });
+    }
+    return gapFillResultSchema.parse({
+      ...base,
+      status: exhaustedPlan ? "LIMIT_REACHED" : "PARTIAL",
+      reason: exhaustedPlan ? "chunk budget reached" : "remaining gaps could not be resolved"
+    });
   }
 
   /**
@@ -459,15 +898,39 @@ export class HistoricalCandleService {
    * this work inside its atomic job transaction together with a checkpoint.
    */
   async persistChunk(request: CandleRangeRequest, chunk: ChunkFetchOutcome): Promise<HistoricalFetchResult> {
-    const persisted = { inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0 };
-    if (chunk.candles.length > 0) {
-      const result = this.options.candles.upsertCandles(chunk.candles);
-      persisted.inserted += result.inserted ?? 0;
-      persisted.unchanged += result.unchanged ?? 0;
-      persisted.conflicts += result.conflicts;
-      persisted.refreshed += result.refreshed ?? 0;
+    type PersistedCounters = HistoricalFetchResult["persisted"];
+    const zero = (): PersistedCounters => ({
+      inserted: 0, unchanged: 0, conflicts: 0, refreshed: 0,
+      finalized: 0, rejectedProvisional: 0, rejectedDerived: 0, rejectedInvalid: 0
+    });
+    // One transaction per instrument commit: candle writes and their range
+    // notes commit together. No provider I/O happens inside (the fetch above
+    // is already complete).
+    const write = (): PersistedCounters => {
+      const counters = zero();
+      if (chunk.candles.length > 0) {
+        const result = this.options.candles.upsertCandles(chunk.candles, { finalize: true });
+        counters.inserted += result.inserted ?? 0;
+        counters.unchanged += result.unchanged ?? 0;
+        counters.conflicts += result.conflicts;
+        counters.refreshed += result.refreshed ?? 0;
+        counters.finalized = (counters.finalized ?? 0) + (result.finalized ?? 0);
+        counters.rejectedProvisional = (counters.rejectedProvisional ?? 0) + (result.rejectedProvisional ?? 0);
+        counters.rejectedDerived = (counters.rejectedDerived ?? 0) + (result.rejectedDerived ?? 0);
+        counters.rejectedInvalid = (counters.rejectedInvalid ?? 0) + (result.rejectedInvalid ?? 0);
+      }
+      for (const note of chunk.notes) this.options.candles.addRangeNote(note);
+      return counters;
+    };
+    let persisted = zero();
+    let writeSkipped = false;
+    if (this.options.candles.withWriteTransaction) {
+      const tx = this.options.candles.withWriteTransaction(write);
+      if (tx.committed) persisted = tx.value;
+      else writeSkipped = true;
+    } else {
+      persisted = write();
     }
-    for (const note of chunk.notes) this.options.candles.addRangeNote(note);
     const gaps = this.getCoverage(request);
     // One canonical persisted candle per timestamp: the store is the single
     // source of truth (first-write-wins), so return what was actually kept
@@ -493,7 +956,8 @@ export class HistoricalCandleService {
       providersTried: chunk.providersTried, persisted,
       providerOutcomes: chunk.providerOutcomes,
       ...(chunk.requestedMode ? { requestedMode: chunk.requestedMode } : {}),
-      ...(chunk.authRequired ? { authRequired: true } : {})
+      ...(chunk.authRequired ? { authRequired: true } : {}),
+      ...(writeSkipped ? { skipped: true, reason: "CATALOG_WRITE_BUSY" as const, retryable: true } : {})
     };
   }
 

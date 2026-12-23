@@ -10,7 +10,7 @@ export {
 } from "./operation-descriptors";
 export type { McpOperationDescriptor, McpOperationType } from "@markethub/contracts";
 export type {
-  McpCandleGap, McpCandleRangeNote, McpCaptureResult, McpCatalogPage, McpCoverageStatus,
+  McpCandleGap, McpCandleRangeNote, McpCaptureResult, McpCatalogPage, McpCoverageReport, McpCoverageStatus,
   McpExpiredFuturesNotice, McpFeedEvent, McpFeedPage, McpFuturesChainContract, McpFuturesChainRequest,
   McpFuturesChainResult, McpFuturesChainUnderlying, McpHistoricalCandle, McpHistoricalFetchResult,
   McpLiveSnapshot, McpOnDemandFailure, McpOnDemandInstrument, McpOnDemandQuoteRequest,
