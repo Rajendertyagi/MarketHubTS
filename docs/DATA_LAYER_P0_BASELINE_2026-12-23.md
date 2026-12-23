@@ -50,7 +50,7 @@
 
 ### 4.2 BSE_FO (SENSEX) coverage
 
-Read-only DB evidence: SENSEX has ACTIVE mappings on **both** providers (FYERS 4,017; Upstox 3,476) and derivative contracts (5,564 INDEX_OPTION, **3 INDEX_FUTURE**). Option chain/OI/PCR/max pain use generic `instrument_key` parameters per the official pages (no exchange-specific parameter). **Finding:** the index-futures catalog count (3) looks low for six-ish expiries and needs verification against the master before relying on SENSEX futures-chain. Live verification of SENSEX option chain / futures chain / OI / PCR / max pain is gated to the Phase-1+ live proof (no live calls in P0).
+Read-only DB evidence: SENSEX has ACTIVE mappings on **both** providers (FYERS 4,017; Upstox 3,476) and derivative contracts (5,564 INDEX_OPTION, **3 INDEX_FUTURE**). Option chain/OI/PCR/max pain use generic `instrument_key` parameters per the official pages (no exchange-specific parameter). **Clarification (owner, 2026-12-23):** 3 active `INDEX_FUTURE` contracts for SENSEX is normal (near, next, far month) — no catalog defect to chase. Live verification of SENSEX option chain / futures chain / OI / PCR / max pain is gated to the Phase-1+ live proof (no live calls in P0).
 
 ### 4.3 Why the DB backup is already 356 MB
 
