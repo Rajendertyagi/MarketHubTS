@@ -4,15 +4,16 @@ import {
   istDateString, parseIstDateRange
 } from "@markethub/contracts";
 import type {
-  CandleGap, CandleInterval, CandleRangeNote, HistoricalCandle, HistoricalJobStatus, HistoricalSchedulerStatus,
-  HistoricalSyncConfig, HistoricalSyncJobView, RetentionDataClass, RetentionSettingsView
+  CandleGap, CandleInterval, CandleRangeNote, HistoricalCandle, HistoricalJobStatus, HistoricalRoutingSettings,
+  HistoricalSchedulerStatus, HistoricalSyncConfig, HistoricalSyncJobView, MarketSession, RetentionDataClass, RetentionSettingsView
 } from "@markethub/contracts";
 import {
   buildBackfillRequest, cancelHistoricalJob, createSyncConfig, deleteSyncConfig, fetchCachedCandles, fetchCoverage,
-  fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSchedulerStatus, fetchSyncConfigs,
+  fetchHistoricalJobs, fetchMarketSessions, fetchOnDemandCandles, fetchRetention, fetchRoutingSettings,
+  fetchSchedulerStatus, fetchSyncConfigs,
   HistoricalHttpError, parseJobUnavailable, parseProvidersTried, parseScheduleMinutes, previewBackfill,
-  resetSchedulerBudget, resumeHistoricalJob,
-  runRetentionCleanup, sanitizeJobError, saveRetention, saveSchedulerSettings, saveSyncConfig,
+  refreshMarketCalendar, resetSchedulerBudget, resumeHistoricalJob,
+  runRetentionCleanup, sanitizeJobError, saveRetention, saveRoutingSettings, saveSchedulerSettings, saveSyncConfig,
   scheduleJsonFromMinutes, scheduleMinutesOf, startBackfill,
   type BackfillPreview, type FetchOnDemandResult
 } from "../lib/historical";
@@ -207,6 +208,15 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
   const [schedulerLoading, setSchedulerLoading] = useState(false);
   const [schedulerError, setSchedulerError] = useState<string | null>(null);
   const [schedulerBusy, setSchedulerBusy] = useState(false);
+  // P1: routing mode and market session calendar (config surfaces only).
+  const [routingDraft, setRoutingDraft] = useState<HistoricalRoutingSettings>({ mode: "AUTO", provider: null });
+  const [routingBusy, setRoutingBusy] = useState(false);
+  const [routingError, setRoutingError] = useState<string | null>(null);
+  const [calendarDate, setCalendarDate] = useState(() => istDateString(Date.now()));
+  const [calendarSessions, setCalendarSessions] = useState<MarketSession[] | null>(null);
+  const [calendarBusy, setCalendarBusy] = useState(false);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
+  const [calendarMessage, setCalendarMessage] = useState<string | null>(null);
 
   const loadConfigs = () => {
     void fetchSyncConfigs().then(setConfigs).catch((cause) => setError(toError(cause)));
@@ -249,13 +259,85 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     setSchedulerBusy(true);
     setSchedulerError(null);
     try {
-      await saveSchedulerSettings(!schedulerStatus.enabled);
+      await saveSchedulerSettings(!schedulerStatus.enabled, schedulerStatus.sessionSchedulerEnabled);
       await loadScheduler(); // settle before clearing busy: no stale-enabled toggle
       loadJobs();
     } catch (cause) {
       setSchedulerError(toError(cause));
     } finally {
       setSchedulerBusy(false);
+    }
+  };
+
+  // P1 cutover: OFF keeps the legacy interval policy running.
+  const toggleSessionScheduler = async () => {
+    if (!schedulerStatus || schedulerBusy) return;
+    setSchedulerBusy(true);
+    setSchedulerError(null);
+    try {
+      await saveSchedulerSettings(schedulerStatus.enabled, !schedulerStatus.sessionSchedulerEnabled);
+      await loadScheduler();
+    } catch (cause) {
+      setSchedulerError(toError(cause));
+    } finally {
+      setSchedulerBusy(false);
+    }
+  };
+
+  const loadRouting = async (): Promise<void> => {
+    setRoutingError(null);
+    try {
+      setRoutingDraft(await fetchRoutingSettings());
+    } catch (cause) {
+      setRoutingError(toError(cause));
+    }
+  };
+
+  const persistRouting = async (): Promise<void> => {
+    if (routingBusy) return;
+    if (routingDraft.mode === "MANUAL" && routingDraft.provider === null) {
+      setRoutingError("MANUAL routing requires an explicit provider.");
+      return;
+    }
+    setRoutingBusy(true);
+    setRoutingError(null);
+    try {
+      await saveRoutingSettings(routingDraft);
+      await loadScheduler(); // status echoes the persisted routing mode
+    } catch (cause) {
+      setRoutingError(toError(cause));
+    } finally {
+      setRoutingBusy(false);
+    }
+  };
+
+  const loadCalendar = async (): Promise<void> => {
+    setCalendarBusy(true);
+    setCalendarError(null);
+    setCalendarMessage(null);
+    try {
+      setCalendarSessions(await fetchMarketSessions(calendarDate));
+    } catch (cause) {
+      setCalendarError(toError(cause));
+    } finally {
+      setCalendarBusy(false);
+    }
+  };
+
+  const refreshCalendar = async (): Promise<void> => {
+    setCalendarBusy(true);
+    setCalendarError(null);
+    setCalendarMessage(null);
+    try {
+      const result = await refreshMarketCalendar(calendarDate);
+      setCalendarSessions(result.sessions);
+      setCalendarMessage(result.refreshed
+        ? `Calendar refreshed for ${calendarDate}.`
+        : `Calendar not refreshed for ${calendarDate}: ${result.reason ?? "unknown reason"}.`);
+    } catch (cause) {
+      setCalendarError(toError(cause));
+    } finally {
+      setCalendarBusy(false);
     }
   };
 
@@ -274,7 +356,7 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     }
   };
 
-  useEffect(() => { loadConfigs(); loadRetention(); loadJobs(); void loadScheduler(); }, []);
+  useEffect(() => { loadConfigs(); loadRetention(); loadJobs(); void loadScheduler(); void loadRouting(); }, []);
 
   // M6-C: prefill the historical query from an activity result reference.
   // Date inputs are India-local calendar dates, so convert with istDateString
@@ -726,9 +808,19 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
                 Persisted rate-gate state is corrupt; scheduled fetches fail closed until it is reset.
               </p>
             )}
+            <p className="mt-1 text-xs text-slate-300">
+              Session-calendar scheduler: {schedulerStatus.sessionSchedulerEnabled ? "ON" : "OFF (legacy interval policy)"}
+            </p>
+            <p className="mt-1 text-xs text-slate-300">
+              Routing mode: {schedulerStatus.routing.mode}
+              {schedulerStatus.routing.provider ? ` · explicit ${schedulerStatus.routing.provider}` : ""}
+            </p>
             <div className="mt-2 flex flex-wrap gap-2">
               <button type="button" className={button} onClick={() => void toggleScheduler()} disabled={schedulerBusy}>
                 {schedulerStatus.enabled ? "Disable scheduled enqueue" : "Enable scheduled enqueue"}
+              </button>
+              <button type="button" className={button} onClick={() => void toggleSessionScheduler()} disabled={schedulerBusy}>
+                {schedulerStatus.sessionSchedulerEnabled ? "Disable session scheduler" : "Enable session scheduler"}
               </button>
               {!schedulerStatus.stateValid && (
                 <button type="button" className={button} onClick={() => void resetBudget()} disabled={schedulerBusy}>
@@ -738,6 +830,72 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
             </div>
           </div>
         )}
+
+        <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/40 p-2">
+          <p className="text-xs font-medium text-slate-300">Routing mode</p>
+          {routingError && <p className="mt-1 text-xs text-amber-300" role="alert">{routingError}</p>}
+          <div className="mt-1 flex flex-wrap items-end gap-2">
+            <label className="text-xs text-slate-400">
+              Mode
+              <select
+                className={input}
+                value={routingDraft.mode}
+                onChange={(e) => setRoutingDraft((d) => ({ ...d, mode: e.target.value as HistoricalRoutingSettings["mode"] }))}
+              >
+                <option value="AUTO">AUTO (capability-aware)</option>
+                <option value="MANUAL">MANUAL (strict, no fallback)</option>
+                <option value="PREFER">PREFER (prefer then fallback)</option>
+              </select>
+            </label>
+            <label className="text-xs text-slate-400">
+              Provider {routingDraft.mode === "MANUAL" ? "(required)" : "(optional)"}
+              <select
+                className={input}
+                value={routingDraft.provider ?? ""}
+                onChange={(e) => setRoutingDraft((d) => ({ ...d, provider: e.target.value === "" ? null : e.target.value as "UPSTOX" | "FYERS" }))}
+              >
+                <option value="">none</option>
+                <option value="UPSTOX">UPSTOX</option>
+                <option value="FYERS">FYERS</option>
+              </select>
+            </label>
+            <button type="button" className={button} onClick={() => void persistRouting()} disabled={routingBusy}>
+              Save routing
+            </button>
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            AUTO filters by capability, catalog mapping, auth, cooldown and quota. MANUAL tries only the
+            selected provider. PREFER keeps the legacy prefer-then-fallback behaviour.
+          </p>
+        </div>
+
+        <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/40 p-2">
+          <p className="text-xs font-medium text-slate-300">Market session calendar</p>
+          {calendarError && <p className="mt-1 text-xs text-amber-300" role="alert">{calendarError}</p>}
+          {calendarMessage && <p className="mt-1 text-xs text-slate-400" role="status">{calendarMessage}</p>}
+          <div className="mt-1 flex flex-wrap items-end gap-2">
+            <label className="text-xs text-slate-400">
+              Date
+              <input type="date" className={input} value={calendarDate} onChange={(e) => setCalendarDate(e.target.value)} />
+            </label>
+            <button type="button" className={button} onClick={() => void loadCalendar()} disabled={calendarBusy}>
+              Check sessions
+            </button>
+            <button type="button" className={button} onClick={() => void refreshCalendar()} disabled={calendarBusy}>
+              Refresh from provider
+            </button>
+          </div>
+          {calendarSessions && (
+            <ul className="mt-2 space-y-1 text-xs text-slate-400">
+              {calendarSessions.length === 0 && <li>No stored sessions for this date.</li>}
+              {calendarSessions.map((session) => (
+                <li key={`${session.exchange}-${session.segment}-${session.sessionDate}`}>
+                  {session.exchange} {session.segment}: <span className="text-slate-200">{session.state}</span> · {session.source}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
 
       <div className="mt-5 border-t border-slate-800 pt-4">

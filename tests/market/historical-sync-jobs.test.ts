@@ -419,8 +419,54 @@ describe("HistoricalSyncJobRepository", () => {
       const after = h2.sqlite.query("SELECT name FROM sqlite_master WHERE type='table' AND name='historical_sync_jobs'").get();
       expect(after).toBeDefined();
       const journalAfter = h2.sqlite.query("SELECT COUNT(*) AS n FROM __drizzle_migrations").get() as { n: number };
-      expect(journalAfter.n).toBe(17); // 0000..0016
+      expect(journalAfter.n).toBe(18); // 0000..0017
       closeDatabaseHandle(h2);
     } finally { await removeTempDirAsync(dir); }
+  });
+});
+
+describe("HistoricalSyncJobRepository session identity (P1)", () => {
+  test("session identity persists and occurrence enqueue is idempotent", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-jobs-session-"));
+    const handle = openDatabase({ dbPath: join(dir, "jobs.sqlite"), migrate: true });
+    try {
+      const repo = new HistoricalSyncJobRepository(handle.db, handle.sqlite);
+      const first = repo.enqueue(job({
+        configId: "cfg-1", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 5000,
+        sessionDate: "2026-01-05", taskKind: "EOD", requestedMode: "AUTO"
+      }));
+      expect(first.created).toBe(true);
+      expect(first.job.sessionDate).toBe("2026-01-05");
+      expect(first.job.taskKind).toBe("EOD");
+      expect(first.job.requestedMode).toBe("AUTO");
+      const repeat = repo.enqueue(job({
+        configId: "cfg-1", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 5000,
+        sessionDate: "2026-01-05", taskKind: "EOD", requestedMode: "AUTO"
+      }));
+      expect(repeat.created).toBe(false);
+      expect(repeat.job.runId).toBe(first.job.runId);
+      // A corrected calendar window only changes the derived due time: the
+      // session occurrence identity still coalesces (never a second job).
+      const corrected = repo.enqueue(job({
+        configId: "cfg-1", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 9000,
+        sessionDate: "2026-01-05", taskKind: "EOD", requestedMode: "AUTO"
+      }));
+      expect(corrected.created).toBe(false);
+      expect(corrected.job.runId).toBe(first.job.runId);
+      // A different session (or task kind) is a different occurrence.
+      expect(repo.enqueue(job({
+        configId: "cfg-1", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 6000,
+        sessionDate: "2026-01-06", taskKind: "EOD", requestedMode: "AUTO"
+      })).created).toBe(true);
+      // Config-less occurrences dedupe on canonical/interval/kind/occurrence.
+      const manual = repo.enqueue(job({ configId: null, scheduledForMs: 7000 }));
+      expect(manual.created).toBe(true);
+      const manualRepeat = repo.enqueue(job({ configId: null, scheduledForMs: 7000 }));
+      expect(manualRepeat.created).toBe(false);
+      expect(manualRepeat.job.runId).toBe(manual.job.runId);
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
   });
 });

@@ -78,6 +78,8 @@ export interface AppDependencies {
   /** WP5E: dedicated read paths. Null only in locked/no-provider compositions; live in production. */
   onDemandQuoteService?: OnDemandQuoteService | null;
   futuresChainService?: FuturesChainService | null;
+  /** P1: market session calendar shared by routes and the scheduler. */
+  marketCalendar?: import("@markethub/market-core").MarketSessionCalendar;
 }
 
 function dbCheckState(db: DatabaseHandle): CheckState {
@@ -252,7 +254,8 @@ export function createApp(deps: AppDependencies) {
   const historicalJobRepo = new HistoricalSyncJobRepository(deps.db.db, deps.db.sqlite);
   registerHistoricalRoutes(app, {
     service: historicalService, candles: candleRepo, snapshots: snapshotRepo, settings: appSettings,
-    activities: activityRepo, jobs: historicalJobRepo, catalog: catalogRepo, writeGuard: deps.writeGuard
+    activities: activityRepo, jobs: historicalJobRepo, catalog: catalogRepo, writeGuard: deps.writeGuard,
+    ...(deps.marketCalendar ? { calendar: deps.marketCalendar } : {})
   });
   registerSnapshotRoutes(app, { service: snapshotService, snapshots: snapshotRepo, writeGuard: deps.writeGuard });
 

@@ -5,12 +5,13 @@ import { withActivity, safeSummary, type ActivityTransport } from "./activity";
 import {
   catalogSearchInput, futuresChainInput, healthInput, historicalCandlesInput, marketSnapshotInput,
   onDemandQuoteDepthInput, onDemandRetrievalInput, optionChainSnapshotInput, parseRange, providerStatusInput,
-  unavailableToolInput
+  schedulerStatusInput, unavailableToolInput
 } from "./schemas";
 import {
   healthDescriptor, catalogSearchDescriptor, providerStatusDescriptor, marketSnapshotDescriptor,
   historicalCandlesDescriptor, optionChainSnapshotDescriptor, onDemandRetrievalDescriptor,
-  onDemandQuoteDepthDescriptor, futuresChainDescriptor, marketInformationDescriptor
+  onDemandQuoteDepthDescriptor, futuresChainDescriptor, marketInformationDescriptor,
+  schedulerStatusDescriptor
 } from "./operation-descriptors";
 
 const UNAVAILABLE_MESSAGE = "unavailable in M6 — no shared service";
@@ -232,4 +233,15 @@ export function registerTools(server: McpServer, services: McpServices, transpor
     annotations: readOnly
   }, async (_args, ctx) => record(services, transport, marketInformationDescriptor.name, ctx, {}, [], async () =>
     failure({ category: "unavailable", message: UNAVAILABLE_MESSAGE })));
+
+  // 11. scheduler_status — read-only durable scheduler/routing state (P1)
+  server.registerTool(schedulerStatusDescriptor.name, {
+    description: schedulerStatusDescriptor.description,
+    inputSchema: schedulerStatusInput,
+    annotations: readOnly
+  }, async (_args, ctx) => record(services, transport, schedulerStatusDescriptor.name, ctx, {}, [], async () => {
+    if (!services.getSchedulerStatus) return failure({ category: "unavailable", message: UNAVAILABLE_MESSAGE });
+    const result = await services.getSchedulerStatus();
+    return result.ok ? success(result.value) : failure(result.error);
+  }));
 }

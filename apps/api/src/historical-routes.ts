@@ -6,13 +6,19 @@ import {
   candleRangeNoteSchema,
   candleRangeRequestSchema,
   historicalCandleSchema,
+  historicalRoutingSettingsSchema,
   historicalSchedulerBudgetResetSchema,
   historicalSchedulerSettingsSchema,
   historicalSchedulerStatusSchema,
   historicalSyncConfigSchema,
   historicalSyncJobViewSchema,
+  HISTORICAL_ROUTING_SETTINGS_KEY,
   HISTORICAL_SCHEDULER_ENABLED_KEY,
+  HISTORICAL_SESSION_SCHEDULER_ENABLED_KEY,
   istDateString,
+  marketSessionRefreshResultSchema,
+  marketSessionSchema,
+  parseHistoricalRoutingSettings,
   parseHistoricalSchedule,
   retentionCleanupResultSchema,
   retentionSettingsSchema,
@@ -23,7 +29,7 @@ import {
   type ProviderId,
   type RetentionCleanupResult as RetentionCleanupResultContract
 } from "@markethub/contracts";
-import type { CatalogRepository, HistoricalCandleService } from "@markethub/market-core";
+import type { CatalogRepository, HistoricalCandleService, MarketSessionCalendar } from "@markethub/market-core";
 import {
   parseRateGateState,
   previewBackfill,
@@ -50,6 +56,8 @@ export interface HistoricalRouteDependencies {
   jobs?: HistoricalSyncJobRepository;
   /** Canonical catalog for backfill preview eligibility. */
   catalog?: CatalogRepository;
+  /** P1 market session calendar (official schedule cache + refresh). */
+  calendar?: MarketSessionCalendar;
   /** G0-C: injected write coordinator for fail-fast interactive writes. */
   writeGuard?: ApiWriteGuard | undefined;
   now?: () => number;
@@ -111,6 +119,31 @@ function readBackfillAttempts(settings: AppSettings, nowMs: number): Partial<Rec
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** Shared scheduler status composition for the REST route and the MCP tool. */
+export function composeHistoricalSchedulerStatus(input: {
+  settings: AppSettings;
+  jobs: HistoricalSyncJobRepository;
+  now: () => number;
+}): import("@markethub/contracts").HistoricalSchedulerStatus {
+  const enabled = input.settings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === "true";
+  const attempts = readBackfillAttempts(input.settings, input.now());
+  const remainingByProvider: Record<string, number> = {};
+  if (!("error" in attempts)) {
+    for (const [provider, used] of Object.entries(attempts)) {
+      const cap = rateGateLimitsFor(provider as ProviderId).maxBackfillDayRequests ?? 0;
+      remainingByProvider[provider] = Math.max(0, cap - (used ?? 0));
+    }
+  }
+  return historicalSchedulerStatusSchema.parse({
+    enabled,
+    sessionSchedulerEnabled: input.settings.getMeta(HISTORICAL_SESSION_SCHEDULER_ENABLED_KEY) === "true",
+    routing: parseHistoricalRoutingSettings(input.settings.getMeta(HISTORICAL_ROUTING_SETTINGS_KEY)),
+    jobsByStatus: input.jobs.countsByStatus(),
+    stateValid: !("error" in attempts),
+    backfillCap: { remainingByProvider }
+  });
 }
 
 /** Cached historical reads, sync config CRUD and validated retention. No market logic here. */
@@ -216,6 +249,10 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     requestedFromMs: row.requestedFromMs, requestedToMs: row.requestedToMs,
     nextFromMs: row.nextFromMs, nextAttemptAtMs: row.nextAttemptAtMs,
     pauseReason: row.pauseReason, scheduledForMs: row.scheduledForMs,
+    sessionDate: row.sessionDate,
+    taskKind: row.taskKind === "EOD" ? "EOD" : null,
+    requestedMode: row.requestedMode === "AUTO" || row.requestedMode === "MANUAL" || row.requestedMode === "PREFER"
+      ? row.requestedMode : null,
     attemptCount: row.attemptCount, providerRequests: row.providerRequests,
     consecutiveEmpty: row.consecutiveEmpty,
     providersTriedJson: row.providersTriedJson, unavailableJson: row.unavailableJson,
@@ -323,21 +360,7 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
   // --- Scheduler status and enable switch (WebUI-owned) ---
   app.get("/api/historical/scheduler", (c) => {
     if (!deps.jobs) return c.json(apiErrorSchema.parse({ error: "unavailable", message: "Job records unavailable" }), 503);
-    const enabled = deps.settings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === "true";
-    const attempts = readBackfillAttempts(deps.settings, now());
-    const remainingByProvider: Record<string, number> = {};
-    if (!("error" in attempts)) {
-      for (const [provider, used] of Object.entries(attempts)) {
-        const cap = rateGateLimitsFor(provider as ProviderId).maxBackfillDayRequests ?? 0;
-        remainingByProvider[provider] = Math.max(0, cap - (used ?? 0));
-      }
-    }
-    return c.json(historicalSchedulerStatusSchema.parse({
-      enabled,
-      jobsByStatus: deps.jobs.countsByStatus(),
-      stateValid: !("error" in attempts),
-      backfillCap: { remainingByProvider }
-    }));
+    return c.json(composeHistoricalSchedulerStatus({ settings: deps.settings, jobs: deps.jobs, now }));
   });
 
   app.post("/api/historical/scheduler/reset-budget", (c) => {
@@ -376,7 +399,65 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     const busy = writeBusyResponse(deps.writeGuard);
     if (busy) return busy;
     deps.settings.setMeta(HISTORICAL_SCHEDULER_ENABLED_KEY, parsed.data.enabled ? "true" : "false");
-    return c.json({ enabled: parsed.data.enabled });
+    if (parsed.data.sessionSchedulerEnabled !== undefined) {
+      deps.settings.setMeta(HISTORICAL_SESSION_SCHEDULER_ENABLED_KEY, parsed.data.sessionSchedulerEnabled ? "true" : "false");
+    }
+    return c.json({
+      enabled: parsed.data.enabled,
+      ...(parsed.data.sessionSchedulerEnabled !== undefined ? { sessionSchedulerEnabled: parsed.data.sessionSchedulerEnabled } : {})
+    });
+  });
+
+  // --- Routing mode (P1, WebUI-owned; AUTO default, MANUAL strict) ---
+  app.get("/api/historical/routing", (c) => {
+    return c.json(parseHistoricalRoutingSettings(deps.settings.getMeta(HISTORICAL_ROUTING_SETTINGS_KEY)));
+  });
+
+  app.put("/api/historical/routing", async (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Routing configuration is local-owner only" }), 403);
+    }
+    const parsed = historicalRoutingSettingsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json(apiErrorSchema.parse({
+        error: "invalid_request",
+        message: parsed.error.issues[0]?.message ?? "Invalid routing settings"
+      }), 400);
+    }
+    const busy = writeBusyResponse(deps.writeGuard);
+    if (busy) return busy;
+    deps.settings.setMeta(HISTORICAL_ROUTING_SETTINGS_KEY, JSON.stringify(parsed.data));
+    return c.json(parsed.data);
+  });
+
+  // --- Market session calendar (P1): query + explicit operator refresh ---
+  app.get("/api/market/sessions", (c) => {
+    const date = c.req.query("date") ?? istDateString(now());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "date must be YYYY-MM-DD" }), 400);
+    }
+    if (!deps.calendar) {
+      return c.json(apiErrorSchema.parse({ error: "unavailable", message: "Market session calendar unavailable" }), 503);
+    }
+    return c.json({ date, sessions: deps.calendar.listForDate(date).map((s) => marketSessionSchema.parse(s)) });
+  });
+
+  app.post("/api/market/sessions/refresh", async (c) => {
+    if (!isLocalPeer(c.req.raw, c.env)) {
+      return c.json(apiErrorSchema.parse({ error: "forbidden", message: "Calendar refresh is local-owner only" }), 403);
+    }
+    if (!deps.calendar) {
+      return c.json(apiErrorSchema.parse({ error: "unavailable", message: "Market session calendar unavailable" }), 503);
+    }
+    const body = await c.req.json().catch(() => ({})) as { date?: unknown };
+    const date = typeof body?.date === "string" ? body.date : istDateString(now());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "date must be YYYY-MM-DD" }), 400);
+    }
+    const busy = writeBusyResponse(deps.writeGuard);
+    if (busy) return busy;
+    const result = await deps.calendar.refreshForDate({ sessionDate: date, force: true });
+    return c.json(marketSessionRefreshResultSchema.parse(result));
   });
 
   // --- Retention (validated app_meta, covers both CANDLE and SNAPSHOT classes) ---

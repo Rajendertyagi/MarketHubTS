@@ -208,6 +208,8 @@ export interface McpServices {
   readOnDemandQuotes(req: McpOnDemandQuoteRequest): Promise<McpResult<McpOnDemandQuoteResult>>;
   /** WP5E — futures chain (native FYERS / derived Upstox), read-only. */
   readFuturesChain(req: McpFuturesChainRequest): Promise<McpResult<McpFuturesChainResult>>;
+  /** P1 — durable scheduler/routing status, read-only (optional in simple compositions). */
+  getSchedulerStatus?(): Promise<McpResult<import("@markethub/contracts").HistoricalSchedulerStatus>>;
   /** M6-C — durable activity recording (best-effort). */
   startActivity(req: McpActivityStartRequest): Promise<McpResult<McpActivityStartResult>>;
   completeActivity(req: McpActivityCompleteRequest): Promise<McpResult<McpActivityCompleteResult>>;

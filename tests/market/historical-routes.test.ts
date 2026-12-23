@@ -586,7 +586,7 @@ describe("WP6A — retention cleanup behavior", () => {
 });
 
 describe("Phase 3 backfill job routes", () => {
-  function makeApp() {
+  function makeApp(marketCalendar?: import("../../packages/market-core/src/index").MarketSessionCalendar) {
     const dir = mkdtempSync(join(tmpdir(), "mh-backfill-routes-"));
     const db = openDatabase({ dbPath: join(dir, "jobs.sqlite"), migrate: true });
     resetConfigCache();
@@ -597,7 +597,8 @@ describe("Phase 3 backfill job routes", () => {
         : []
     } as any;
     const app = createApp({
-      config, db, logger: createLogger("error"), startedAt: Date.now(), catalogRepo
+      config, db, logger: createLogger("error"), startedAt: Date.now(), catalogRepo,
+      ...(marketCalendar ? { marketCalendar } : {})
     });
     return { app, db, dir };
   }
@@ -678,6 +679,8 @@ describe("Phase 3 backfill job routes", () => {
       expect((await json(await enable())).enabled).toBe(true);
       const after = await json(await h.app.request("/api/historical/scheduler", {}, localEnv));
       expect(after.enabled).toBe(true);
+      expect(after.sessionSchedulerEnabled).toBe(false); // P1 cutover OFF by default
+      expect(after.routing).toEqual({ mode: "AUTO", provider: null });
       expect(after.jobsByStatus).toEqual({});
       expect(after.stateValid).toBe(true);
       expect(after.backfillCap.remainingByProvider.FYERS).toBe(100);
@@ -710,8 +713,55 @@ describe("Phase 3 backfill job routes", () => {
     } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
   });
 
-  test("schedule editor validates {everyMinutes} and stores null as unscheduled", async () => {
+  test("routing mode round-trips through the strict contract and is local-owner only", async () => {
     const h = makeApp();
+    try {
+      expect(await json(await h.app.request("/api/historical/routing", {}, localEnv))).toEqual({ mode: "AUTO", provider: null });
+      const put = (body: unknown, env = localEnv) => h.app.request("/api/historical/routing", {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+      }, env);
+      expect((await put({ mode: "MANUAL", provider: null })).status).toBe(400); // MANUAL needs a provider
+      expect((await put({ mode: "AUTO", provider: null, extra: 1 })).status).toBe(400);
+      expect((await put({ mode: "AUTO", provider: null }, remoteEnv)).status).toBe(403);
+      expect(await json(await put({ mode: "MANUAL", provider: "FYERS" }))).toEqual({ mode: "MANUAL", provider: "FYERS" });
+      expect(await json(await h.app.request("/api/historical/routing", {}, localEnv))).toEqual({ mode: "MANUAL", provider: "FYERS" });
+    } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
+  });
+
+  test("session calendar query and explicit refresh share the calendar service", async () => {
+    const NOW = Date.parse("2026-01-05T09:00:00+05:30");
+    const rows = new Map<string, import("../../packages/contracts/src/index").MarketSession>();
+    const key = (e: string, s: string, d: string) => `${e}|${s}|${d}`;
+    const calendar = new (await import("../../packages/market-core/src/index")).MarketSessionCalendar({
+      sessions: {
+        get: (e, s, d) => rows.get(key(e, s, d)) ?? null,
+        upsert: (row) => { rows.set(key(row.exchange, row.segment, row.sessionDate), row); },
+        listForDate: (d) => [...rows.values()].filter((r) => r.sessionDate === d)
+      },
+      provider: {
+        id: "UPSTOX",
+        fetchHolidays: async () => ({ status: "success", data: [] }),
+        fetchTimings: async () => ({ status: "success", data: { start_time: "09:15:00", end_time: "15:30:00", status: "open" } }),
+        fetchStatus: async () => ({ status: "success", data: { exchange: "NSE", status: "open" } })
+      },
+      now: () => NOW
+    });
+    const h = makeApp(calendar);
+    try {
+      expect((await h.app.request("/api/market/sessions?date=2026-01-05", {}, localEnv)).status).toBe(200);
+      expect((await json(await h.app.request("/api/market/sessions?date=2026-01-05", {}, localEnv))).sessions).toEqual([]);
+      const refresh = await json(await jsonPost(h.app, "/api/market/sessions/refresh", { date: "2026-01-05" }));
+      expect(refresh.refreshed).toBe(true);
+      expect(refresh.sessions).toHaveLength(4); // NSE/BSE x CASH/FO
+      const listed = await json(await h.app.request("/api/market/sessions?date=2026-01-05", {}, localEnv));
+      expect(listed.sessions).toHaveLength(4);
+      expect(listed.sessions.every((s: { state: string }) => s.state === "OPEN")).toBe(true);
+      expect((await h.app.request("/api/market/sessions/refresh", { method: "POST" }, remoteEnv)).status).toBe(403);
+      expect((await h.app.request("/api/market/sessions?date=not-a-date", {}, localEnv)).status).toBe(400);
+    } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
+  });
+
+  test("schedule editor validates {everyMinutes} and stores null as unscheduled", async () => {    const h = makeApp();
     try {
       const created = await jsonPost(h.app, "/api/historical/sync-configs", {
         id: "cfg-s", canonicalId: CANON, interval: "5m", enabled: true,

@@ -2,12 +2,16 @@ import {
   parseHistoricalSchedule,
   providerPolicySchema,
   istDateString,
+  parseIstDateOnly,
   type CandleInterval,
   type CandleRangeNote,
   type CandleRangeRequest,
   type HistoricalCandle,
   type HistoricalSyncConfig,
-  type ProviderId
+  type MarketSegment,
+  type ProviderId,
+  type ProviderPolicy,
+  type RoutingMode
 } from "@markethub/contracts";
 import {
   CASH_SESSION, EXPIRING_INDEX_DERIVATIVE_SESSION, FNO_SESSION,
@@ -25,6 +29,10 @@ import type { ChunkFetchOutcome } from "./service";
  * All seams are structural: market-core never imports the database package.
  */
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Official premarket calendar/catalog refresh time (IST). */
+export const PREMARKET_REFRESH_MINUTES = 8 * 60 + 30;
+/** EOD work becomes eligible this long after the official session close. */
+export const EOD_DUE_DELAY_MINUTES = 15;
 
 export interface RunnerJob {
   runId: string;
@@ -40,6 +48,10 @@ export interface RunnerJob {
   pauseReason: string | null;
   cancelRequestedAtMs: number | null;
   scheduledForMs: number | null;
+  /** P1 session identity (null for legacy incremental/backfill rows). */
+  sessionDate?: string | null;
+  taskKind?: string | null;
+  requestedMode?: string | null;
   configSnapshotJson: string;
   consecutiveEmpty: number;
   providersTriedJson?: string;
@@ -58,6 +70,10 @@ export interface RunnerEnqueueInput {
   requestedFromMs: number;
   requestedToMs: number;
   scheduledForMs?: number | null;
+  /** P1 session identity persisted with the job. */
+  sessionDate?: string | null;
+  taskKind?: string | null;
+  requestedMode?: string | null;
   configSnapshotJson: string;
   now: Date;
 }
@@ -104,10 +120,30 @@ export interface RunnerConfigSource {
 /** Minimal catalog seam for session-profile and instrument checks. */
 export interface RunnerCatalogSource {
   getInstrumentByCanonicalId(canonicalId: string): Promise<{
+    exchange?: string;
     segment?: string;
     instrumentCategory?: string;
     derivative?: { expiryDate?: string | null };
   } | null>;
+}
+
+/** Normalized calendar decision (implemented by the market session calendar). */
+export interface RunnerCalendarDecision {
+  state: "OPEN" | "CLOSED" | "UNKNOWN";
+  openMinutes: number | null;
+  endMinutes: number | null;
+  special: boolean;
+  source: string;
+}
+
+/**
+ * Calendar seam for the runner. `getSession` is synchronous (durable rows);
+ * `refreshForDate` is the premarket/startup refresh and must never throw
+ * (failures keep the last verified schedule).
+ */
+export interface RunnerCalendarSource {
+  getSession(input: { exchange: string; segment: MarketSegment; sessionDate: string }): RunnerCalendarDecision;
+  refreshForDate?(input: { sessionDate: string; nowMs: number }): Promise<unknown>;
 }
 
 export interface RunnerCandleStore {
@@ -144,6 +180,23 @@ export interface HistoricalScheduleRunnerOptions {
    * backfill jobs still execute. Phase 4 enables it after live approval.
    */
   scheduledEnqueueEnabled?: () => boolean;
+  /** Exchange/segment calendar source (P1). Absent keeps the legacy interval policy. */
+  calendar?: RunnerCalendarSource;
+  /** WebUI-owned cutover switch: when true (and a calendar is configured) scheduled work is session-scoped EOD. */
+  sessionSchedulerEnabled?: () => boolean;
+  /** Requested routing mode persisted at enqueue (WebUI setting); defaults to the config policy or AUTO. */
+  requestedRouting?: () => { mode: "AUTO" | "MANUAL" | "PREFER"; provider: ProviderId | null };
+  /** Bound on chunks drained per tick for session-scoped jobs (default 100). */
+  maxChunksPerTick?: number;
+  /** How many missed sessions restart catch-up covers, oldest first (default 5). */
+  maxCatchUpSessions?: number;
+  /**
+   * Extra spacing between drained chunks (tests/observability). Production
+   * relies on the rate gate's minSpacingMs inside each provider fetch; the
+   * default adds no second delay.
+   */
+  chunkSpacingMs?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface RunnerTickResult {
@@ -160,6 +213,8 @@ export class HistoricalScheduleRunner {
   private currentRun: Promise<void> | null = null;
   private activeController: AbortController | null = null;
   private stopping = false;
+  /** Premarket calendar refresh runs at most once per IST date per process. */
+  private lastPremarketRefreshDate: string | null = null;
 
   constructor(private readonly opts: HistoricalScheduleRunnerOptions) {
     this.ownerId = opts.ownerId ?? `scheduler-${process.pid}`;
@@ -200,13 +255,37 @@ export class HistoricalScheduleRunner {
     await this.enqueueDue(now);
     const job = this.opts.jobs.claimDue({ owner: this.ownerId, now, ...(this.opts.leaseTtlMs !== undefined ? { leaseTtlMs: this.opts.leaseTtlMs } : {}) });
     if (!job) return { action: "idle" };
-    return this.execute(job, now);
+    let result = await this.execute(job, now);
+    // EOD drain loop: session-scoped chunks run sequentially within one tick,
+    // bounded, paced and cancellable, instead of one chunk per 30 s tick.
+    const drainBound = job.sessionDate ? (this.opts.maxChunksPerTick ?? 100) : 1;
+    let executed = 1;
+    while (result.outcome === "MORE_CHUNKS_DRAIN" && executed < drainBound && !this.stopping) {
+      const spacing = this.opts.chunkSpacingMs?.() ?? 0;
+      if (spacing > 0) await (this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(spacing);
+      if (this.stopping) break;
+      result = await this.execute(job, new Date(this.now()));
+      executed++;
+    }
+    if (result.outcome === "MORE_CHUNKS_DRAIN") {
+      if (this.stopping) {
+        this.finish(job, new Date(this.now()), "INTERRUPTED");
+        return { action: "executed", runId: job.runId, outcome: "ABORTED" };
+      }
+      this.finish(job, new Date(this.now()), "PAUSED", { nextAttemptAtMs: this.now() + this.tickIntervalMs });
+      return { action: "executed", runId: job.runId, outcome: "PAUSED_MORE_CHUNKS" };
+    }
+    return result;
   }
 
   /** At most one coalesced job per due config (unique scheduled occurrence). */
   private async enqueueDue(now: Date): Promise<void> {
     // Absent callback means OFF: scheduled execution is opt-in by construction.
     if (!this.opts.scheduledEnqueueEnabled?.()) return;
+    if (this.opts.calendar && this.opts.sessionSchedulerEnabled?.()) {
+      await this.enqueueSessionTasks(now);
+      return;
+    }
     const nowMs = now.getTime();
     for (const config of this.opts.configs.listSyncConfigs()) {
       if (!config.enabled) continue;
@@ -247,15 +326,193 @@ export class HistoricalScheduleRunner {
     }
   }
 
+  private async enqueueSessionTasks(now: Date): Promise<void> {
+    const calendar = this.opts.calendar;
+    if (!calendar) return;
+    const nowMs = now.getTime();
+    const today = istDateString(nowMs);
+    // Premarket refresh at 08:30 IST (daily) plus one startup refresh even
+    // before 08:30, once per IST date per process. A failure is fail-closed:
+    // the last verified schedule is used and no retry storm follows.
+    if (this.lastPremarketRefreshDate !== today) {
+      const premarketMs = parseIstDateOnly(today) + PREMARKET_REFRESH_MINUTES * 60_000;
+      const startupRefresh = this.lastPremarketRefreshDate === null;
+      if ((nowMs >= premarketMs || startupRefresh) && calendar.refreshForDate) {
+        this.lastPremarketRefreshDate = today;
+        try {
+          await calendar.refreshForDate({ sessionDate: today, nowMs });
+        } catch {
+          // Fail closed; do not clear the marker (no retry storm within a day).
+        }
+      }
+    }
+    const maxSessions = this.opts.maxCatchUpSessions ?? 5;
+    for (const config of this.opts.configs.listSyncConfigs()) {
+      if (!config.enabled) continue;
+      const parsed = parseHistoricalSchedule(config.scheduleJson);
+      if (!parsed.ok || parsed.schedule === null) continue;
+      const scope = await this.sessionScopeFor(config.canonicalId);
+      const interval = config.interval as CandleInterval;
+      const dueDates = this.dueSessionDates({ scope, today, maxSessions });
+      if (dueDates === null) continue; // calendar unknown: fail closed, enqueue nothing
+      const routing = this.requestedRoutingFor(config);
+      // Oldest first, bounded: older sessions become explicit backfill work.
+      for (const sessionDate of [...dueDates].reverse()) {
+        const decision = calendar.getSession({ ...scope, sessionDate });
+        if (decision.state !== "OPEN" || decision.openMinutes === null || decision.endMinutes === null) continue;
+        const dayStart = parseIstDateOnly(sessionDate);
+        if (!Number.isFinite(dayStart)) continue;
+        const intraday = intervalStepMs(interval) !== null;
+        let fromMs = intraday ? dayStart + decision.openMinutes * 60_000 : dayStart;
+        const toMs = intraday ? dayStart + decision.endMinutes * 60_000 - 1 : dayStart + 24 * 60 * 60_000 - 1;
+        const dueMs = dayStart + (decision.endMinutes + EOD_DUE_DELAY_MINUTES) * 60_000;
+        if (dueMs > nowMs) continue; // EOD not due yet
+        // Only missing ranges: resume after the latest stored candle instead of
+        // re-fetching stored data, and skip a fully covered session.
+        const stored = this.opts.candles.getCandles(config.canonicalId, interval, fromMs, toMs);
+        const step = intervalStepMs(interval);
+        if (stored.length > 0) {
+          const latest = Math.max(...stored.map((s) => s.tsMs));
+          if (step === null || latest + step > toMs) continue; // covered
+          fromMs = latest + step;
+        }
+        this.opts.jobs.enqueue({
+          runId: crypto.randomUUID(),
+          configId: config.id,
+          canonicalId: config.canonicalId,
+          interval: config.interval,
+          kind: "SCHEDULED_INCREMENTAL",
+          requestedFromMs: fromMs,
+          requestedToMs: toMs,
+          scheduledForMs: dueMs,
+          sessionDate,
+          taskKind: "EOD",
+          requestedMode: routing.mode,
+          configSnapshotJson: JSON.stringify(config),
+          now
+        });
+      }
+    }
+  }
+
+  /**
+   * Most recent due trading sessions (newest first), bounded. Returns null when
+   * the calendar cannot answer for a scanned date (fail closed). Weekends and
+   * holidays are skipped by asking the calendar, never by a hardcoded list.
+   */
+  private dueSessionDates(input: {
+    scope: { exchange: string; segment: MarketSegment };
+    today: string;
+    maxSessions: number;
+  }): string[] | null {
+    const calendar = this.opts.calendar;
+    if (!calendar) return null;
+    const dates: string[] = [];
+    let cursor = parseIstDateOnly(input.today);
+    if (!Number.isFinite(cursor)) return null;
+    // Scan at most 21 days back: enough for long holiday stretches without unbounded work.
+    for (let i = 0; i < 21 && dates.length < input.maxSessions; i++, cursor -= 24 * 60 * 60_000) {
+      const sessionDate = istDateString(cursor);
+      const decision = calendar.getSession({ ...input.scope, sessionDate });
+      if (decision.state === "UNKNOWN") return null;
+      if (decision.state === "OPEN") dates.push(sessionDate);
+    }
+    return dates;
+  }
+
+  /** Exchange/segment scope from the canonical ID and catalog instrument. */
+  private async sessionScopeFor(canonicalId: string): Promise<{ exchange: string; segment: MarketSegment }> {
+    const exchange = canonicalId.split("|")[1] ?? "NSE";
+    let segment: MarketSegment = "CASH";
+    if (this.opts.catalog) {
+      try {
+        const instrument = await this.opts.catalog.getInstrumentByCanonicalId(canonicalId);
+        if (instrument && (instrument.segment === "FO" || instrument.derivative)) segment = "FO";
+      } catch {
+        segment = "CASH";
+      }
+    }
+    return { exchange, segment };
+  }
+
+  /** Parsed per-config provider policy; malformed JSON means no policy. */
+  private configPolicy(config: HistoricalSyncConfig): ProviderPolicy {
+    if (!config.providerPolicyJson) return {};
+    try {
+      const parsed = providerPolicySchema.safeParse(JSON.parse(config.providerPolicyJson));
+      return parsed.success ? parsed.data : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * Routing used at enqueue time (persisted with session jobs). The per-config
+   * policy wins over the global WebUI routing setting, field by field; the
+   * global setting is only the default for what the config does not specify.
+   * A policy that names a preferred provider without a mode keeps the legacy
+   * PREFER semantics documented on providerPolicySchema, so the global mode
+   * applies only when the config specifies no routing at all. AUTO is the
+   * final default.
+   */
+  private requestedRoutingFor(config: HistoricalSyncConfig): { mode: RoutingMode; provider: ProviderId | null } {
+    const policy = this.configPolicy(config);
+    const global = this.opts.requestedRouting?.();
+    const policyMode = policy.mode ?? (policy.preferredProvider ? "PREFER" : undefined);
+    return {
+      mode: policyMode ?? global?.mode ?? "AUTO",
+      provider: policy.preferredProvider ?? global?.provider ?? null
+    };
+  }
+
+  /**
+   * Routing for one job execution. The mode persisted at enqueue is the
+   * authority (a later WebUI change never rewrites in-flight work); legacy
+   * rows without a persisted mode resolve from the config policy/global
+   * setting. Provider semantics follow the mode:
+   * - AUTO: never pin a provider; the service fails over across eligible ones.
+   * - MANUAL: strict; only the resolved provider is tried (no fallback), and a
+   *   missing provider fails closed inside the service.
+   * - PREFER: the resolved provider first, then the remaining providers
+   *   (legacy merge-all order).
+   */
+  private jobRouting(job: RunnerJob, config: HistoricalSyncConfig): { mode: RoutingMode; provider?: ProviderId } {
+    const requested = this.requestedRoutingFor(config);
+    const persisted = job.requestedMode;
+    const mode: RoutingMode = persisted === "AUTO" || persisted === "MANUAL" || persisted === "PREFER"
+      ? persisted
+      : requested.mode;
+    if (mode === "AUTO") return { mode };
+    return { mode, ...(requested.provider ? { provider: requested.provider } : {}) };
+  }
+
   private async execute(job: RunnerJob, now: Date): Promise<RunnerTickResult> {
     const controller = new AbortController();
     this.activeController = controller;
     const nowMs = now.getTime();
     const interval = job.interval as CandleInterval;
     try {
+      // Observe a durable cancel request between drained chunks (the job row
+      // is the authority; the claimed copy can be stale).
+      const durable = this.opts.jobs.get?.(job.runId);
+      if (durable && durable.cancelRequestedAtMs !== null) job.cancelRequestedAtMs = durable.cancelRequestedAtMs;
       if (job.cancelRequestedAtMs !== null) {
         this.finish(job, now, "CANCELLED");
         return { action: "executed", runId: job.runId, outcome: "CANCELLED" };
+      }
+      // P1 session gate: a session-scoped job never fetches outside a verified
+      // official session (special sessions come from the calendar windows).
+      if (job.sessionDate && this.opts.calendar) {
+        const scope = await this.sessionScopeFor(job.canonicalId);
+        const decision = this.opts.calendar.getSession({ ...scope, sessionDate: job.sessionDate });
+        if (decision.state === "UNKNOWN") {
+          this.finish(job, now, "PAUSED", { pauseReason: "CALENDAR_UNKNOWN", nextAttemptAtMs: nowMs + 60 * 60_000 });
+          return { action: "executed", runId: job.runId, outcome: "CALENDAR_UNKNOWN" };
+        }
+        if (decision.state !== "OPEN") {
+          this.finish(job, now, "PAUSED", { pauseReason: "SESSION_CLOSED" });
+          return { action: "executed", runId: job.runId, outcome: "SESSION_CLOSED" };
+        }
       }
       let config: HistoricalSyncConfig;
       try {
@@ -279,7 +536,7 @@ export class HistoricalScheduleRunner {
 
       let fromMs: number;
       let toMs: number;
-      const session = await this.sessionProfileFor(job.canonicalId, interval, nowMs);
+      const session = await this.sessionProfileFor(job.canonicalId, interval, nowMs, job.sessionDate ?? null);
       if (job.kind === "SCHEDULED_INCREMENTAL") {
         if (job.requestedToMs > job.requestedFromMs) {
           // Durable bounds persisted at enqueue: always resume by cursor.
@@ -327,12 +584,13 @@ export class HistoricalScheduleRunner {
         return { action: "executed", runId: job.runId, outcome: "EMPTY_RANGE" };
       }
       const chunk = chunks[0]!;
-      const provider = this.preferredProvider(config);
+      const routing = this.jobRouting(job, config);
       const request: CandleRangeRequest = {
         canonicalId: job.canonicalId, interval,
         fromMs: chunk.fromMs, toMs: chunk.toMs,
         sessionEndMinutes: session.endMinutes,
-        ...(provider ? { provider } : {})
+        routingMode: routing.mode,
+        ...(routing.provider ? { provider: routing.provider } : {})
       };
       this.opts.jobs.heartbeat?.(job.runId, this.ownerId, now);
       const chunkOutcome = await runWithRequestContext(
@@ -456,6 +714,12 @@ export class HistoricalScheduleRunner {
         this.finish(job, commitNow, "SUCCEEDED");
         return { action: "executed", runId: job.runId, outcome: "SUCCEEDED" };
       }
+      if (job.sessionDate) {
+        // Session-scoped chunk: keep the lease and let the tick drain the next
+        // chunk sequentially (bounded, paced, cancellable in runOnce).
+        job.nextFromMs = nextFrom;
+        return { action: "executed", runId: job.runId, outcome: "MORE_CHUNKS_DRAIN" };
+      }
       this.finish(job, commitNow, "PAUSED", { nextAttemptAtMs: commitMs + this.tickIntervalMs });
       return { action: "executed", runId: job.runId, outcome: "PAUSED_MORE_CHUNKS" };
     } catch (error) {
@@ -505,11 +769,19 @@ export class HistoricalScheduleRunner {
   }
 
   /**
-   * Session profile for completed-candle boundaries: cash instruments 09:15-15:30;
-   * NSE equity derivatives 09:15-15:45 since 2026-12-07, except expiring index
-   * derivatives which still close at 15:30. Unknown instruments default to cash.
+   * Session profile for completed-candle boundaries. When a session calendar
+   * is configured and has a verified OPEN decision for the date, its official
+   * windows win (special sessions included). Otherwise the legacy heuristics
+   * apply: cash instruments 09:15-15:30; NSE equity derivatives 09:15-15:45
+   * since 2026-12-07, except expiring index derivatives which still close at
+   * 15:30. Unknown instruments default to cash.
    */
-  private async sessionProfileFor(canonicalId: string, interval: CandleInterval, nowMs: number): Promise<SessionProfile> {
+  private async sessionProfileFor(
+    canonicalId: string,
+    interval: CandleInterval,
+    nowMs: number,
+    sessionDate: string | null = null
+  ): Promise<SessionProfile> {
     if (intervalStepMs(interval) === null) return CASH_SESSION; // period classes unaffected
     let instrument: { segment?: string; instrumentCategory?: string; derivative?: { expiryDate?: string | null } } | null = null;
     if (this.opts.catalog) {
@@ -519,8 +791,18 @@ export class HistoricalScheduleRunner {
         instrument = null;
       }
     }
+    const isDerivative = Boolean(instrument?.derivative) || instrument?.segment === "FO";
+    if (this.opts.calendar) {
+      const decision = this.opts.calendar.getSession({
+        exchange: canonicalId.split("|")[1] ?? "NSE",
+        segment: isDerivative ? "FO" : "CASH",
+        sessionDate: sessionDate ?? istDateString(nowMs)
+      });
+      if (decision.state === "OPEN" && decision.openMinutes !== null && decision.endMinutes !== null) {
+        return { openMinutes: decision.openMinutes, endMinutes: decision.endMinutes };
+      }
+    }
     if (!instrument) return CASH_SESSION;
-    const isDerivative = Boolean(instrument.derivative) || instrument.segment === "FO";
     if (!isDerivative) return CASH_SESSION;
     // Only EXPIRING INDEX derivatives keep the 15:30 close; other derivatives
     // (incl. stock derivatives) follow the 15:45 F&O session.
@@ -543,15 +825,5 @@ export class HistoricalScheduleRunner {
       cursor = last + 1;
     }
     return last;
-  }
-
-  private preferredProvider(config: HistoricalSyncConfig): ProviderId | undefined {
-    if (!config.providerPolicyJson) return undefined;
-    try {
-      const parsed = providerPolicySchema.safeParse(JSON.parse(config.providerPolicyJson));
-      return parsed.success ? parsed.data.preferredProvider : undefined;
-    } catch {
-      return undefined;
-    }
   }
 }

@@ -1,14 +1,23 @@
 import { resolve } from "node:path";
-import { HISTORICAL_SCHEDULER_ENABLED_KEY } from "@markethub/contracts";
+import {
+  HISTORICAL_ROUTING_SETTINGS_KEY,
+  HISTORICAL_SCHEDULER_ENABLED_KEY,
+  HISTORICAL_SESSION_SCHEDULER_ENABLED_KEY,
+  parseHistoricalRoutingSettings
+} from "@markethub/contracts";
 import { loadConfig, providerConfigFromAppConfig, redactConfigForLog } from "@markethub/config";
 import {
   openDatabase, runMigrations, defaultMigrationsFolder, SqliteCredentialStore, SqliteProviderSettings,
   SqliteProviderAuthStateStore, SqliteSubscriptionRepository, SqliteCatalogRepository, AppSettings, CandleRepository, SnapshotRepository,
-  McpActivityRepository, HistoricalSyncJobRepository, type DatabaseHandle
+  McpActivityRepository, HistoricalSyncJobRepository, MarketSessionRepository, ProviderDataCacheRepository, type DatabaseHandle
 } from "@markethub/database";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMcpServer } from "@markethub/mcp-core";
-import { MarketDataService, ProviderRegistry, CatalogSyncService, CatalogMasterRefresh, fetchWithTimeout, HistoricalScheduleRunner } from "@markethub/market-core";
+import {
+  MarketDataService, ProviderRegistry, CatalogSyncService, CatalogMasterRefresh, fetchWithTimeout,
+  HistoricalScheduleRunner, MarketSessionCalendar, FYERS_EMERGENCY_RATE_GATE_LIMITS,
+  type RunnerCalendarSource
+} from "@markethub/market-core";
 import { LiveEventHub } from "@markethub/realtime";
 import { UpstoxAdapter } from "@markethub/broker-upstox";
 import { FyersAdapter } from "@markethub/broker-fyers";
@@ -19,7 +28,9 @@ import { wrapMcpHandlerFetch, MCP_SSE_MAX_BUFFERED_BYTES, MCP_SSE_MAX_BUFFERED_F
 import { createLogger } from "./lib/logger";
 import { StreamSupervisor } from "./stream-supervisor";
 import { createUpstoxDriver, createFyersDriver } from "./provider-driver-factory";
+import { UpstoxMarketInformationProvider } from "./upstox-market-info-provider";
 import { SubscriptionCoordinator } from "./subscription-coordinator";
+import { composeHistoricalSchedulerStatus } from "./historical-routes";
 import {
   CatalogRefreshChildManager, type ManagerEvent, type ManagerOwnershipHooks
 } from "./catalog-refresh-child-manager";
@@ -487,12 +498,49 @@ async function main() {
   // services (on-demand quote/depth + futures chain) run LIVE under the
   // Stage G standing activation with the shared credential store.
   const appSettings = new AppSettings(db.db, writeCoordinator ?? undefined);
+  // P1 routing/emergency signals: Upstox authenticated right now?
+  const upstoxAvailable = (): boolean => {
+    try {
+      return registry.getStatuses().UPSTOX.authState === "AUTHENTICATED";
+    } catch {
+      return false;
+    }
+  };
   // Shared rate gate: one wrapped FetchLike for every REST adapter, routed per
   // documented provider quota family; state in app_meta written at B priority.
-  const gatedFetch = createQuotaAwareGatedFetch({ baseFetch: fetchWithTimeout, settings: appSettings });
+  // FYERS switches to its explicit emergency limit set only while Upstox is
+  // unavailable (owner decision 2026-12-23, revised 2026-12-24).
+  const gatedFetch = createQuotaAwareGatedFetch({
+    baseFetch: fetchWithTimeout,
+    settings: appSettings,
+    limitsFor: (domain) =>
+      domain.provider === "FYERS" && !upstoxAvailable() ? FYERS_EMERGENCY_RATE_GATE_LIMITS : undefined
+  });
   const candleRepo = new CandleRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const activityRepo = new McpActivityRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
+  // P1 data-layer foundation: durable session calendar + validated provider cache.
+  const sessionRepo = new MarketSessionRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
+  const providerCacheRepo = new ProviderDataCacheRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
+  const marketInfoProvider = new UpstoxMarketInformationProvider({ credentials, fetchImpl: gatedFetch });
+  const marketCalendar = new MarketSessionCalendar({
+    sessions: sessionRepo,
+    provider: marketInfoProvider,
+    cache: providerCacheRepo
+  });
+  const runnerCalendar: RunnerCalendarSource = {
+    getSession: ({ exchange, segment, sessionDate }) => {
+      const decision = marketCalendar.getSession({ exchange, segment, sessionDate });
+      return {
+        state: decision.state,
+        openMinutes: decision.openMinutes,
+        endMinutes: decision.endMinutes,
+        special: decision.special,
+        source: decision.source
+      };
+    },
+    refreshForDate: ({ sessionDate }) => marketCalendar.refreshForDate({ sessionDate })
+  };
   const restProviders = createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings, fetchImpl: gatedFetch });
   const m5ReadServices = createM5ReadServices({ mode: "live", credentials, settings, catalog, fetchImpl: gatedFetch });
   const { historicalService, snapshotService } = createM5Services({
@@ -502,7 +550,11 @@ async function main() {
     historicalProviders: restProviders.historical,
     optionChainProviders: restProviders.optionChain,
     catalog,
-    writeGuard: writeCoordinator ?? undefined
+    writeGuard: writeCoordinator ?? undefined,
+    defaultRouting: () => {
+      const routing = parseHistoricalRoutingSettings(appSettings.getMeta(HISTORICAL_ROUTING_SETTINGS_KEY));
+      return { mode: routing.mode, provider: routing.provider };
+    }
   });
   // Phase 3 worker: one app-owned loop over the durable job records. Scheduled
   // enqueue stays disabled until the owner enables the setting (Phase 4).
@@ -528,6 +580,14 @@ async function main() {
     service: historicalService,
     ownerId: `scheduler-${process.pid}`,
     scheduledEnqueueEnabled: () => appSettings.getMeta(HISTORICAL_SCHEDULER_ENABLED_KEY) === "true",
+    calendar: runnerCalendar,
+    sessionSchedulerEnabled: () => appSettings.getMeta(HISTORICAL_SESSION_SCHEDULER_ENABLED_KEY) === "true",
+    requestedRouting: () => {
+      const routing = parseHistoricalRoutingSettings(appSettings.getMeta(HISTORICAL_ROUTING_SETTINGS_KEY));
+      return { mode: routing.mode, provider: routing.provider };
+    },
+    maxChunksPerTick: 100,
+    maxCatchUpSessions: 5,
     onTick: (now) => {
       gatedFetch.flushPending();
       historicalJobRepo.prune(now);
@@ -547,7 +607,8 @@ async function main() {
       }),
       writeCoordinator ?? undefined,
       m5ReadServices.onDemand,
-      m5ReadServices.futuresChain
+      m5ReadServices.futuresChain,
+      () => composeHistoricalSchedulerStatus({ settings: appSettings, jobs: historicalJobRepo, now: () => Date.now() })
     )),
     {
       maxSubscriptions: MCP_MAX_SUBSCRIPTIONS,
@@ -593,6 +654,7 @@ async function main() {
     service, hub, coordinator, mcpHandler, catalogRepo: catalog, catalogRefresh,
     appSettings, candleRepo, snapshotRepo, historicalService, snapshotService, activityRepo,
     writeGuard: writeCoordinator ?? undefined,
+    marketCalendar,
     onDemandQuoteService: m5ReadServices.onDemand,
     futuresChainService: m5ReadServices.futuresChain
   });

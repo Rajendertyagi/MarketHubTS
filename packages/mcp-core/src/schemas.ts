@@ -85,3 +85,5 @@ export const futuresChainInput = z.object({
 });
 
 export const unavailableToolInput = z.object({});
+
+export const schedulerStatusInput = z.object({});

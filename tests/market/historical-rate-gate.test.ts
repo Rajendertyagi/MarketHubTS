@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  FYERS_EMERGENCY_RATE_GATE_LIMITS,
   FYERS_RATE_GATE_LIMITS,
   UPSTOX_RATE_GATE_LIMITS,
   assessRateGate,
   emptyRateGateState,
+  parseRateGateState,
   pruneRateGateWindows,
+  rateGateLimitsFor,
+  rateGateModeFor,
   recordRateGateRequest,
   rollRateGateDay
 } from "../../packages/market-core/src/index";
@@ -68,6 +72,94 @@ describe("rate gate accounting (pure)", () => {
     const rolled = rollRateGateDay(state, IST_DATE);
     expect(rolled.day.requests).toBe(0);
     expect(rolled.day.backfillAttempts).toBe(0);
+    expect(rolled.day.historyRequests).toBe(0);
+    expect(rolled.day.interactiveRequests).toBe(0);
     expect(rolled.buckets.data!.timestamps.length).toBe(1); // rolling window intact
+  });
+
+  // --- P1 lane caps -------------------------------------------------------
+
+  test("Upstox P1: 600/30min, 2,000/day all-lane, 1,200 history reserve", () => {
+    expect(UPSTOX_RATE_GATE_LIMITS.maxRequestsPerWindow).toBe(600);
+    expect(UPSTOX_RATE_GATE_LIMITS.maxAppDayRequests).toBe(2000);
+    expect(UPSTOX_RATE_GATE_LIMITS.reservedDayRequests).toBe(1200);
+    expect(UPSTOX_RATE_GATE_LIMITS.maxDayRequests).toBe(1200);
+    let state = emptyRateGateState(IST_DATE);
+    for (let i = 0; i < 1200; i++) {
+      state = recordRateGateRequest(state, { context: "SCHEDULED", bucket: "historical", nowMs: NOW + i * 1000 });
+    }
+    const later = NOW + 1200 * 1000 + 31 * MIN;
+    expect(assessRateGate(state, { context: "SCHEDULED", bucket: "historical", nowMs: later, istDate: IST_DATE, limits: UPSTOX_RATE_GATE_LIMITS }))
+      .toEqual({ admit: false, reason: "SCHEDULED_DAILY_CAP" });
+    // Interactive keeps its protected 800 share even after history used its 1,200.
+    expect(assessRateGate(state, { context: "INTERACTIVE", bucket: "quotes", nowMs: later, istDate: IST_DATE, limits: UPSTOX_RATE_GATE_LIMITS }).admit).toBe(true);
+  });
+
+  test("Upstox P1: interactive stops at its 800 share, then the all-lane 2,000 cap applies", () => {
+    let state = emptyRateGateState(IST_DATE);
+    for (let i = 0; i < 800; i++) {
+      state = recordRateGateRequest(state, { context: "INTERACTIVE", bucket: "quotes", nowMs: NOW + i * 1000 });
+    }
+    const later = NOW + 800 * 1000 + 31 * MIN;
+    expect(assessRateGate(state, { context: "INTERACTIVE", bucket: "quotes", nowMs: later, istDate: IST_DATE, limits: UPSTOX_RATE_GATE_LIMITS }))
+      .toEqual({ admit: false, reason: "APP_DAILY_CAP" });
+    // History reserve untouched by interactive traffic.
+    expect(assessRateGate(state, { context: "SCHEDULED", bucket: "historical", nowMs: later, istDate: IST_DATE, limits: UPSTOX_RATE_GATE_LIMITS }).admit).toBe(true);
+    for (let i = 0; i < 1200; i++) {
+      state = recordRateGateRequest(state, { context: "SCHEDULED", bucket: "historical", nowMs: NOW + 800 * 1000 + i * 1000 });
+    }
+    expect(assessRateGate(state, { context: "SCHEDULED", bucket: "historical", nowMs: later, istDate: IST_DATE, limits: UPSTOX_RATE_GATE_LIMITS }))
+      .toEqual({ admit: false, reason: "APP_DAILY_CAP" }); // 2,000 all-lane cap wins over the lane cap
+  });
+
+  test("FYERS explicit rolling 40/min window beside 1,300 ms spacing", () => {
+    expect(FYERS_RATE_GATE_LIMITS.maxRequestsPerWindow).toBe(40);
+    expect(FYERS_RATE_GATE_LIMITS.windowMs).toBe(60_000);
+    let state = emptyRateGateState(IST_DATE);
+    for (let i = 0; i < 40; i++) {
+      state = recordRateGateRequest(state, { context: "SCHEDULED", bucket: "data", nowMs: NOW + i * 1300 });
+    }
+    expect(assessRateGate(state, { context: "SCHEDULED", bucket: "data", nowMs: NOW + 40 * 1300, istDate: IST_DATE, limits: FYERS_RATE_GATE_LIMITS }))
+      .toEqual({ admit: false, reason: "WINDOW_CAP" });
+    const afterWindow = pruneRateGateWindows(state, NOW + 62_000, FYERS_RATE_GATE_LIMITS.windowMs!);
+    expect(assessRateGate(afterWindow, { context: "SCHEDULED", bucket: "data", nowMs: NOW + 62_000, istDate: IST_DATE, limits: FYERS_RATE_GATE_LIMITS }).admit).toBe(true);
+  });
+
+  test("FYERS emergency mode is explicit and splits 950 EOD + 250 interactive", () => {
+    expect(rateGateModeFor(true)).toBe("NORMAL");
+    expect(rateGateModeFor(false)).toBe("EMERGENCY");
+    expect(rateGateLimitsFor("FYERS")).toBe(FYERS_RATE_GATE_LIMITS);
+    expect(rateGateLimitsFor("FYERS", { mode: "EMERGENCY" })).toBe(FYERS_EMERGENCY_RATE_GATE_LIMITS);
+    expect(rateGateLimitsFor("UPSTOX", { mode: "EMERGENCY" })).toBe(UPSTOX_RATE_GATE_LIMITS);
+    let state = emptyRateGateState(IST_DATE);
+    for (let i = 0; i < 950; i++) {
+      state = recordRateGateRequest(state, { context: "SCHEDULED", bucket: "data", nowMs: NOW + i * 1300 });
+    }
+    const later = NOW + 950 * 1300 + MIN;
+    expect(assessRateGate(state, { context: "SCHEDULED", bucket: "data", nowMs: later, istDate: IST_DATE, limits: FYERS_EMERGENCY_RATE_GATE_LIMITS }))
+      .toEqual({ admit: false, reason: "SCHEDULED_DAILY_CAP" });
+    // Interactive reserve is not borrowed by EOD.
+    expect(assessRateGate(state, { context: "INTERACTIVE", bucket: "data", nowMs: later, istDate: IST_DATE, limits: FYERS_EMERGENCY_RATE_GATE_LIMITS }).admit).toBe(true);
+    for (let i = 0; i < 250; i++) {
+      state = recordRateGateRequest(state, { context: "INTERACTIVE", bucket: "data", nowMs: later + i * 1300 });
+    }
+    expect(assessRateGate(state, { context: "INTERACTIVE", bucket: "data", nowMs: later + 250 * 1300 + MIN, istDate: IST_DATE, limits: FYERS_EMERGENCY_RATE_GATE_LIMITS }))
+      .toEqual({ admit: false, reason: "APP_DAILY_CAP" });
+  });
+
+  test("v1 gate state upgrades conservatively; corrupt v2 state fails closed", () => {
+    const v1 = JSON.stringify({
+      version: 1,
+      day: { istDate: IST_DATE, requests: 7, backfillAttempts: 2 },
+      buckets: { data: { timestamps: [NOW], lastRequestAtMs: NOW } }
+    });
+    const upgraded = parseRateGateState(v1, IST_DATE);
+    expect(upgraded.version).toBe(2);
+    expect(upgraded.day.requests).toBe(7);
+    expect(upgraded.day.historyRequests).toBe(7); // unlabeled total counts as history
+    expect(upgraded.day.interactiveRequests).toBe(0);
+    expect(upgraded.buckets.data!.timestamps).toEqual([NOW]);
+    expect(() => parseRateGateState(JSON.stringify({ version: 2, day: { istDate: IST_DATE, requests: -1 }, buckets: {} }), IST_DATE))
+      .toThrow("RATE_GATE_STATE_CORRUPT");
   });
 });

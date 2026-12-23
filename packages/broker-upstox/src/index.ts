@@ -16,6 +16,8 @@ export { UpstoxHistoricalAdapter } from "./historical";
 export type { UpstoxHistoricalOptions, UpstoxCooldown } from "./historical";
 export { UpstoxOptionChainAdapter } from "./option-chain";
 export type { UpstoxOptionChainOptions } from "./option-chain";
+export { UpstoxMarketInformationAdapter } from "./market-info";
+export type { UpstoxMarketInformationOptions } from "./market-info";
 export {
   UPSTOX_V3_LIMITS,
   UpstoxMarketDataStream,

@@ -3,12 +3,15 @@ import {
   candleGapSchema,
   candleRangeNoteSchema,
   historicalCandleSchema,
+  historicalRoutingSettingsSchema,
   historicalScheduleSchema,
   historicalSchedulerBudgetResetSchema,
   historicalSchedulerSettingsSchema,
   historicalSchedulerStatusSchema,
   historicalSyncConfigSchema,
   historicalSyncJobViewSchema,
+  marketSessionRefreshResultSchema,
+  marketSessionSchema,
   parseHistoricalSchedule,
   parseIstDateRange,
   retentionCleanupResultSchema,
@@ -21,10 +24,13 @@ import {
   type CandleRangeRequest,
   type DataUnavailableReport,
   type HistoricalCandle,
+  type HistoricalRoutingSettings,
   type HistoricalSchedulerSettings,
   type HistoricalSchedulerStatus,
   type HistoricalSyncConfig,
   type HistoricalSyncJobView,
+  type MarketSession,
+  type MarketSessionRefreshResult,
   type RetentionCleanupResult,
   type RetentionSettings,
   type RetentionSettingsView
@@ -416,8 +422,11 @@ export async function fetchSchedulerStatus(): Promise<HistoricalSchedulerStatus>
  * Persist the scheduled-enqueue switch. This is an enqueue gate only: it
  * never cancels already-queued scheduled jobs (not a kill switch).
  */
-export async function saveSchedulerSettings(enabled: boolean): Promise<HistoricalSchedulerSettings> {
-  const settings: HistoricalSchedulerSettings = { enabled };
+export async function saveSchedulerSettings(enabled: boolean, sessionSchedulerEnabled?: boolean): Promise<HistoricalSchedulerSettings> {
+  const settings: HistoricalSchedulerSettings = {
+    enabled,
+    ...(sessionSchedulerEnabled !== undefined ? { sessionSchedulerEnabled } : {})
+  };
   const response = await fetch("/api/historical/scheduler", {
     method: "PUT",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
@@ -427,6 +436,55 @@ export async function saveSchedulerSettings(enabled: boolean): Promise<Historica
   if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
   const parsed = historicalSchedulerSettingsSchema.safeParse(payload);
   if (!parsed.success) throw new HistoricalHttpError("internal", "Invalid scheduler settings payload");
+  return parsed.data;
+}
+
+// --- P1 routing mode (WebUI-owned) ---
+
+export async function fetchRoutingSettings(): Promise<HistoricalRoutingSettings> {
+  const response = await fetch("/api/historical/routing", { headers: { Accept: "application/json" } });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const parsed = historicalRoutingSettingsSchema.safeParse(payload);
+  if (!parsed.success) throw new HistoricalHttpError("internal", "Invalid routing settings payload");
+  return parsed.data;
+}
+
+export async function saveRoutingSettings(settings: HistoricalRoutingSettings): Promise<HistoricalRoutingSettings> {
+  const response = await fetch("/api/historical/routing", {
+    method: "PUT",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(settings)
+  });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const parsed = historicalRoutingSettingsSchema.safeParse(payload);
+  if (!parsed.success) throw new HistoricalHttpError("internal", "Invalid routing settings payload");
+  return parsed.data;
+}
+
+// --- P1 market session calendar (query + explicit operator refresh) ---
+
+export async function fetchMarketSessions(date: string): Promise<MarketSession[]> {
+  const response = await fetch(`/api/market/sessions?date=${encodeURIComponent(date)}`, { headers: { Accept: "application/json" } });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const raw = payload as { sessions?: unknown } | null;
+  const parsed = marketSessionSchema.array().safeParse(raw?.sessions);
+  if (!parsed.success) throw new HistoricalHttpError("internal", "Invalid market sessions payload");
+  return parsed.data;
+}
+
+export async function refreshMarketCalendar(date: string): Promise<MarketSessionRefreshResult> {
+  const response = await fetch("/api/market/sessions/refresh", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ date })
+  });
+  const payload = await readPayload(response);
+  if (!response.ok) throw new HistoricalHttpError(classify(response.status), messageOf(payload, response.status));
+  const parsed = marketSessionRefreshResultSchema.safeParse(payload);
+  if (!parsed.success) throw new HistoricalHttpError("internal", "Invalid calendar refresh payload");
   return parsed.data;
 }
 

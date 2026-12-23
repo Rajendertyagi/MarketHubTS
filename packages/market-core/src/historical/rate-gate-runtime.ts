@@ -50,7 +50,8 @@ export interface RateGatedFetchOptions {
   provider: ProviderId;
   /** Documented quota family (e.g. "data" for FYERS, "historical" for Upstox). */
   bucket: string;
-  limits?: RateGateLimits;
+  /** Fixed limits or a provider-availability-dependent selector (emergency failover). */
+  limits?: RateGateLimits | (() => RateGateLimits);
   store: RateGateStore;
   now?: () => number;
   istDate?: () => string;
@@ -70,7 +71,8 @@ export type RateGatedFetch = FetchLike & {
  * treated as SCHEDULED: a forgotten context must never bypass the ceilings.
  */
 export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedFetch {
-  const limits = options.limits ?? rateGateLimitsFor(options.provider);
+  const resolveLimits = (): RateGateLimits =>
+    typeof options.limits === "function" ? options.limits() : options.limits ?? rateGateLimitsFor(options.provider);
   const now = options.now ?? (() => Date.now());
   const istDate = options.istDate ?? (() => istDateString(now()));
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -131,18 +133,20 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
       signal.removeEventListener("abort", onAbort);
     }
   };
-  const maxEntries = (limits.maxRequestsPerWindow ?? 500) + 1;
+  const maxEntries = (): number => (resolveLimits().maxRequestsPerWindow ?? 500) + 1;
 
   const loadState = (): RateGateState => {
+    const limits = resolveLimits();
     const loaded = rollRateGateDay(options.store.load(), istDate());
     const pruned = limits.windowMs !== undefined ? pruneRateGateWindows(loaded, now(), limits.windowMs) : loaded;
     return boundState(pruned);
   };
   // Bound stored history: at most ceiling+1 timestamps per bucket.
   const boundState = (state: RateGateState): RateGateState => {
+    const cap = maxEntries();
     const buckets: RateGateState["buckets"] = {};
     for (const [bucket, b] of Object.entries(state.buckets)) {
-      buckets[bucket] = { ...b, timestamps: b.timestamps.slice(-maxEntries) };
+      buckets[bucket] = { ...b, timestamps: b.timestamps.slice(-cap) };
     }
     return { ...state, buckets };
   };
@@ -156,7 +160,7 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
     for (const [bucket, b] of Object.entries(shadow.buckets)) {
       const prior = buckets[bucket];
       buckets[bucket] = {
-        timestamps: [...new Set([...(prior?.timestamps ?? []), ...b.timestamps])].sort((x, y) => x - y).slice(-maxEntries),
+        timestamps: [...new Set([...(prior?.timestamps ?? []), ...b.timestamps])].sort((x, y) => x - y).slice(-maxEntries()),
         lastRequestAtMs: Math.max(prior?.lastRequestAtMs ?? 0, b.lastRequestAtMs ?? 0) || null
       };
     }
@@ -165,11 +169,13 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
     // window timestamps are absolute and still merge).
     const shadowIsOlder = shadow.day.istDate < persisted.day.istDate;
     return {
-      version: 1,
+      version: 2,
       day: {
         istDate: shadow.day.istDate > persisted.day.istDate ? shadow.day.istDate : persisted.day.istDate,
         requests: shadowIsOlder ? persisted.day.requests : Math.max(persisted.day.requests, shadow.day.requests),
-        backfillAttempts: shadowIsOlder ? persisted.day.backfillAttempts : Math.max(persisted.day.backfillAttempts, shadow.day.backfillAttempts)
+        backfillAttempts: shadowIsOlder ? persisted.day.backfillAttempts : Math.max(persisted.day.backfillAttempts, shadow.day.backfillAttempts),
+        historyRequests: shadowIsOlder ? persisted.day.historyRequests : Math.max(persisted.day.historyRequests, shadow.day.historyRequests),
+        interactiveRequests: shadowIsOlder ? persisted.day.interactiveRequests : Math.max(persisted.day.interactiveRequests, shadow.day.interactiveRequests)
       },
       buckets
     };
@@ -194,7 +200,7 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
     try {
       flushPending();
       const decision = assessRateGate(currentState(), {
-        context, bucket: key, nowMs: now(), istDate: istDate(), limits
+        context, bucket: key, nowMs: now(), istDate: istDate(), limits: resolveLimits()
       });
       if (!decision.admit) throw new RateGateDeferredError(decision.reason);
       if (decision.waitMs > 0) await sleepWithAbort(decision.waitMs, signal);

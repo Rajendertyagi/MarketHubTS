@@ -3,6 +3,7 @@ import type { AppSettings } from "@markethub/database";
 import {
   createRateGatedFetch,
   parseRateGateState,
+  rateGateLimitsFor,
   type FetchLike,
   type RateGateStore,
   type RateGatedFetch
@@ -74,6 +75,12 @@ export interface QuotaAwareGatedFetchOptions {
   now?: () => number;
   istDate?: () => string;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Optional per-domain limit selector, re-evaluated per request. Used for the
+   * explicit FYERS emergency failover set while Upstox is unavailable; absent
+   * means the provider's normal limits.
+   */
+  limitsFor?: (domain: QuotaDomain) => import("@markethub/market-core").RateGateLimits | undefined;
 }
 
 /**
@@ -101,6 +108,7 @@ export function createQuotaAwareGatedFetch(options: QuotaAwareGatedFetchOptions)
     const key = `${domain.provider}:${domain.bucket}`;
     let gated = fetchers.get(key);
     if (!gated) {
+      const limitsFor = options.limitsFor;
       gated = createRateGatedFetch({
         baseFetch: options.baseFetch,
         provider: domain.provider,
@@ -108,7 +116,15 @@ export function createQuotaAwareGatedFetch(options: QuotaAwareGatedFetchOptions)
         store: storeFor(domain.provider),
         now,
         istDate,
-        ...(options.sleep ? { sleep: options.sleep } : {})
+        ...(options.sleep ? { sleep: options.sleep } : {}),
+        ...(limitsFor
+          ? {
+              limits: () => {
+                const selected = limitsFor(domain);
+                return selected ?? rateGateLimitsFor(domain.provider);
+              }
+            }
+          : {})
       });
       fetchers.set(key, gated);
     }

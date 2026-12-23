@@ -147,6 +147,8 @@ export interface M5ServiceConstructionOptions {
   now?: () => number;
   /** Canonical catalog seam; production composition must pass it so snapshot capture can resolve native identifiers. */
   catalog?: CatalogRepository;
+  /** WebUI-owned default routing for historical requests without an explicit mode. */
+  defaultRouting?: () => { mode: import("@markethub/contracts").RoutingMode; provider: import("@markethub/contracts").ProviderId | null };
 }
 
 /**
@@ -165,7 +167,8 @@ export function createM5Services(options: M5ServiceConstructionOptions): {
       providers: options.historicalProviders,
       ...(options.catalog ? { catalog: options.catalog } : {}),
       ...(options.writeGuard ? { writeGuard: options.writeGuard } : {}),
-      ...(options.now ? { now: options.now } : {})
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.defaultRouting ? { defaultRouting: options.defaultRouting } : {})
     }),
     snapshotService: new OptionChainSnapshotService({
       snapshots: options.snapshots,

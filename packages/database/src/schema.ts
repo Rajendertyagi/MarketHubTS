@@ -559,6 +559,10 @@ export const historicalSyncJobs = sqliteTable(
     pauseReason: text("pause_reason"),
     cancelRequestedAtMs: integer("cancel_requested_at_ms"),
     scheduledForMs: integer("scheduled_for_ms"),
+    /** P1 session identity: IST session date, session task kind and requested routing mode. */
+    sessionDate: text("session_date"),
+    taskKind: text("task_kind"),
+    requestedMode: text("requested_mode"),
     configSnapshotJson: text("config_snapshot_json").notNull(),
     leaseOwner: text("lease_owner"),
     leaseExpiresAtMs: integer("lease_expires_at_ms"),
@@ -581,8 +585,74 @@ export const historicalSyncJobs = sqliteTable(
   },
   (t) => [
     uniqueIndex("historical_sync_jobs_scheduled_occurrence_uq").on(t.configId, t.scheduledForMs),
+    // Occurrence identity is split by job class. Legacy interval jobs are one
+    // occurrence per cadence boundary, so scheduled_for_ms identifies them.
+    // Session-scoped jobs are one occurrence per (instrument, interval, kind,
+    // session, task) regardless of scheduled_for_ms: a corrected calendar
+    // window changes the derived due time but must never enqueue the same
+    // session twice.
+    uniqueIndex("historical_sync_jobs_occurrence_uq").on(t.canonicalId, t.interval, t.kind, t.scheduledForMs)
+      .where(sql`${t.sessionDate} IS NULL`),
+    uniqueIndex("historical_sync_jobs_session_occurrence_uq").on(t.canonicalId, t.interval, t.kind, t.sessionDate, t.taskKind)
+      .where(sql`${t.sessionDate} IS NOT NULL`),
     index("historical_sync_jobs_status_due_idx").on(t.status, t.nextAttemptAtMs),
-    index("historical_sync_jobs_config_idx").on(t.configId, t.createdAt)
+    index("historical_sync_jobs_config_idx").on(t.configId, t.createdAt),
+    index("historical_sync_jobs_session_idx").on(t.sessionDate, t.taskKind)
+  ]
+);
+
+// --- P1 data-layer foundation: market session calendar and validated provider cache ---
+
+/**
+ * Normalized official market schedules per exchange/segment/date. `state` is
+ * explicitly OPEN/CLOSED/UNKNOWN (fail closed); `windows_json` carries the
+ * official open/close (and special-session) windows. Retained as calendar
+ * history; `expires_at_ms` marks when a row must be re-verified.
+ */
+export const marketSessions = sqliteTable(
+  "market_sessions",
+  {
+    exchange: text("exchange").notNull(),
+    segment: text("segment").notNull(),
+    sessionDate: text("session_date").notNull(),
+    state: text("state").notNull(),
+    windowsJson: text("windows_json").notNull(),
+    source: text("source").notNull(),
+    fetchedAtMs: integer("fetched_at_ms").notNull(),
+    expiresAtMs: integer("expires_at_ms").notNull()
+  },
+  (t) => [
+    primaryKey({ columns: [t.exchange, t.segment, t.sessionDate] }),
+    index("market_sessions_date_idx").on(t.sessionDate),
+    check("market_sessions_state_ck", sql`${t.state} IN ('OPEN','CLOSED','UNKNOWN')`),
+    check("market_sessions_expiry_ck", sql`${t.expiresAtMs} >= ${t.fetchedAtMs}`)
+  ]
+);
+
+/**
+ * One latest validated provider result per normalized request (fundamentals,
+ * analytics, market status/timings, news, screeners). `schema_version`
+ * mismatch invalidates a row safely; stale payloads are retained on failure
+ * until explicitly replaced or pruned by expiry.
+ */
+export const providerDataCache = sqliteTable(
+  "provider_data_cache",
+  {
+    provider: text("provider").notNull(),
+    kind: text("kind").notNull(),
+    subjectKey: text("subject_key").notNull(),
+    paramsKey: text("params_key").notNull(),
+    schemaVersion: integer("schema_version").notNull(),
+    payloadJson: text("payload_json").notNull(),
+    observedAtMs: integer("observed_at_ms"),
+    fetchedAtMs: integer("fetched_at_ms").notNull(),
+    expiresAtMs: integer("expires_at_ms").notNull()
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.kind, t.subjectKey, t.paramsKey] }),
+    index("provider_data_cache_expiry_idx").on(t.expiresAtMs),
+    check("provider_data_cache_schema_version_ck", sql`${t.schemaVersion} > 0`),
+    check("provider_data_cache_expiry_ck", sql`${t.expiresAtMs} >= ${t.fetchedAtMs}`)
   ]
 );
 

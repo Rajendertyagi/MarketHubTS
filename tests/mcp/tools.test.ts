@@ -71,8 +71,9 @@ const services: McpServices = {
   completeActivity: async () => ({ ok: false, error: { category: "unavailable", message: "not configured in test" } })
 };
 
-async function connect() {
-  const handler = createMcpHandler((ctx) => createMcpServer(ctx, services));
+async function connect(overrides: Partial<McpServices> = {}) {
+  const merged = overrides === undefined ? services : { ...services, ...overrides };
+  const handler = createMcpHandler((ctx) => createMcpServer(ctx, merged));
   const client = new Client({ name: "tools-test", version: "1.0.0" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
   await client.connect(new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
     fetch: (url, init) => handler.fetch(new Request(url, init))
@@ -96,16 +97,16 @@ describe("M6-B2 shared tools", () => {
     } finally { await client.close(); await handler.close(); }
   });
 
-  test("all ten tools are registered with correct annotations", async () => {
+  test("all eleven tools are registered with correct annotations", async () => {
     const { client, handler } = await connect();
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual([
       "markethub_health", "catalog_search", "provider_status", "market_snapshot",
       "historical_candles", "option_chain_snapshot", "on_demand_retrieval",
-      "on_demand_quote_depth", "futures_chain", "market_information"
+      "on_demand_quote_depth", "futures_chain", "market_information", "scheduler_status"
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
-    for (const name of ["markethub_health", "catalog_search", "provider_status", "market_snapshot", "on_demand_quote_depth", "futures_chain", "market_information"]) {
+    for (const name of ["markethub_health", "catalog_search", "provider_status", "market_snapshot", "on_demand_quote_depth", "futures_chain", "market_information", "scheduler_status"]) {
       expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
     }
     for (const name of ["historical_candles", "option_chain_snapshot", "on_demand_retrieval"]) {
@@ -242,12 +243,31 @@ describe("M6-B2 shared tools", () => {
 
   test("unavailable tools return explicit isError", async () => {
     const { client, handler } = await connect();
-    for (const name of ["market_information"]) {
+    for (const name of ["market_information", "scheduler_status"]) {
       const result = await client.callTool({ name, arguments: {} });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain("unavailable in M6 — no shared service");
     }
     await client.close(); await handler.close();
+  });
+
+  test("scheduler_status returns the shared status shape when wired", async () => {
+    const status = {
+      enabled: true,
+      sessionSchedulerEnabled: true,
+      routing: { mode: "MANUAL" as const, provider: "FYERS" as const },
+      jobsByStatus: { QUEUED: 1 },
+      stateValid: true,
+      backfillCap: { remainingByProvider: { FYERS: 10 } }
+    };
+    const { client, handler } = await connect({ getSchedulerStatus: async () => ({ ok: true, value: status }) });
+    try {
+      const result = await client.callTool({ name: "scheduler_status", arguments: {} });
+      expect(result.isError).toBeFalsy();
+      expect((result.structuredContent as typeof status).routing).toEqual({ mode: "MANUAL", provider: "FYERS" });
+    } finally {
+      await client.close(); await handler.close();
+    }
   });
 
   test("invalid inputs return isError", async () => {

@@ -88,6 +88,7 @@ export type { IncrementalRangeInput, IncrementalRangePlan, SessionProfile } from
 export { PROVIDER_HISTORY_AVAILABILITY, previewBackfill } from "./historical/backfill";
 export type { BackfillPreview, BackfillPreviewInput, ProviderAvailability } from "./historical/backfill";
 export {
+  FYERS_EMERGENCY_RATE_GATE_LIMITS,
   FYERS_RATE_GATE_LIMITS,
   UPSTOX_RATE_GATE_LIMITS,
   assessRateGate,
@@ -95,6 +96,7 @@ export {
   parseRateGateState,
   pruneRateGateWindows,
   rateGateLimitsFor,
+  rateGateModeFor,
   recordRateGateRequest,
   rollRateGateDay
 } from "./historical/rate-gate";
@@ -103,6 +105,7 @@ export type {
   RateGateBucketState,
   RateGateDecisionInput,
   RateGateLimits,
+  RateGateMode,
   RateGateState,
   RequestContext
 } from "./historical/rate-gate";
@@ -113,10 +116,12 @@ export {
 } from "./historical/rate-gate-runtime";
 export type { RateGatedFetch, RateGateStore, RateGatedFetchOptions } from "./historical/rate-gate-runtime";
 export { currentRequestContext, runWithRequestContext } from "./historical/request-context";
-export { HistoricalScheduleRunner } from "./historical/sync-runner";
+export { HistoricalScheduleRunner, EOD_DUE_DELAY_MINUTES, PREMARKET_REFRESH_MINUTES } from "./historical/sync-runner";
 export type {
   HistoricalScheduleRunnerOptions,
   RunnerCandleStore,
+  RunnerCalendarDecision,
+  RunnerCalendarSource,
   RunnerChunkOutcome,
   RunnerConfigSource,
   RunnerEnqueueInput,
@@ -127,6 +132,29 @@ export type {
 } from "./historical/sync-runner";
 export type { HistoricalProvider, HistoricalFetchOutcome, HistoricalServiceOptions, HistoricalFetchResult, RetentionCleanupResult, CandleStore, RetentionReader } from "./historical/service";
 export { assessGaps } from "./historical/gaps";
+export {
+  DEFAULT_SESSION_TTL_MS,
+  MARKET_HOLIDAYS_CACHE_KIND,
+  MARKET_INFO_CACHE_SCHEMA_VERSION,
+  MARKET_STATUS_CACHE_KIND,
+  MARKET_TIMINGS_CACHE_KIND,
+  MarketSessionCalendar,
+  classifyMarketState,
+  isWeekendDate,
+  normalizeMarketHolidaysPayload,
+  normalizeMarketStatusPayload,
+  normalizeMarketTimingsPayload,
+  parseIstClockMinutes
+} from "./session-calendar";
+export type {
+  MarketInformationProvider,
+  MarketSessionDecision,
+  MarketSessionStore,
+  NormalizedStatus,
+  NormalizedTimings,
+  ProviderCacheStore,
+  SessionCalendarOptions
+} from "./session-calendar";
 export { OptionChainSnapshotService, hasMappingExchangeMismatch } from "./snapshots/service";
 export type { OptionChainProvider, OptionChainRequest, SnapshotServiceOptions, CaptureResult, SnapshotStore } from "./snapshots/service";
 export { encodeSnapshotCursor, decodeSnapshotCursor } from "./snapshots/page";

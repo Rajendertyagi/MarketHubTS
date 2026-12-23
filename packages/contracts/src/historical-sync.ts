@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { candleIntervalSchema } from "./historical";
 import { providerIdSchema } from "./provider-identity";
+import { historicalRoutingSettingsSchema } from "./routing";
 
 // --- Schedule contract (owner decision Q1, 2026-12-13) ---
 
@@ -48,6 +49,10 @@ export function parseHistoricalSchedule(json: string | null): HistoricalSchedule
 export const historicalJobKindSchema = z.enum(["SCHEDULED_INCREMENTAL", "MANUAL_INCREMENTAL", "BACKFILL"]);
 export type HistoricalJobKind = z.infer<typeof historicalJobKindSchema>;
 
+/** Session-scoped task identity (P1). EOD tasks are one per instrument/interval/session. */
+export const historicalTaskKindSchema = z.enum(["EOD"]);
+export type HistoricalTaskKind = z.infer<typeof historicalTaskKindSchema>;
+
 export const historicalJobStatusSchema = z.enum([
   "QUEUED", "RUNNING", "PAUSED", "SUCCEEDED", "PARTIAL", "FAILED", "CANCELLED", "INTERRUPTED"
 ]);
@@ -61,7 +66,9 @@ export const historicalJobPauseReasonSchema = z.enum([
   "WRITE_COORDINATOR_BUSY",
   "PROVIDER_UNAVAILABLE",
   "PROVIDER_EMPTY",
-  "CONFIG_DISABLED"
+  "CONFIG_DISABLED",
+  "CALENDAR_UNKNOWN",
+  "SESSION_CLOSED"
 ]);
 export type HistoricalJobPauseReason = z.infer<typeof historicalJobPauseReasonSchema>;
 
@@ -100,6 +107,11 @@ export const historicalSyncJobViewSchema = z.object({
   nextAttemptAtMs: z.number().int().nonnegative().nullable(),
   pauseReason: historicalJobPauseReasonSchema.nullable(),
   scheduledForMs: z.number().int().nonnegative().nullable(),
+  /** P1 session identity: IST session date and task kind for session-scoped work. */
+  sessionDate: z.string().nullable(),
+  taskKind: historicalTaskKindSchema.nullable(),
+  /** Requested routing mode persisted at enqueue (AUTO | MANUAL | PREFER). */
+  requestedMode: z.enum(["AUTO", "MANUAL", "PREFER"]).nullable(),
   attemptCount: z.number().int().nonnegative(),
   providerRequests: z.number().int().nonnegative(),
   consecutiveEmpty: z.number().int().nonnegative(),
@@ -122,11 +134,18 @@ export type HistoricalSyncJobView = z.infer<typeof historicalSyncJobViewSchema>;
 
 export const HISTORICAL_SCHEDULER_ENABLED_KEY = "historical_scheduler_enabled";
 
-export const historicalSchedulerSettingsSchema = z.object({ enabled: z.boolean() }).strict();
+export const historicalSchedulerSettingsSchema = z.object({
+  enabled: z.boolean(),
+  /** P1 session-calendar scheduler cutover (optional keeps the old payload valid). */
+  sessionSchedulerEnabled: z.boolean().optional()
+}).strict();
 export type HistoricalSchedulerSettings = z.infer<typeof historicalSchedulerSettingsSchema>;
 
 export const historicalSchedulerStatusSchema = z.object({
   enabled: z.boolean(),
+  /** P1 session-calendar scheduler (OFF keeps the legacy interval policy). */
+  sessionSchedulerEnabled: z.boolean(),
+  routing: historicalRoutingSettingsSchema,
   jobsByStatus: z.record(z.string(), z.number().int().nonnegative()),
   /** False when persisted gate state is corrupt (recovery: reset-budget). */
   stateValid: z.boolean(),

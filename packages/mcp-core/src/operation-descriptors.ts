@@ -64,6 +64,11 @@ export const marketInformationDescriptor = {
   description: "Unavailable in M6 — no shared market-information service exists."
 } as const;
 
+export const schedulerStatusDescriptor = {
+  name: "scheduler_status",
+  description: "Read the durable historical scheduler status: enqueue and session-calendar switches, routing mode, job counts by status and remaining backfill budget. Read-only; operational configuration is WebUI-owned."
+} as const;
+
 // --- Resources (7) ---------------------------------------------------------
 
 export const catalogInstrumentsDescriptor = {
@@ -140,7 +145,8 @@ export const TOOL_DESCRIPTORS = [
   onDemandRetrievalDescriptor,
   onDemandQuoteDepthDescriptor,
   futuresChainDescriptor,
-  marketInformationDescriptor
+  marketInformationDescriptor,
+  schedulerStatusDescriptor
 ] as const;
 
 export const RESOURCE_DESCRIPTORS = [

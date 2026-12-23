@@ -13,10 +13,11 @@ import {
 } from "../../packages/contracts/src/index";
 import {
   buildBackfillRequest, cancelHistoricalJob, deleteSyncConfig, fetchCachedCandles, fetchCoverage,
-  fetchHistoricalJob, fetchHistoricalJobs, fetchOnDemandCandles, fetchRetention, fetchSchedulerStatus,
+  fetchHistoricalJob, fetchHistoricalJobs, fetchMarketSessions, fetchOnDemandCandles, fetchRetention,
+  fetchRoutingSettings, fetchSchedulerStatus,
   fetchSyncConfigs, HistoricalHttpError, parseJobUnavailable, parseProvidersTried, parseScheduleMinutes,
-  previewBackfill, resetSchedulerBudget,
-  resumeHistoricalJob, runRetentionCleanup, sanitizeJobError, saveRetention, saveSchedulerSettings,
+  previewBackfill, refreshMarketCalendar, resetSchedulerBudget,
+  resumeHistoricalJob, runRetentionCleanup, sanitizeJobError, saveRetention, saveRoutingSettings, saveSchedulerSettings,
   saveSyncConfig, scheduleJsonFromMinutes, scheduleMinutesOf, startBackfill
 } from "../../apps/web/src/lib/historical";
 import {
@@ -640,7 +641,8 @@ describe("historical on-demand fetch (P1 integration)", () => {
 const job: HistoricalSyncJobView = {
   runId: "run-1", configId: null, canonicalId: "A", interval: "1D", kind: "BACKFILL", status: "QUEUED",
   requestedFromMs: 1, requestedToMs: 2, nextFromMs: null, nextAttemptAtMs: null, pauseReason: null,
-  scheduledForMs: null, attemptCount: 0, providerRequests: 0, consecutiveEmpty: 0,
+  scheduledForMs: null, sessionDate: null, taskKind: null, requestedMode: null,
+  attemptCount: 0, providerRequests: 0, consecutiveEmpty: 0,
   providersTriedJson: "[]", unavailableJson: "[]", candlesInserted: 0, candlesUnchanged: 0,
   conflicts: 0, candlesRefreshed: 0, lastErrorCode: null, lastErrorDetail: null,
   createdAt: "2026-01-01T00:00:00.000Z", startedAt: null, finishedAt: null, updatedAt: "2026-01-01T00:00:00.000Z"
@@ -869,6 +871,8 @@ describe("Phase 3 WP 3c — schedule view and panel actions", () => {
 describe("WP5P-3 — scheduler client and panel section", () => {
   const status = {
     enabled: false,
+    sessionSchedulerEnabled: false,
+    routing: { mode: "AUTO", provider: null },
     jobsByStatus: { QUEUED: 2, SUCCEEDED: 5 },
     stateValid: true,
     backfillCap: { remainingByProvider: { FYERS: 480, UPSTOX: 100 } }
@@ -909,6 +913,52 @@ describe("WP5P-3 — scheduler client and panel section", () => {
 
     fakeFetch(() => ({ status: 409, body: { error: "invalid_request", message: "No corrupt gate state to reset" } }));
     await expect(resetSchedulerBudget()).rejects.toMatchObject({ message: "No corrupt gate state to reset" });
+  });
+
+  test("routing settings round-trip through the strict contract", async () => {
+    let seenBody = "";
+    fakeFetch((_url, init) => {
+      if (String(init?.method) === "PUT") {
+        seenBody = String(init?.body ?? "");
+        return { status: 200, body: JSON.parse(seenBody) };
+      }
+      return { status: 200, body: { mode: "AUTO", provider: null } };
+    });
+    expect(await fetchRoutingSettings()).toEqual({ mode: "AUTO", provider: null });
+    expect(await saveRoutingSettings({ mode: "MANUAL", provider: "FYERS" })).toEqual({ mode: "MANUAL", provider: "FYERS" });
+    expect(JSON.parse(seenBody)).toEqual({ mode: "MANUAL", provider: "FYERS" });
+    fakeFetch(() => ({ status: 200, body: { mode: "MANUAL", provider: null } })); // MANUAL needs a provider
+    await expect(fetchRoutingSettings()).rejects.toBeInstanceOf(HistoricalHttpError);
+  });
+
+  test("market session query and refresh parse the shared contracts", async () => {
+    const session = {
+      exchange: "NSE", segment: "CASH", sessionDate: "2026-01-05", state: "OPEN",
+      windowsJson: "[]", source: "upstox:timings", fetchedAtMs: 1, expiresAtMs: 2
+    };
+    let seenRefresh = false;
+    fakeFetch((url) => {
+      if (url.startsWith("/api/market/sessions/refresh")) {
+        seenRefresh = true;
+        return { status: 200, body: { refreshed: true, reason: null, sessions: [session] } };
+      }
+      return { status: 200, body: { date: "2026-01-05", sessions: [session] } };
+    });
+    expect(await fetchMarketSessions("2026-01-05")).toEqual([session]);
+    const refresh = await refreshMarketCalendar("2026-01-05");
+    expect(refresh.refreshed).toBe(true);
+    expect(refresh.sessions).toEqual([session]);
+    expect(seenRefresh).toBe(true);
+  });
+
+  test("panel renders the P1 routing and calendar configuration surfaces", () => {
+    const html = renderToStaticMarkup(createElement(HistoricalPanel, {}));
+    expect(html).toContain("Market session calendar");
+    expect(html).toContain("Refresh from provider");
+    const source = readFileSync(new URL("../../apps/web/src/components/HistoricalPanel.tsx", import.meta.url), "utf8");
+    expect(source).toContain("Routing mode");
+    expect(source).toContain("MANUAL routing requires an explicit provider");
+    expect(source).toContain("Enable session scheduler");
   });
 
   test("panel renders the scheduler section with the enqueue-gate copy in source", () => {

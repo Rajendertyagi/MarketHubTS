@@ -469,7 +469,7 @@ describe("M6-C activity recording", () => {
     expect(ref).toEqual({ kind: "historical", canonicalId: "NIFTY", interval: "1D", fromMs: 100, toMs: 200 });
   });
 
-  test("all ten tools, seven resources and three prompts are recorded", async () => {
+  test("all eleven tools, seven resources and three prompts are recorded", async () => {
     const { services, calls } = makeServices();
     const { client, handler } = await connect(services);
     try {
@@ -505,7 +505,7 @@ describe("M6-C activity recording", () => {
         await client.getPrompt({ name: p.name, arguments: args });
       }
       const starts = calls.filter((c) => c.kind === "start");
-      expect(starts).toHaveLength(20);
+      expect(starts).toHaveLength(21);
     } finally { await client.close(); await handler.close(); }
   });
 });

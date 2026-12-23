@@ -1,6 +1,6 @@
 import type { AppConfig } from "@markethub/config";
 import { checkDatabase, type DatabaseHandle, type McpActivityRepository } from "@markethub/database";
-import { healthStatusSchema, providerStatusMapSchema } from "@markethub/contracts";
+import { healthStatusSchema, providerStatusMapSchema, type HistoricalSchedulerStatus } from "@markethub/contracts";
 import { nowIso } from "@markethub/shared";
 import type { McpResult, McpServices } from "@markethub/mcp-core";
 import type {
@@ -42,7 +42,8 @@ export function createHttpMcpServices(
   onActivityError?: (error: unknown) => void,
   writeGuard?: ApiWriteGuard,
   onDemand?: OnDemandQuoteService | null,
-  futuresChain?: FuturesChainService | null
+  futuresChain?: FuturesChainService | null,
+  schedulerStatus?: () => HistoricalSchedulerStatus
 ): HttpMcpServices {
   /** G0-C §8.2: MCP tools report a retryable unavailable error, never success. */
   const busy = () => ({ ok: false as const, error: { category: "unavailable" as const, message: CATALOG_WRITE_BUSY } });
@@ -213,6 +214,17 @@ export function createHttpMcpServices(
           }
         };
       }
-    }
+    },
+    ...(schedulerStatus
+      ? {
+          getSchedulerStatus: async () => {
+            try {
+              return { ok: true as const, value: schedulerStatus() };
+            } catch (error) {
+              return { ok: false as const, error: { category: "internal" as const, message: error instanceof Error ? error.message.slice(0, 300) : "Scheduler status failed" } };
+            }
+          }
+        }
+      : {})
   };
 }

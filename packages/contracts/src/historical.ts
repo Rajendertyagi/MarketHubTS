@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { provenanceSchema, type Provenance } from "./market";
 import { providerIdSchema, type ProviderId } from "./provider-identity";
+import { routingModeSchema, type RoutingMode } from "./routing";
 
 // --- Canonical candle intervals (provider-agnostic) ---
 
@@ -79,6 +80,13 @@ export interface CandleRangeRequest {
    * candle boundary calculations.
    */
   sessionEndMinutes?: number;
+  /**
+   * Requested routing mode (P1). Absent keeps legacy semantics: PREFER when
+   * `provider` is set, AUTO otherwise. MANUAL requires `provider` and never
+   * falls back; PREFER tries `provider` first and then the rest; AUTO selects
+   * among eligible providers deterministically.
+   */
+  routingMode?: RoutingMode;
 }
 
 export const candleRangeRequestSchema = z.object({
@@ -89,7 +97,8 @@ export const candleRangeRequestSchema = z.object({
   provider: providerIdSchema.optional(),
   nativeIdentifier: z.string().optional(),
   expired: z.boolean().optional(),
-  sessionEndMinutes: z.number().int().min(930).max(945).optional()
+  sessionEndMinutes: z.number().int().min(930).max(945).optional(),
+  routingMode: routingModeSchema.optional()
 });
 
 /** Basis of a gap assessment. M5 never asserts confirmed missing candles. */
@@ -184,7 +193,9 @@ export interface HistoricalSyncConfig {
 
 /** Minimal, validated provider preference policy — never a fixed priority. */
 export const providerPolicySchema = z.object({
-  preferredProvider: providerIdSchema.optional()
+  preferredProvider: providerIdSchema.optional(),
+  /** Explicit routing mode for this config (P1). Absent keeps legacy PREFER/AUTO semantics. */
+  mode: z.enum(["AUTO", "MANUAL", "PREFER"]).optional()
 });
 export type ProviderPolicy = z.infer<typeof providerPolicySchema>;
 

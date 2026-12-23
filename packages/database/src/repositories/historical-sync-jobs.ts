@@ -34,6 +34,11 @@ export interface HistoricalSyncJobRow {
   pauseReason: HistoricalJobPauseReason | null;
   cancelRequestedAtMs: number | null;
   scheduledForMs: number | null;
+  /** P1 session identity (null for legacy incremental/backfill rows). */
+  sessionDate: string | null;
+  taskKind: string | null;
+  /** Requested routing mode persisted at enqueue. */
+  requestedMode: string | null;
   configSnapshotJson: string;
   leaseOwner: string | null;
   leaseExpiresAtMs: number | null;
@@ -64,6 +69,10 @@ export interface EnqueueHistoricalJobInput {
   requestedFromMs: number;
   requestedToMs: number;
   scheduledForMs?: number | null;
+  /** P1 session-scoped task identity (EOD per instrument/interval/session). */
+  sessionDate?: string | null;
+  taskKind?: string | null;
+  requestedMode?: string | null;
   configSnapshotJson: string;
   now: Date;
 }
@@ -126,6 +135,9 @@ function rowFromSqlite(r: Record<string, unknown>): HistoricalSyncJobRow {
     pauseReason: (r.pause_reason as HistoricalJobPauseReason | null) ?? null,
     cancelRequestedAtMs: r.cancel_requested_at_ms === null ? null : Number(r.cancel_requested_at_ms),
     scheduledForMs: r.scheduled_for_ms === null ? null : Number(r.scheduled_for_ms),
+    sessionDate: (r.session_date as string | null) ?? null,
+    taskKind: (r.task_kind as string | null) ?? null,
+    requestedMode: (r.requested_mode as string | null) ?? null,
     configSnapshotJson: r.config_snapshot_json as string,
     leaseOwner: (r.lease_owner as string | null) ?? null,
     leaseExpiresAtMs: r.lease_expires_at_ms === null ? null : Number(r.lease_expires_at_ms),
@@ -152,20 +164,39 @@ export class HistoricalSyncJobRepository {
   constructor(private readonly db: MarketHubDb, private readonly sqlite: Database) {}
 
   /**
-   * Insert one job. Scheduled jobs are idempotent on (config_id,
-   * scheduled_for_ms): a duplicate enqueue returns the existing row.
+   * Insert one job. Enqueue is idempotent on the occurrence identity:
+   * - session-scoped jobs: (canonical, interval, kind, session, task) — the
+   *   session occurrence, independent of the derived due time, so a corrected
+   *   calendar window never enqueues the same session twice;
+   * - legacy interval jobs: (config, scheduled_for_ms), falling back to
+   *   (canonical, interval, kind, scheduled_for_ms) when there is no config.
+   * A duplicate enqueue returns the existing row.
    */
   enqueue(input: EnqueueHistoricalJobInput): { job: HistoricalSyncJobRow; created: boolean } {
     const nowIso = input.now.toISOString();
     this.sqlite.exec("BEGIN IMMEDIATE");
     try {
-      if (input.scheduledForMs !== null && input.scheduledForMs !== undefined && input.configId !== null) {
+      if (input.sessionDate) {
         const existing = this.sqlite.query(
-          "SELECT * FROM historical_sync_jobs WHERE config_id = ? AND scheduled_for_ms = ?"
-        ).get(input.configId, input.scheduledForMs) as Record<string, unknown> | null;
+          `SELECT * FROM historical_sync_jobs
+           WHERE canonical_id = ? AND interval = ? AND kind = ? AND session_date = ? AND task_kind IS ?`
+        ).get(input.canonicalId, input.interval, input.kind, input.sessionDate, input.taskKind ?? null);
         if (existing) {
           this.sqlite.exec("COMMIT");
-          return { job: rowFromSqlite(existing), created: false };
+          return { job: rowFromSqlite(existing as Record<string, unknown>), created: false };
+        }
+      } else if (input.scheduledForMs !== null && input.scheduledForMs !== undefined) {
+        const existing = input.configId !== null
+          ? this.sqlite.query(
+              "SELECT * FROM historical_sync_jobs WHERE config_id = ? AND scheduled_for_ms = ?"
+            ).get(input.configId, input.scheduledForMs)
+          : this.sqlite.query(
+              `SELECT * FROM historical_sync_jobs
+               WHERE canonical_id = ? AND interval = ? AND kind = ? AND scheduled_for_ms = ?`
+            ).get(input.canonicalId, input.interval, input.kind, input.scheduledForMs);
+        if (existing) {
+          this.sqlite.exec("COMMIT");
+          return { job: rowFromSqlite(existing as Record<string, unknown>), created: false };
         }
       }
       this.db.insert(historicalSyncJobs).values({
@@ -182,6 +213,9 @@ export class HistoricalSyncJobRepository {
       pauseReason: null,
       cancelRequestedAtMs: null,
       scheduledForMs: input.scheduledForMs ?? null,
+      sessionDate: input.sessionDate ?? null,
+      taskKind: input.taskKind ?? null,
+      requestedMode: input.requestedMode ?? null,
       configSnapshotJson: input.configSnapshotJson,
       leaseOwner: null,
       leaseExpiresAtMs: null,

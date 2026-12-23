@@ -1,8 +1,9 @@
 import {
+  effectiveRoutingMode,
   providerPolicySchema,
   type CandleGap, type CandleRangeNote, type CandleRangeRequest, type CatalogWriteGuard,
   type DataUnavailableReport, type HistoricalCandle, type HistoricalSyncConfig, type ProviderId,
-  type ProviderInstrumentMapping, type RetentionSettings, type UnavailableReasonCode
+  type ProviderInstrumentMapping, type RetentionSettings, type RoutingMode, type UnavailableReasonCode
 } from "@markethub/contracts";
 import type { CatalogRepository } from "../types";
 import { assessGaps } from "./gaps";
@@ -38,6 +39,17 @@ export interface HistoricalFetchOutcome {
 export interface HistoricalProvider {
   readonly id: ProviderId;
   fetchCandles(request: CandleRangeRequest, options?: { signal?: AbortSignal }): Promise<HistoricalFetchOutcome>;
+  /**
+   * Optional capability declaration used by AUTO routing. Absent means
+   * "historical candles supported" (every registered provider is capable).
+   */
+  readonly capabilities?: { expired?: boolean };
+  /**
+   * Optional eligibility probe for AUTO routing (auth, cooldown, quota).
+   * Absent means eligible; a failing fetch is still classified per provider
+   * and never blocks an alternate provider.
+   */
+  getEligibility?(): { eligible: boolean; reason?: string };
 }
 
 export interface HistoricalServiceOptions {
@@ -54,6 +66,12 @@ export interface HistoricalServiceOptions {
    * without callers supplying broker-native symbols.
    */
   catalog?: CatalogRepository;
+  /**
+   * WebUI-owned default routing applied when a request carries no explicit
+   * routingMode (the persisted AUTO/MANUAL/PREFER setting). Per-request
+   * values always win.
+   */
+  defaultRouting?: () => { mode: RoutingMode; provider: ProviderId | null };
 }
 
 export interface CoverageStatus {
@@ -90,6 +108,8 @@ export interface HistoricalFetchResult {
   retryable?: boolean;
   /** True when at least one provider attempt failed for a missing/expired credential. */
   authRequired?: boolean;
+  /** Requested routing mode (AUTO | MANUAL | PREFER) for this operation. */
+  requestedMode?: RoutingMode;
 }
 
 export interface ChunkFetchOutcome {
@@ -102,6 +122,8 @@ export interface ChunkFetchOutcome {
   providersTried: ProviderId[];
   authRequired: boolean;
   collapsedConflicts: number;
+  /** Requested routing mode persisted with the job/operation. */
+  requestedMode?: RoutingMode;
 }
 
 export interface RetentionCleanupResult {
@@ -149,14 +171,19 @@ export class HistoricalCandleService {
    * checkpoint; `fetchOnDemand` persists it immediately (same code path).
    */
   async fetchChunk(
-    request: CandleRangeRequest,
+    baseRequest: CandleRangeRequest,
     options: { signal?: AbortSignal; enforceAvailability?: boolean } = {}
   ): Promise<ChunkFetchOutcome> {
     const throwIfAborted = (): void => {
       if (options.signal?.aborted) throw Object.assign(new Error("Historical request aborted"), { name: "AbortError" });
     };
     throwIfAborted();
-    const providers = this.selectProviders(request);
+    const routing = this.resolveRouting(baseRequest);
+    const requestedMode = routing.mode;
+    const mappings = this.options.catalog
+      ? await this.options.catalog.listMappingsByCanonicalId(baseRequest.canonicalId)
+      : null;
+    const providers = this.selectProviders(routing, mappings, baseRequest.expired === true);
     const providersTried: ProviderId[] = [];
     const unavailable: DataUnavailableReport[] = [];
     const notes: CandleRangeNote[] = [];
@@ -164,9 +191,6 @@ export class HistoricalCandleService {
     let collapsedConflictsTotal = 0;
     let authRequired = false;
     const providerOutcomes: NonNullable<HistoricalFetchResult["providerOutcomes"]> = [];
-    const mappings = this.options.catalog
-      ? await this.options.catalog.listMappingsByCanonicalId(request.canonicalId)
-      : null;
     // WP 4B-1b expired-resolution seam: expired requests resolve from the
     // most recent mapping (including closed/REMOVED rows) via mapping
     // history, not from current-only mappings. Fall back to the current
@@ -174,14 +198,25 @@ export class HistoricalCandleService {
     // SqliteCatalogRepository implements listMappingHistoryByCanonicalId
     // (ordered validFrom DESC, createdAt DESC, id DESC).
     let expiredMappings: ProviderInstrumentMapping[] | null = null;
-    if (request.expired === true && this.options.catalog) {
+    if (baseRequest.expired === true && this.options.catalog) {
       expiredMappings = typeof this.options.catalog.listMappingHistoryByCanonicalId === "function"
-        ? await this.options.catalog.listMappingHistoryByCanonicalId(request.canonicalId)
+        ? await this.options.catalog.listMappingHistoryByCanonicalId(baseRequest.canonicalId)
         : mappings;
     }
 
+    // Gap-driven failover (P1): each provider is asked only for ranges not
+    // yet resolved by an earlier provider. A range resolves when a provider
+    // returns candles for it; failed/empty/no-data attempts leave it pending
+    // (no_data stays provider-specific, matching alternate-fill semantics).
+    const pending: Array<{ fromMs: number; toMs: number }> = [{ fromMs: baseRequest.fromMs, toMs: baseRequest.toMs }];
+    const maxSegmentsPerProvider = 8;
+
     for (const provider of providers) {
       throwIfAborted(); // cancellation is checked between providers
+      if (pending.length === 0) break;
+      for (const segment of pending.slice(0, maxSegmentsPerProvider)) {
+      const request: CandleRangeRequest = { ...baseRequest, fromMs: segment.fromMs, toMs: segment.toMs };
+      throwIfAborted(); // cancellation is checked between segments too
       // Authoritative UNAVAILABLE notes are permanent: do not retry the same
       // provider for a range it already reported as permanently unavailable
       // (no config/entitlement-change signal exists in M5). Skip only when a
@@ -328,6 +363,13 @@ export class HistoricalCandleService {
           notes.push(this.toNote(request, provider.id, "NO_DATA", report.detail));
           providerOutcomes.push({ provider: provider.id, outcome: "NO_DATA" });
         } else if (inRange.length > 0) {
+          // AUTO resolves this range: later providers are never asked to
+          // re-fetch a successfully fetched range. PREFER keeps the legacy
+          // merge-all comparison semantics; MANUAL has one provider anyway.
+          if (requestedMode === "AUTO") {
+            const at = pending.indexOf(segment);
+            if (at >= 0) pending.splice(at, 1);
+          }
           providerOutcomes.push({ provider: provider.id, outcome: "PERSISTED" });
         } else {
           providerOutcomes.push({ provider: provider.id, outcome: "EMPTY" });
@@ -370,11 +412,14 @@ export class HistoricalCandleService {
         }
         // Try the next configured provider for this range (alternate fill).
       }
+      }
     }
 
     return {
-      candles: allCandles, notes, unavailable, providerOutcomes, providersTried,
-      authRequired, collapsedConflicts: collapsedConflictsTotal
+      candles: allCandles, notes, unavailable, providerOutcomes,
+      // One entry per provider even when several segments were attempted.
+      providersTried: [...new Set(providersTried)],
+      authRequired, collapsedConflicts: collapsedConflictsTotal, requestedMode
     };
   }
 
@@ -417,6 +462,7 @@ export class HistoricalCandleService {
       conflicts: persisted.conflicts + chunk.collapsedConflicts,
       providersTried: chunk.providersTried, persisted,
       providerOutcomes: chunk.providerOutcomes,
+      ...(chunk.requestedMode ? { requestedMode: chunk.requestedMode } : {}),
       ...(chunk.authRequired ? { authRequired: true } : {})
     };
   }
@@ -478,17 +524,22 @@ export class HistoricalCandleService {
     // selection), never registration order.
     // Alternate providers are still tried by fetchOnDemand (prefer-then-fallback).
     let preferredProvider: ProviderId | undefined;
+    let requestedMode: RoutingMode | undefined;
     if (config.providerPolicyJson) {
       try {
         const parsed = providerPolicySchema.safeParse(JSON.parse(config.providerPolicyJson));
-        if (parsed.success) preferredProvider = parsed.data.preferredProvider;
+        if (parsed.success) {
+          preferredProvider = parsed.data.preferredProvider;
+          requestedMode = parsed.data.mode;
+        }
       } catch {
         // Malformed policy: ignore, no preference.
       }
     }
     const request: CandleRangeRequest = {
       canonicalId: config.canonicalId, interval: config.interval, fromMs, toMs,
-      ...(preferredProvider ? { provider: preferredProvider } : {})
+      ...(preferredProvider ? { provider: preferredProvider } : {}),
+      ...(requestedMode ? { routingMode: requestedMode } : {})
     };
     return this.fetchOnDemand(request, options);
   }
@@ -562,31 +613,58 @@ export class HistoricalCandleService {
   }
 
   /**
-   * Interim deterministic fallback order (WP 4B-1a) — NOT automatic source
-   * selection. Product Requirements §5.3 automatic selection (by capability,
-   * availability, freshness, reliability, account limits) is NOT implemented:
-   * no such signals are plumbed into this service yet. This ordering exists
-   * only so registration array order never determines selection. Eligible
-   * providers are the registered providers — eligibility itself (an ACTIVE
-   * catalog mapping for the canonical instrument, or a resolvable expired
-   * mapping for expired requests, when a catalog is configured) is enforced
-   * in `fetchOnDemand`'s loop, which reports ineligible providers as
-   * unavailable without trying them. Among providers, an explicit request
-   * preference comes first (existing semantics, with fallback to the
-   * remaining providers and full `providersTried` reporting); all remaining
-   * providers follow in deterministic ProviderId order (sorted by id, not
-   * array order). The sort is stable, so any duplicate-id providers keep
-   * their relative registration order among themselves.
+   * Deterministic provider selection with explicit routing modes (P1).
+   *
+   * The base order is always ProviderId order (sorted by id, never registration
+   * order); the sort is stable, so duplicate-id providers keep their relative
+   * registration order among themselves.
+   *
+   * - MANUAL: only the explicitly requested provider. No fallback, ever.
+   * - PREFER: the pre-P1 prefer-then-fallback behaviour (explicit provider
+   *   first, then the remaining providers), kept as an explicitly named mode.
+   * - AUTO: the same deterministic base order filtered by eligibility
+   *   (capability, active catalog mapping, optional provider eligibility probe
+   *   for auth/cooldown/quota), with the stable provider-ID tie-break.
    */
-  private selectProviders(request: CandleRangeRequest): HistoricalProvider[] {
+  private selectProviders(
+    routing: { mode: RoutingMode; provider?: ProviderId },
+    mappings: ProviderInstrumentMapping[] | null,
+    expired = false
+  ): HistoricalProvider[] {
     const sorted = [...this.options.providers].sort((a, b) =>
       a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     );
-    if (request.provider) {
-      const preferred = sorted.filter((p) => p.id === request.provider);
-      return preferred.length ? preferred.concat(sorted.filter((p) => p.id !== request.provider)) : sorted;
+    if (routing.mode === "MANUAL") {
+      if (!routing.provider) return []; // strict: no provider means nothing is eligible
+      return sorted.filter((p) => p.id === routing.provider);
     }
-    return sorted;
+    if (routing.mode === "PREFER") {
+      if (!routing.provider) return sorted;
+      const preferred = sorted.filter((p) => p.id === routing.provider);
+      return preferred.length ? preferred.concat(sorted.filter((p) => p.id !== routing.provider)) : sorted;
+    }
+    return sorted.filter((provider) => this.isEligible(provider, mappings, expired));
+  }
+
+  /** Resolve the requested routing mode: explicit request > WebUI default > legacy hint. */
+  private resolveRouting(request: CandleRangeRequest): { mode: RoutingMode; provider?: ProviderId } {
+    const fallback = this.options.defaultRouting?.();
+    const mode = request.routingMode ?? fallback?.mode ?? effectiveRoutingMode(request);
+    const provider = request.provider ?? fallback?.provider ?? undefined;
+    return { mode, ...(provider ? { provider } : {}) };
+  }
+
+  /** AUTO eligibility: capability and optional auth/cooldown/quota probe.
+   * Catalog-mapping eligibility stays enforced in the fetch loop so an
+   * ineligible provider is still reported honestly (never silently dropped). */
+  private isEligible(
+    provider: HistoricalProvider,
+    _mappings: ProviderInstrumentMapping[] | null,
+    expired: boolean
+  ): boolean {
+    if (expired && provider.capabilities?.expired === false) return false;
+    if (provider.getEligibility && !provider.getEligibility().eligible) return false;
+    return true;
   }
 
   private toUnavailable(request: CandleRangeRequest, provider: ProviderId, error: unknown): DataUnavailableReport {

@@ -106,7 +106,7 @@ describe("HistoricalCandleService", () => {
     const upstox = new FakeProvider("UPSTOX", [candle(upstoxTs, 200, "UPSTOX")]);
     const h = harness([fyers, upstox]);
     try {
-      const result = await h.service.fetchOnDemand(request());
+      const result = await h.service.fetchOnDemand(request({ routingMode: "PREFER" }));
       const returnedForDate = result.candles.filter(
         (c) => c.interval === "1D" && new Date(c.tsMs + IST_OFFSET_MS).toISOString().startsWith(tradingDate)
       );
@@ -154,7 +154,9 @@ describe("HistoricalCandleService", () => {
     const upstox = new FakeProvider("UPSTOX", [candle(ts, 200, "UPSTOX")]);
     const h = harness([fyers, upstox]);
     try {
-      const result = await h.service.fetchOnDemand(request());
+      // PREFER keeps the legacy merge-all comparison this test exercises;
+      // AUTO resolves the range after the first successful provider.
+      const result = await h.service.fetchOnDemand(request({ routingMode: "PREFER" }));
       expect(result.candles.length).toBe(1);
       expect(result.candles[0]!.tsMs).toBe(istDayStartMs(ts));
       expect(result.candles[0]!.close).toBe(100); // persisted first-write value
@@ -314,7 +316,7 @@ describe("HistoricalCandleService", () => {
     };
     const h = harness([persisted, deferred]);
     try {
-      const result = await h.service.fetchOnDemand(request());
+      const result = await h.service.fetchOnDemand(request({ routingMode: "PREFER" }));
       expect(result.candles.length).toBe(1);
       expect(result.providerOutcomes).toEqual([
         { provider: "FYERS", outcome: "PERSISTED" },
@@ -330,7 +332,7 @@ describe("HistoricalCandleService", () => {
     const b = new FakeProvider("FYERS", [candle(ts, 105, "FYERS")]);
     const h = harness([a, b]);
     try {
-      const result = await h.service.fetchOnDemand(request());
+      const result = await h.service.fetchOnDemand(request({ routingMode: "PREFER" }));
       // WP 4B-1a: deterministic ProviderId order (FYERS < UPSTOX), not registration order.
       expect(result.providersTried).toEqual(["FYERS", "UPSTOX"]);
       expect(result.candles.length).toBe(1);
@@ -465,14 +467,14 @@ describe("HistoricalCandleService", () => {
     const b = new FakeProvider("FYERS", [candle(Date.parse("2026-01-05T00:00:00Z"), 105, "FYERS")]);
     const h = harness([a, b]);
     try {
-      const first = await h.service.fetchOnDemand(request());
+      const first = await h.service.fetchOnDemand(request({ routingMode: "PREFER" }));
       // WP 4B-1a: deterministic ProviderId order (FYERS < UPSTOX).
       expect(first.providersTried).toEqual(["FYERS", "UPSTOX"]);
       expect(a.calls.length).toBe(1);
 
       // Second call for the same range: UPSTOX has a permanent note, so it is
       // skipped; FYERS is still attempted (alternate fill remains available).
-      const second = await h.service.fetchOnDemand(request());
+      const second = await h.service.fetchOnDemand(request({ routingMode: "PREFER" }));
       expect(second.providersTried).toEqual(["FYERS"]);
       expect(a.calls.length).toBe(1); // not retried
       expect(b.calls.length).toBe(2);
@@ -781,7 +783,7 @@ describe("HistoricalCandleService", () => {
       const providers = order === "UPSTOX_FIRST" ? [upstox, fyers] : [fyers, upstox];
       const h = harness(providers);
       try {
-        const result = await h.service.fetchOnDemand(request());
+        const result = await h.service.fetchOnDemand(request({ routingMode: "PREFER" }));
         return {
           providersTried: result.providersTried,
           providers: result.candles.map((c) => c.provider),
@@ -1126,7 +1128,7 @@ describe("HistoricalCandleService", () => {
       const result = await service.fetchOnDemand({
         canonicalId: DERIV, interval: "1D",
         fromMs: Date.parse("2026-01-01T00:00:00Z"), toMs: Date.parse("2026-01-31T00:00:00Z"),
-        expired: true
+        expired: true, routingMode: "PREFER"
       });
       expect(result.providersTried).toEqual(["FYERS", "UPSTOX"]);
       expect(fyers.calls[0]!.nativeIdentifier).toBe("NSE:NIFTY26D0822400CE");

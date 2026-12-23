@@ -52,6 +52,7 @@ export function openDatabase(options: OpenDatabaseOptions | string = {}): Databa
     sqlite.exec("PRAGMA journal_mode = WAL;");
     sqlite.exec("PRAGMA foreign_keys = ON;");
     sqlite.exec("PRAGMA synchronous = NORMAL;");
+    sqlite.exec("PRAGMA cache_size = -64000;");
     sqlite.exec("PRAGMA busy_timeout = 5000;");
   } catch (error) {
     try {
@@ -4119,6 +4120,8 @@ export type {
   HistoricalSyncJobRow
 } from "./repositories/historical-sync-jobs";
 export type { UpsertCandlesOptions, UpsertCandlesResult } from "./repositories/candles";
+export { MarketSessionRepository } from "./repositories/market-sessions";
+export { ProviderDataCacheRepository } from "./repositories/provider-data-cache";
 export { SnapshotRepository } from "./repositories/snapshots";
 export { McpActivityRepository } from "./repositories/mcp-activity";
 export type { ActivityStartOutcome, ActivityCompleteOutcome } from "./repositories/mcp-activity";
