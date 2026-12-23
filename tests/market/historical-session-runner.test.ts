@@ -48,13 +48,22 @@ class MemoryJobStore implements RunnerJobStore {
   }
   claimDue(input: { owner: string; now: Date }): RunnerJob | null {
     const nowMs = input.now.getTime();
-    const job = this.rows.find((r) =>
-      r.status === "QUEUED" || (r.status === "PAUSED" && r.nextAttemptAtMs !== null && r.nextAttemptAtMs <= nowMs));
-    if (!job) return null;
-    job.status = "RUNNING";
-    job.attemptCount++;
-    job.nextAttemptAtMs = null;
-    return job;
+    // Same ordering contract as the durable repository: retry time, then
+    // creation time, then insertion order (stable FIFO, oldest first).
+    const candidate = this.rows
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) =>
+        row.status === "QUEUED" || (row.status === "PAUSED" && row.nextAttemptAtMs !== null && row.nextAttemptAtMs <= nowMs))
+      .sort((a, b) =>
+        (a.row.nextAttemptAtMs ?? 0) - (b.row.nextAttemptAtMs ?? 0) ||
+        a.row.createdAt.localeCompare(b.row.createdAt) ||
+        a.index - b.index
+      )[0]?.row;
+    if (!candidate) return null;
+    candidate.status = "RUNNING";
+    candidate.attemptCount++;
+    candidate.nextAttemptAtMs = null;
+    return candidate;
   }
   checkpoint(input: { runId: string; nextFromMs: number; outcome: { inserted: number; unchanged: number; conflicts: number; refreshed: number } }): boolean {
     const job = this.rows.find((r) => r.runId === input.runId);
@@ -132,6 +141,8 @@ function harness(opts: {
   clock?: number;
   stored?: number[];
   maxChunksPerTick?: number;
+  maxJobsPerTick?: number;
+  maxCalendarRefreshesPerTick?: number;
   service?: (request: CandleRangeRequest) => ChunkFetchOutcome | Promise<ChunkFetchOutcome>;
   chunkSpacingMs?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -186,6 +197,8 @@ function harness(opts: {
     calendar,
     sessionSchedulerEnabled: () => true,
     maxChunksPerTick: opts.maxChunksPerTick ?? 100,
+    ...(opts.maxJobsPerTick !== undefined ? { maxJobsPerTick: opts.maxJobsPerTick } : {}),
+    ...(opts.maxCalendarRefreshesPerTick !== undefined ? { maxCalendarRefreshesPerTick: opts.maxCalendarRefreshesPerTick } : {}),
     requestedRouting: opts.requestedRouting ?? (() => ({ mode: "AUTO", provider: null })),
     ...(opts.chunkSpacingMs ? { chunkSpacingMs: opts.chunkSpacingMs } : {}),
     ...(opts.sleep ? { sleep: opts.sleep } : {}),
@@ -292,6 +305,24 @@ describe("session-calendar scheduler (P1)", () => {
     expect(h.jobs.rows.length).toBe(0);
   });
 
+  test("an unknown older date never blocks today's independently verified session (bounded refresh)", async () => {
+    const h = harness({
+      maxCalendarRefreshesPerTick: 2,
+      days: {
+        [WED]: { state: "OPEN", openMinutes: 555, endMinutes: 945 },
+        "2026-01-06": { state: "UNKNOWN" },
+        "2026-01-05": { state: "UNKNOWN" },
+        "2026-01-02": { state: "UNKNOWN" }
+      }
+    });
+    await h.runner.runOnce(h.clock.now);
+    // Today is verified OPEN, so it schedules even though older dates are unknown.
+    expect(h.jobs.rows.some((r) => r.sessionDate === WED)).toBe(true);
+    // Premarket refresh for today plus at most the per-tick budget for older dates.
+    expect(h.calendar.refreshes.length).toBeLessThanOrEqual(1 + 2);
+    expect(h.calendar.refreshes.filter((d) => d !== WED).length).toBe(2);
+  });
+
   test("restart catch-up enqueues the most recent 5 missed sessions oldest-first", async () => {
     const tradingDays = [
       "2026-01-07", "2026-01-06", "2026-01-05", "2026-01-02", "2026-01-01",
@@ -337,7 +368,8 @@ describe("EOD drain loop (P1)", () => {
   });
 
   test("drain is bounded by maxChunksPerTick and parks the remainder", async () => {
-    const h = harness({ maxChunksPerTick: 2 });
+    // Disabled config: the scheduler enqueues nothing, so only this job drains.
+    const h = harness({ maxChunksPerTick: 2, configOver: { enabled: false } });
     h.jobs.enqueue({
       runId: "run-bound", configId: null, canonicalId: CANON, interval: "5m", kind: "SCHEDULED_INCREMENTAL",
       requestedFromMs: Date.parse("2025-10-01T00:00:00+05:30"),
@@ -355,6 +387,7 @@ describe("EOD drain loop (P1)", () => {
   test("cancellation between drained chunks stops the loop at a safe boundary", async () => {
     const sleeps: number[] = [];
     const h = harness({
+      configOver: { enabled: false },
       chunkSpacingMs: () => 5,
       sleep: async (ms) => { sleeps.push(ms); h.jobs.rows[0]!.cancelRequestedAtMs = WED_1605; }
     });
@@ -372,7 +405,8 @@ describe("EOD drain loop (P1)", () => {
   });
 
   test("legacy non-session jobs keep one chunk per tick", async () => {
-    const h = harness();
+    // Disabled config: the scheduler enqueues nothing, so only this job runs.
+    const h = harness({ configOver: { enabled: false } });
     h.jobs.enqueue({
       runId: "run-legacy", configId: null, canonicalId: CANON, interval: "5m", kind: "BACKFILL",
       requestedFromMs: Date.parse("2025-10-01T00:00:00+05:30"),
@@ -383,6 +417,41 @@ describe("EOD drain loop (P1)", () => {
     await h.runner.runOnce(WED_1605);
     expect(h.calls.length).toBe(1);
     expect(h.jobs.rows[0]!.status).toBe("PAUSED");
+  });
+
+  test("N single-chunk session jobs all complete in one runOnce, oldest first", async () => {
+    // No scheduled-enqueue noise: only the pre-enqueued jobs below exist.
+    const h = harness({ configOver: { enabled: false } });
+    const base = Date.parse("2026-01-07T10:00:00+05:30");
+    const N = 4;
+    for (let i = 0; i < N; i++) {
+      h.jobs.enqueue({
+        runId: `run-multi-${i}`, configId: null, canonicalId: CANON, interval: "5m", kind: "SCHEDULED_INCREMENTAL",
+        requestedFromMs: base + i * DAY, requestedToMs: base + i * DAY + 60 * MIN, // one 5m chunk
+        configSnapshotJson: JSON.stringify(config({ enabled: false })),
+        sessionDate: WED, taskKind: "EOD", now: new Date(WED_1605 + i * 1000)
+      });
+    }
+    await h.runner.runOnce(WED_1605);
+    expect(h.jobs.rows.map((r) => r.status)).toEqual(Array(N).fill("SUCCEEDED"));
+    // Successive claims drain in the store's oldest-first order, not one per tick.
+    expect(h.calls.map((c) => c.fromMs)).toEqual([0, 1, 2, 3].map((i) => base + i * DAY));
+  });
+
+  test("successive-job drain is bounded by maxJobsPerTick", async () => {
+    const h = harness({ configOver: { enabled: false }, maxJobsPerTick: 2 });
+    const base = Date.parse("2026-01-07T10:00:00+05:30");
+    for (let i = 0; i < 3; i++) {
+      h.jobs.enqueue({
+        runId: `run-bound-${i}`, configId: null, canonicalId: CANON, interval: "5m", kind: "SCHEDULED_INCREMENTAL",
+        requestedFromMs: base + i * DAY, requestedToMs: base + i * DAY + 60 * MIN,
+        configSnapshotJson: JSON.stringify(config({ enabled: false })),
+        sessionDate: WED, taskKind: "EOD", now: new Date(WED_1605 + i * 1000)
+      });
+    }
+    await h.runner.runOnce(WED_1605);
+    expect(h.calls.length).toBe(2);
+    expect(h.jobs.rows.map((r) => r.status)).toEqual(["SUCCEEDED", "SUCCEEDED", "QUEUED"]);
   });
 });
 

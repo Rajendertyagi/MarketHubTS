@@ -11,8 +11,9 @@ import type {
   ProviderId
 } from "../../packages/contracts/src/index";
 import { AppSettings, CandleRepository, openDatabase } from "../../packages/database/src/index";
-import { HistoricalCandleService, type HistoricalFetchOutcome, type HistoricalProvider } from "../../packages/market-core/src/index";
+import { HistoricalCandleService, FYERS_EMERGENCY_RATE_GATE_LIMITS, type HistoricalFetchOutcome, type HistoricalProvider } from "../../packages/market-core/src/index";
 import { UpstoxHistoricalProvider } from "../../apps/api/src/upstox-historical-provider";
+import { isUpstoxOperationallyAvailable, selectRateGateLimits } from "../../apps/api/src/provider-availability";
 import { closeDatabaseHandle, removeTempDirAsync } from "../helpers/fs-cleanup";
 
 const NOW = Date.parse("2026-01-10T00:00:00.000Z");
@@ -308,5 +309,34 @@ describe("UpstoxHistoricalProvider (WP5A request-time credential wrapper)", () =
       closeDatabaseHandle(handle);
       await removeTempDirAsync(dir);
     }
+  });
+});
+
+describe("operation-level emergency availability (P1-04)", () => {
+  test("authenticated but in cooldown selects the FYERS emergency limits", async () => {
+    const { provider } = harness({ responder: () => json({}, 429, { "retry-after": "5" }) });
+    await expect(provider.fetchCandles(request())).rejects.toThrow("TRANSIENT_THROTTLE_429");
+    const operation = provider.getOperationalAvailability();
+    expect(operation).toEqual({ available: false, reason: "COOLDOWN" });
+    expect(provider.getEligibility()).toEqual({ eligible: false, reason: "COOLDOWN" });
+    // Auth alone is not availability: the emergency limit set is selected.
+    const available = isUpstoxOperationallyAvailable({ authState: () => "AUTHENTICATED", historical: () => operation });
+    expect(available).toBe(false);
+    expect(selectRateGateLimits({ provider: "FYERS", bucket: "data" }, available)).toBe(FYERS_EMERGENCY_RATE_GATE_LIMITS);
+    // Other domains and an available Upstox keep normal limits.
+    expect(selectRateGateLimits({ provider: "UPSTOX", bucket: "historical" }, available)).toBeUndefined();
+    expect(selectRateGateLimits({ provider: "FYERS", bucket: "data" }, true)).toBeUndefined();
+  });
+
+  test("a recent failure without cooldown also marks the operation unavailable; auth state still gates", async () => {
+    const { provider } = harness({ responder: () => json({}, 403) });
+    await expect(provider.fetchCandles(request())).rejects.toThrow("ENTITLEMENT_REQUIRED");
+    expect(provider.getOperationalAvailability()).toEqual({ available: false, reason: "RECENT_FAILURE" });
+    expect(isUpstoxOperationallyAvailable({ authState: () => "AUTHENTICATED", historical: () => provider.getOperationalAvailability() })).toBe(false);
+    // A clean provider is available, and a logged-out registry state is never available.
+    const clean = harness();
+    expect(clean.provider.getOperationalAvailability()).toEqual({ available: true, reason: null });
+    expect(isUpstoxOperationallyAvailable({ authState: () => "AUTHENTICATED", historical: () => clean.provider.getOperationalAvailability() })).toBe(true);
+    expect(isUpstoxOperationallyAvailable({ authState: () => "NOT_CONFIGURED", historical: () => clean.provider.getOperationalAvailability() })).toBe(false);
   });
 });

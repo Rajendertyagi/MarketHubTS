@@ -35,6 +35,31 @@ export interface HistoricalFetchOutcome {
   noData?: boolean;
 }
 
+/**
+ * Deterministic AUTO-routing signals a provider seam may report (P1-03).
+ * Every field is optional: an absent signal means "not reported" and the
+ * comparator falls through to the next criterion instead of inventing a value.
+ */
+export interface ProviderRoutingSignal {
+  /**
+   * Epoch ms of the last successful fetch through this provider instance
+   * (freshness/completeness evidence). A measured success outranks no
+   * measurement; between two measured providers the more recent wins.
+   */
+  lastSuccessAtMs?: number | null;
+  /**
+   * Physical requests this provider needs for the operation, when it can be
+   * derived from documented server-side chunk limits. Compared only when both
+   * providers report it.
+   */
+  requestsForOperation?: number | null;
+  /**
+   * Remaining requests for today from the durable rate-gate state. Compared
+   * only when both providers report it.
+   */
+  remainingQuota?: number | null;
+}
+
 /** Provider seam implemented by broker adapters; no apps/api imports. */
 export interface HistoricalProvider {
   readonly id: ProviderId;
@@ -50,6 +75,11 @@ export interface HistoricalProvider {
    * and never blocks an alternate provider.
    */
   getEligibility?(): { eligible: boolean; reason?: string };
+  /**
+   * Optional AUTO ordering signals (freshness, request cost, remaining
+   * quota). Absent fields fall through to the next ordering criterion.
+   */
+  getRoutingSignal?(): ProviderRoutingSignal;
 }
 
 export interface HistoricalServiceOptions {
@@ -622,9 +652,19 @@ export class HistoricalCandleService {
    * - MANUAL: only the explicitly requested provider. No fallback, ever.
    * - PREFER: the pre-P1 prefer-then-fallback behaviour (explicit provider
    *   first, then the remaining providers), kept as an explicitly named mode.
-   * - AUTO: the same deterministic base order filtered by eligibility
-   *   (capability, active catalog mapping, optional provider eligibility probe
-   *   for auth/cooldown/quota), with the stable provider-ID tie-break.
+   * - AUTO: eligibility filter then deterministic capability-aware ordering.
+   *
+   * AUTO eligibility: capability (expired), optional auth/cooldown/quota probe
+   * (`getEligibility`). Catalog-mapping validity is enforced in the fetch loop
+   * instead, so an ineligible provider is still reported honestly with its
+   * unavailable evidence (never silently dropped).
+   *
+   * AUTO ordering (DATA_LAYER_UPGRADE_PLAN §5 P1), each criterion compared
+   * only when both providers report the signal, otherwise falling through:
+   * (a) fresher/complete result signal (`lastSuccessAtMs`),
+   * (b) fewer requests for the operation (`requestsForOperation`),
+   * (c) more remaining quota (`remainingQuota`),
+   * (d) stable provider ID.
    */
   private selectProviders(
     routing: { mode: RoutingMode; provider?: ProviderId },
@@ -643,7 +683,17 @@ export class HistoricalCandleService {
       const preferred = sorted.filter((p) => p.id === routing.provider);
       return preferred.length ? preferred.concat(sorted.filter((p) => p.id !== routing.provider)) : sorted;
     }
-    return sorted.filter((provider) => this.isEligible(provider, mappings, expired));
+    const eligible = sorted.filter((provider) => this.isEligible(provider, mappings, expired));
+    if (eligible.length < 2) return eligible;
+    const signals = new Map<HistoricalProvider, ProviderRoutingSignal>();
+    for (const provider of eligible) {
+      try {
+        signals.set(provider, provider.getRoutingSignal?.() ?? {});
+      } catch {
+        signals.set(provider, {}); // a broken signal probe never blocks routing
+      }
+    }
+    return eligible.sort((a, b) => compareAutoRouting(a, b, signals.get(a)!, signals.get(b)!));
   }
 
   /** Resolve the requested routing mode: explicit request > WebUI default > legacy hint. */
@@ -707,6 +757,36 @@ export class HistoricalCandleService {
       requestedAtMs: this.now(), updatedAtMs: this.now()
     };
   }
+}
+
+/**
+ * Deterministic AUTO ordering (DATA_LAYER_UPGRADE_PLAN §5 P1):
+ * (a) fresher/complete result signal, (b) fewer requests for the operation,
+ * (c) more remaining quota, (d) stable provider ID. A criterion is compared
+ * only when both providers report the signal; otherwise it falls through to
+ * the next one (no invented values). The final ID comparison makes the order
+ * independent of registration order even when every signal ties.
+ */
+function compareAutoRouting(
+  a: HistoricalProvider,
+  b: HistoricalProvider,
+  sa: ProviderRoutingSignal,
+  sb: ProviderRoutingSignal
+): number {
+  const fa = sa.lastSuccessAtMs ?? null;
+  const fb = sb.lastSuccessAtMs ?? null;
+  if (fa !== fb) {
+    if (fa === null) return 1; // measured success outranks no evidence
+    if (fb === null) return -1;
+    return fb - fa; // more recent success first
+  }
+  const ra = sa.requestsForOperation ?? null;
+  const rb = sb.requestsForOperation ?? null;
+  if (ra !== null && rb !== null && ra !== rb) return ra - rb; // fewer requests first
+  const qa = sa.remainingQuota ?? null;
+  const qb = sb.remainingQuota ?? null;
+  if (qa !== null && qb !== null && qa !== qb) return qb - qa; // more remaining quota first
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; // stable provider ID tie-break
 }
 
 /** Most recent mapping for provider+canonical (any status, including closed), deterministic order. */

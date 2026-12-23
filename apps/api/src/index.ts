@@ -3,7 +3,9 @@ import {
   HISTORICAL_ROUTING_SETTINGS_KEY,
   HISTORICAL_SCHEDULER_ENABLED_KEY,
   HISTORICAL_SESSION_SCHEDULER_ENABLED_KEY,
-  parseHistoricalRoutingSettings
+  istDateString,
+  parseHistoricalRoutingSettings,
+  type ProviderId
 } from "@markethub/contracts";
 import { loadConfig, providerConfigFromAppConfig, redactConfigForLog } from "@markethub/config";
 import {
@@ -15,7 +17,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMcpServer } from "@markethub/mcp-core";
 import {
   MarketDataService, ProviderRegistry, CatalogSyncService, CatalogMasterRefresh, fetchWithTimeout,
-  HistoricalScheduleRunner, MarketSessionCalendar, FYERS_EMERGENCY_RATE_GATE_LIMITS,
+  HistoricalScheduleRunner, MarketSessionCalendar, parseRateGateState, rateGateLimitsFor,
   type RunnerCalendarSource
 } from "@markethub/market-core";
 import { LiveEventHub } from "@markethub/realtime";
@@ -39,7 +41,9 @@ import { CatalogWriteCoordinator } from "./catalog-write-coordinator";
 import {
   createM5Services, createM5ReadServices, createRestProviderRegistration
 } from "./m5-composition";
-import { createQuotaAwareGatedFetch } from "./rate-gate-store";
+import { createQuotaAwareGatedFetch, rateGateStateKey } from "./rate-gate-store";
+import { isUpstoxOperationallyAvailable, selectRateGateLimits } from "./provider-availability";
+import { UpstoxHistoricalProvider } from "./upstox-historical-provider";
 
 type RunningServer = ReturnType<typeof Bun.serve>;
 
@@ -498,23 +502,36 @@ async function main() {
   // services (on-demand quote/depth + futures chain) run LIVE under the
   // Stage G standing activation with the shared credential store.
   const appSettings = new AppSettings(db.db, writeCoordinator ?? undefined);
-  // P1 routing/emergency signals: Upstox authenticated right now?
-  const upstoxAvailable = (): boolean => {
+  // P1 routing/emergency signals: Upstox is available only when it is
+  // authenticated AND its historical operation is not in cooldown or recent
+  // failure (the provider wrapper is assigned below). Auth alone would never
+  // select the FYERS emergency set for an authenticated-but-throttled Upstox.
+  let upstoxHistoricalProvider: UpstoxHistoricalProvider | null = null;
+  const upstoxAvailable = (): boolean => isUpstoxOperationallyAvailable({
+    authState: () => registry.getStatuses().UPSTOX.authState,
+    historical: () => upstoxHistoricalProvider?.getOperationalAvailability()
+  });
+  // Read-only remaining daily quota per provider (history lane) from the
+  // durable rate gate. Used ONLY as an AUTO ordering signal, never admission.
+  // Corrupt state returns null here (the scheduler status surfaces it).
+  const remainingHistoricalQuota = (provider: ProviderId): number | null => {
     try {
-      return registry.getStatuses().UPSTOX.authState === "AUTHENTICATED";
+      const cap = rateGateLimitsFor(provider).maxDayRequests;
+      if (cap === undefined) return null;
+      const state = parseRateGateState(appSettings.getMeta(rateGateStateKey(provider)), istDateString(Date.now()));
+      return Math.max(0, cap - state.day.historyRequests);
     } catch {
-      return false;
+      return null;
     }
   };
   // Shared rate gate: one wrapped FetchLike for every REST adapter, routed per
   // documented provider quota family; state in app_meta written at B priority.
-  // FYERS switches to its explicit emergency limit set only while Upstox is
-  // unavailable (owner decision 2026-12-23, revised 2026-12-24).
+  // FYERS switches to its explicit emergency limit set only while the Upstox
+  // operation is unavailable (owner decision 2026-12-23, revised 2026-12-24).
   const gatedFetch = createQuotaAwareGatedFetch({
     baseFetch: fetchWithTimeout,
     settings: appSettings,
-    limitsFor: (domain) =>
-      domain.provider === "FYERS" && !upstoxAvailable() ? FYERS_EMERGENCY_RATE_GATE_LIMITS : undefined
+    limitsFor: (domain) => selectRateGateLimits(domain, upstoxAvailable())
   });
   const candleRepo = new CandleRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
   const snapshotRepo = new SnapshotRepository(db.db, db.sqlite, writeCoordinator ?? undefined);
@@ -541,7 +558,14 @@ async function main() {
     },
     refreshForDate: ({ sessionDate }) => marketCalendar.refreshForDate({ sessionDate })
   };
-  const restProviders = createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings, fetchImpl: gatedFetch });
+  const restProviders = createRestProviderRegistration({
+    mode: "allowlist",
+    enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true },
+    credentials, settings, fetchImpl: gatedFetch,
+    remainingQuotaFor: remainingHistoricalQuota
+  });
+  upstoxHistoricalProvider =
+    restProviders.historical.find((provider): provider is UpstoxHistoricalProvider => provider instanceof UpstoxHistoricalProvider) ?? null;
   const m5ReadServices = createM5ReadServices({ mode: "live", credentials, settings, catalog, fetchImpl: gatedFetch });
   const { historicalService, snapshotService } = createM5Services({
     candles: candleRepo,

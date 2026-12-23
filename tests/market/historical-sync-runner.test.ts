@@ -604,7 +604,8 @@ describe("HistoricalScheduleRunner", () => {
   });
 
   test("a pre-existing cancel request finishes the job as CANCELLED before any provider call", async () => {
-    const h = harness();
+    // No scheduled enqueue: only the pre-enqueued job exists in this tick.
+    const h = harness({ scheduledEnqueue: false });
     h.jobs.enqueue({
       runId: "run-cancel", configId: null, canonicalId: CANON, interval: "5m", kind: "MANUAL_INCREMENTAL",
       requestedFromMs: NOW - 10 * MIN, requestedToMs: NOW, configSnapshotJson: JSON.stringify(config()),

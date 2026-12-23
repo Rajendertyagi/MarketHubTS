@@ -396,11 +396,21 @@ export function registerHistoricalRoutes(app: Hono, deps: HistoricalRouteDepende
     }
     const parsed = historicalSchedulerSettingsSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json(apiErrorSchema.parse({ error: "invalid_request", message: "Invalid scheduler settings" }), 400);
+    // P1 cutover gate: the session scheduler changes what EOD completion means,
+    // and EOD completion cannot be judged before P2 acceptance. There is no
+    // owner cutover mechanism yet, so enabling is refused outright; disabling
+    // is always allowed (it returns to the legacy interval policy).
+    if (parsed.data.sessionSchedulerEnabled === true) {
+      return c.json(apiErrorSchema.parse({
+        error: "conflict",
+        message: "session scheduler requires Phase 2 acceptance and owner cutover approval"
+      }), 409);
+    }
     const busy = writeBusyResponse(deps.writeGuard);
     if (busy) return busy;
     deps.settings.setMeta(HISTORICAL_SCHEDULER_ENABLED_KEY, parsed.data.enabled ? "true" : "false");
-    if (parsed.data.sessionSchedulerEnabled !== undefined) {
-      deps.settings.setMeta(HISTORICAL_SESSION_SCHEDULER_ENABLED_KEY, parsed.data.sessionSchedulerEnabled ? "true" : "false");
+    if (parsed.data.sessionSchedulerEnabled === false) {
+      deps.settings.setMeta(HISTORICAL_SESSION_SCHEDULER_ENABLED_KEY, "false");
     }
     return c.json({
       enabled: parsed.data.enabled,

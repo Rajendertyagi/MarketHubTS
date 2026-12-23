@@ -356,7 +356,12 @@ describe("FyersHistoricalProvider (WP5B request-time credential wrapper)", () =>
         now: () => NOW, cooldown
       });
       const service = new HistoricalCandleService({ candles, settings, providers: [provider], now: () => NOW });
-      const result = await service.fetchOnDemand(request());
+      // AUTO: a blocked provider is ineligible, so it is skipped instead of
+      // being attempted and blocking the operation (P1-03 selection policy).
+      const auto = await service.fetchOnDemand(request());
+      expect(auto.providersTried).toEqual([]);
+      // MANUAL: the explicit provider is still tried and classified honestly.
+      const result = await service.fetchOnDemand(request({ routingMode: "MANUAL", provider: "FYERS" }));
       expect(result.candles.length).toBe(0);
       expect(result.providersTried).toEqual(["FYERS"]);
       expect(result.unavailable.length).toBe(1);

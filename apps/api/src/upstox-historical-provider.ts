@@ -4,7 +4,14 @@ import type {
   ProviderId
 } from "@markethub/contracts";
 import { UPSTOX_TOKEN_CREDENTIAL, UpstoxHistoricalAdapter } from "@markethub/broker-upstox";
-import type { FetchLike, HistoricalFetchOutcome, HistoricalProvider } from "@markethub/market-core";
+import type { FetchLike, HistoricalFetchOutcome, HistoricalProvider, ProviderRoutingSignal } from "@markethub/market-core";
+
+/**
+ * Window after a failed Upstox historical fetch during which the emergency
+ * failover treats the operation as unavailable (P1-04). A recent failure is
+ * operation-level evidence; authentication state alone is not availability.
+ */
+export const UPSTOX_RECENT_FAILURE_WINDOW_MS = 60_000;
 
 /**
  * Options for the request-time-credential Upstox historical provider wrapper.
@@ -12,12 +19,16 @@ import type { FetchLike, HistoricalFetchOutcome, HistoricalProvider } from "@mar
  * `fetchImpl`, `timeoutMs` and `now` are deterministic seams forwarded to every
  * constructed `UpstoxHistoricalAdapter`. They exist for offline tests and for
  * future composition; they never carry or log a credential value.
+ *
+ * `remainingQuota` is an optional read-only probe of the durable rate-gate
+ * state, used only for AUTO ordering (never to admit/refuse a request).
  */
 export interface UpstoxHistoricalProviderOptions {
   credentials: CredentialStore;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: () => number;
+  remainingQuota?: () => number | null;
 }
 
 /**
@@ -49,8 +60,14 @@ export class UpstoxHistoricalProvider implements HistoricalProvider {
 
   private cachedToken: string | null = null;
   private cachedAdapter: UpstoxHistoricalAdapter | null = null;
+  private readonly now: () => number;
+  /** Last successful fetch (AUTO freshness signal) and last failure (emergency gate). */
+  private lastSuccessAtMs: number | null = null;
+  private lastFailureAtMs: number | null = null;
 
-  constructor(private readonly options: UpstoxHistoricalProviderOptions) {}
+  constructor(private readonly options: UpstoxHistoricalProviderOptions) {
+    this.now = options.now ?? (() => Date.now());
+  }
 
   async fetchCandles(request: CandleRangeRequest, options: { signal?: AbortSignal } = {}): Promise<HistoricalFetchOutcome> {
     // Request-time credential retrieval (§7.2.1): never freeze a token in a
@@ -88,6 +105,55 @@ export class UpstoxHistoricalProvider implements HistoricalProvider {
     // Remaining protocol work (interval mapping, active-history restrictions,
     // retry/throttle, parsing, provenance) stays the adapter's single
     // responsibility. The wrapper only enforces the WP5A expired-interval gate.
-    return this.cachedAdapter.fetchCandles(request, options);
+    try {
+      const outcome = await this.cachedAdapter.fetchCandles(request, options);
+      this.lastSuccessAtMs = this.now();
+      this.lastFailureAtMs = null;
+      return outcome;
+    } catch (error) {
+      this.lastFailureAtMs = this.now();
+      throw error;
+    }
+  }
+
+  /**
+   * Operation-level availability (P1-04): an authenticated provider is still
+   * unavailable while its historical adapter is in cooldown (429/503
+   * Retry-After) or shortly after a failed fetch. The emergency limit
+   * selection is explicit in the caller; the gate itself never infers.
+   */
+  getOperationalAvailability(): { available: boolean; reason: "COOLDOWN" | "RECENT_FAILURE" | null } {
+    const cooldown = this.cachedAdapter?.getCooldown();
+    if (cooldown && cooldown.notBeforeMs !== null && this.now() < cooldown.notBeforeMs) {
+      return { available: false, reason: "COOLDOWN" };
+    }
+    if (this.lastFailureAtMs !== null && this.now() - this.lastFailureAtMs < UPSTOX_RECENT_FAILURE_WINDOW_MS) {
+      return { available: false, reason: "RECENT_FAILURE" };
+    }
+    return { available: true, reason: null };
+  }
+
+  /**
+   * AUTO eligibility probe: the synchronous operation signal (cooldown).
+   * Auth and credentials are resolved at fetch time and classified there.
+   */
+  getEligibility(): { eligible: boolean; reason?: string } {
+    const cooldown = this.cachedAdapter?.getCooldown();
+    if (cooldown && cooldown.notBeforeMs !== null && this.now() < cooldown.notBeforeMs) {
+      return { eligible: false, reason: "COOLDOWN" };
+    }
+    return { eligible: true };
+  }
+
+  /**
+   * AUTO ordering signals (P1-03): last successful fetch and remaining daily
+   * quota. Request cost is not reported: the adapter's documented chunk limits
+   * are internal, so the comparator falls through to quota then provider ID.
+   */
+  getRoutingSignal(): ProviderRoutingSignal {
+    return {
+      lastSuccessAtMs: this.lastSuccessAtMs,
+      remainingQuota: this.options.remainingQuota?.() ?? null
+    };
   }
 }

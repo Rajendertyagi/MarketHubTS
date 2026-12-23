@@ -130,7 +130,7 @@ export type {
   RunnerJobStore,
   RunnerTickResult
 } from "./historical/sync-runner";
-export type { HistoricalProvider, HistoricalFetchOutcome, HistoricalServiceOptions, HistoricalFetchResult, RetentionCleanupResult, CandleStore, RetentionReader } from "./historical/service";
+export type { HistoricalProvider, HistoricalFetchOutcome, HistoricalServiceOptions, HistoricalFetchResult, RetentionCleanupResult, CandleStore, RetentionReader, ProviderRoutingSignal } from "./historical/service";
 export { assessGaps } from "./historical/gaps";
 export {
   DEFAULT_SESSION_TTL_MS,

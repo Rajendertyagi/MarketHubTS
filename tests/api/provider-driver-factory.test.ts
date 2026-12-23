@@ -226,7 +226,7 @@ describe("production composition invariants (source-level, exact index.ts)", () 
     // REST registration: WP 4B-3 historical allowlist + WP 4B-4 option-chain
     // allowlist (all four capabilities enabled); M5 read services are live
     // under the standing activation.
-    expect(indexSource).toContain('createRestProviderRegistration({ mode: "allowlist", enabled: { upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true }, credentials, settings, fetchImpl: gatedFetch })');
+    expect(indexSource).toMatch(/createRestProviderRegistration\(\{\s*mode: "allowlist",\s*enabled: \{ upstoxHistorical: true, fyersHistorical: true, upstoxOptionChain: true, fyersOptionChain: true \},\s*credentials, settings, fetchImpl: gatedFetch,\s*remainingQuotaFor: remainingHistoricalQuota\s*\}\)/);
     expect(indexSource).not.toContain('createRestProviderRegistration({ mode: "locked" })');
     expect(indexSource).toContain('createM5ReadServices({ mode: "live", credentials, settings, catalog, fetchImpl: gatedFetch })');
     // Phase 3 worker composed at the root: started after the listener, drained on shutdown,

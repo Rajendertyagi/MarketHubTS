@@ -7,6 +7,7 @@ import {
 } from "@markethub/contracts";
 import {
   createFyersRestCooldown,
+  fyersBlockReason,
   FYERS_ACCESS_TOKEN_CREDENTIAL,
   FYERS_APP_ID_SETTING,
   FYERS_EXPIRY_SETTING,
@@ -14,7 +15,7 @@ import {
   snapshotFyersRestCooldown,
   type FyersRestCooldown
 } from "@markethub/broker-fyers";
-import { fetchWithTimeout, type FetchLike, type HistoricalFetchOutcome, type HistoricalProvider } from "@markethub/market-core";
+import { fetchWithTimeout, type FetchLike, type HistoricalFetchOutcome, type HistoricalProvider, type ProviderRoutingSignal } from "@markethub/market-core";
 
 /**
  * WP 4B-1b FYERS expired-intraday daily budget guard (plan §3.4/§8.3),
@@ -126,6 +127,8 @@ export interface FyersHistoricalProviderOptions {
   timeoutMs?: number;
   now?: () => number;
   cooldown?: FyersRestCooldown;
+  /** Optional read-only remaining daily quota probe (AUTO ordering only). */
+  remainingQuota?: () => number | null;
 }
 
 /**
@@ -171,6 +174,8 @@ export class FyersHistoricalProvider implements HistoricalProvider {
   private cachedAdapter: FyersHistoricalAdapter | null = null;
   private readonly cooldown: FyersRestCooldown;
   private readonly now: () => number;
+  /** Last successful fetch; the AUTO freshness signal (never a fabricated value). */
+  private lastSuccessAtMs: number | null = null;
   /**
    * Serializes expired-intraday counter read-modify-write sequences within
    * this wrapper instance. ProviderSettings exposes no CAS/transaction, so
@@ -256,7 +261,9 @@ export class FyersHistoricalProvider implements HistoricalProvider {
         now: this.now,
         cooldown: this.cooldown
       });
-      return adapter.fetchCandles(request, options);
+      const outcome = await adapter.fetchCandles(request, options);
+      this.lastSuccessAtMs = this.now();
+      return outcome;
     }
 
     if (this.cachedAdapter === null || this.cachedToken !== token) {
@@ -276,7 +283,9 @@ export class FyersHistoricalProvider implements HistoricalProvider {
     // cooldown/error classification, parsing, provenance) remains the
     // adapter's single responsibility. Per-request window limits are not
     // enforced locally; chunking/window enforcement is caller/G4 responsibility.
-    return this.cachedAdapter.fetchCandles(request, options);
+    const outcome = await this.cachedAdapter.fetchCandles(request, options);
+    this.lastSuccessAtMs = this.now();
+    return outcome;
   }
 
   /**
@@ -314,5 +323,26 @@ export class FyersHistoricalProvider implements HistoricalProvider {
   /** Read-only snapshot of the shared cooldown state (diagnostics/tests). */
   getCooldown(): FyersRestCooldown {
     return snapshotFyersRestCooldown(this.cooldown);
+  }
+
+  /**
+   * AUTO eligibility probe: the shared Data API cooldown or account-level
+   * block makes the provider ineligible right now (never blocks alternatives).
+   */
+  getEligibility(): { eligible: boolean; reason?: string } {
+    const blocked = fyersBlockReason(this.cooldown, this.now());
+    return blocked ? { eligible: false, reason: blocked } : { eligible: true };
+  }
+
+  /**
+   * AUTO ordering signals (P1-03): last successful fetch and remaining daily
+   * quota. Request cost is not reported by the adapter, so the comparator
+   * falls through to quota then provider ID.
+   */
+  getRoutingSignal(): ProviderRoutingSignal {
+    return {
+      lastSuccessAtMs: this.lastSuccessAtMs,
+      remainingQuota: this.options.remainingQuota?.() ?? null
+    };
   }
 }

@@ -21,10 +21,12 @@ import { runWithRequestContext } from "./request-context";
 import type { ChunkFetchOutcome } from "./service";
 
 /**
- * One-chunk historical runner (SCHEDULER_AND_BACKFILL_PLAN §5.1/§5.5/§5.9,
- * Phase 2 WP 2d). Per tick: recover stale leases, enqueue at most one
- * coalesced job per due config, claim one job, execute exactly one bounded
- * chunk, checkpoint durably, then finish or pause resumably.
+ * Historical runner (SCHEDULER_AND_BACKFILL_PLAN §5.1/§5.5/§5.9, Phase 2
+ * WP 2d + data-layer P1). Per tick: recover stale leases, enqueue at most one
+ * coalesced job per due config, then claim and execute due jobs back-to-back
+ * within a bounded drain cycle (job count + wall-clock budget), each job
+ * executing bounded chunks, checkpointing durably, and finishing or pausing
+ * resumably.
  *
  * All seams are structural: market-core never imports the database package.
  */
@@ -191,6 +193,23 @@ export interface HistoricalScheduleRunnerOptions {
   /** How many missed sessions restart catch-up covers, oldest first (default 5). */
   maxCatchUpSessions?: number;
   /**
+   * Bound on jobs claimed and executed back-to-back per tick (default 25).
+   * Bounds the successive-job drain together with maxDrainMsPerTick.
+   */
+  maxJobsPerTick?: number;
+  /**
+   * Wall-clock budget for the successive-job drain, checked between jobs
+   * (default 25 s). A single job's own chunk drain stays bounded by
+   * maxChunksPerTick.
+   */
+  maxDrainMsPerTick?: number;
+  /**
+   * Calendar refreshes attempted per tick while scanning due sessions for
+   * dates with no verified row (default 4). One refresh is one provider round
+   * trip, so the scan stays bounded even on a fresh install.
+   */
+  maxCalendarRefreshesPerTick?: number;
+  /**
    * Extra spacing between drained chunks (tests/observability). Production
    * relies on the rate gate's minSpacingMs inside each provider fetch; the
    * default adds no second delay.
@@ -215,6 +234,8 @@ export class HistoricalScheduleRunner {
   private stopping = false;
   /** Premarket calendar refresh runs at most once per IST date per process. */
   private lastPremarketRefreshDate: string | null = null;
+  /** Refreshes left in this tick for UNKNOWN dates scanned by dueSessionDates. */
+  private calendarRefreshBudgetLeft = 0;
 
   constructor(private readonly opts: HistoricalScheduleRunnerOptions) {
     this.ownerId = opts.ownerId ?? `scheduler-${process.pid}`;
@@ -251,13 +272,47 @@ export class HistoricalScheduleRunner {
   async runOnce(nowMs: number = this.now()): Promise<RunnerTickResult> {
     const now = new Date(nowMs);
     try { this.opts.onTick?.(now); } catch { /* best-effort housekeeping must not skip the tick */ }
+    this.calendarRefreshBudgetLeft = this.opts.maxCalendarRefreshesPerTick ?? 4;
     this.opts.jobs.recoverStale(now);
     await this.enqueueDue(now);
-    const job = this.opts.jobs.claimDue({ owner: this.ownerId, now, ...(this.opts.leaseTtlMs !== undefined ? { leaseTtlMs: this.opts.leaseTtlMs } : {}) });
-    if (!job) return { action: "idle" };
-    let result = await this.execute(job, now);
-    // EOD drain loop: session-scoped chunks run sequentially within one tick,
-    // bounded, paced and cancellable, instead of one chunk per 30 s tick.
+    // Successive-job drain: one bounded cycle claims and executes due jobs
+    // back-to-back instead of one job per 30 s tick (472 single-chunk EOD jobs
+    // would otherwise take ~4 hours). Bounded by a job count AND a wall-clock
+    // budget checked between jobs, cancellable (`stopping`), and single-flight
+    // in the app because it is only entered through tick(). Each job keeps its
+    // own lease/heartbeat and its own bounded chunk drain (drainJob).
+    const deadlineMs = nowMs + (this.opts.maxDrainMsPerTick ?? 25_000);
+    const maxJobs = Math.max(1, this.opts.maxJobsPerTick ?? 25);
+    let last: RunnerTickResult = { action: "idle" };
+    for (let executedJobs = 0; executedJobs < maxJobs && !this.stopping; executedJobs++) {
+      // Time budget is checked between jobs only: the first job always runs
+      // so an idle tick never starves, and a running job is never abandoned.
+      if (executedJobs > 0 && this.now() >= deadlineMs) break;
+      const claimNow = executedJobs === 0 ? now : new Date(this.now());
+      const job = this.opts.jobs.claimDue({ owner: this.ownerId, now: claimNow, ...(this.opts.leaseTtlMs !== undefined ? { leaseTtlMs: this.opts.leaseTtlMs } : {}) });
+      if (!job) break;
+      if (executedJobs > 0) {
+        // Pace successive jobs with the same seam as between chunks (after a
+        // successful claim, so an idle queue adds no trailing wait). In
+        // production the shared rate gate inside every provider fetch already
+        // enforces minSpacingMs (1 s Upstox / 1.3 s FYERS) per physical request,
+        // so this adds no second delay by default.
+        const spacing = this.opts.chunkSpacingMs?.() ?? 0;
+        if (spacing > 0) await (this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(spacing);
+        if (this.stopping) { this.finish(job, new Date(this.now()), "INTERRUPTED"); break; }
+      }
+      last = await this.drainJob(job, claimNow);
+    }
+    return last;
+  }
+
+  /**
+   * Execute one claimed job: exactly one chunk, then a bounded, paced and
+   * cancellable same-job drain for session-scoped work only (legacy jobs keep
+   * one chunk per claim).
+   */
+  private async drainJob(job: RunnerJob, firstNow: Date): Promise<RunnerTickResult> {
+    let result = await this.execute(job, firstNow);
     const drainBound = job.sessionDate ? (this.opts.maxChunksPerTick ?? 100) : 1;
     let executed = 1;
     while (result.outcome === "MORE_CHUNKS_DRAIN" && executed < drainBound && !this.stopping) {
@@ -353,8 +408,8 @@ export class HistoricalScheduleRunner {
       if (!parsed.ok || parsed.schedule === null) continue;
       const scope = await this.sessionScopeFor(config.canonicalId);
       const interval = config.interval as CandleInterval;
-      const dueDates = this.dueSessionDates({ scope, today, maxSessions });
-      if (dueDates === null) continue; // calendar unknown: fail closed, enqueue nothing
+      const dueDates = await this.dueSessionDates({ scope, today, maxSessions, nowMs });
+      if (dueDates === null) continue; // nothing verified for any scanned date: fail closed, enqueue nothing
       const routing = this.requestedRoutingFor(config);
       // Oldest first, bounded: older sessions become explicit backfill work.
       for (const sessionDate of [...dueDates].reverse()) {
@@ -396,28 +451,50 @@ export class HistoricalScheduleRunner {
   }
 
   /**
-   * Most recent due trading sessions (newest first), bounded. Returns null when
-   * the calendar cannot answer for a scanned date (fail closed). Weekends and
+   * Most recent due trading sessions (newest first), bounded. Weekends and
    * holidays are skipped by asking the calendar, never by a hardcoded list.
+   *
+   * A date without a verified row is refreshed within a per-tick budget and
+   * then skipped: an unknown older date never discards independently
+   * verified OPEN dates (a fresh install has no calendar rows at all, but
+   * today can still be verified). Returns null only when the calendar could
+   * not answer for ANY scanned date (fail closed).
    */
-  private dueSessionDates(input: {
+  private async dueSessionDates(input: {
     scope: { exchange: string; segment: MarketSegment };
     today: string;
     maxSessions: number;
-  }): string[] | null {
+    nowMs: number;
+  }): Promise<string[] | null> {
     const calendar = this.opts.calendar;
     if (!calendar) return null;
     const dates: string[] = [];
     let cursor = parseIstDateOnly(input.today);
     if (!Number.isFinite(cursor)) return null;
+    let verified = false;
     // Scan at most 21 days back: enough for long holiday stretches without unbounded work.
     for (let i = 0; i < 21 && dates.length < input.maxSessions; i++, cursor -= 24 * 60 * 60_000) {
       const sessionDate = istDateString(cursor);
-      const decision = calendar.getSession({ ...input.scope, sessionDate });
-      if (decision.state === "UNKNOWN") return null;
-      if (decision.state === "OPEN") dates.push(sessionDate);
+      let decision = calendar.getSession({ ...input.scope, sessionDate });
+      if (decision.state === "UNKNOWN" && calendar.refreshForDate && this.calendarRefreshBudgetLeft > 0) {
+        this.calendarRefreshBudgetLeft--;
+        try {
+          await calendar.refreshForDate({ sessionDate, nowMs: input.nowMs });
+        } catch {
+          // Fail closed for this date only: keep the last verified schedule.
+        }
+        decision = calendar.getSession({ ...input.scope, sessionDate });
+      }
+      if (decision.state === "OPEN") {
+        verified = true;
+        dates.push(sessionDate);
+      } else if (decision.state === "CLOSED") {
+        verified = true;
+      }
+      // UNKNOWN (still unverified after the bounded refresh) is skipped; keep
+      // scanning older dates for independently verified sessions.
     }
-    return dates;
+    return verified ? dates : null;
   }
 
   /** Exchange/segment scope from the canonical ID and catalog instrument. */

@@ -13,6 +13,7 @@ import {
   type CandleStore,
   type HistoricalFetchOutcome,
   type HistoricalProvider,
+  type ProviderRoutingSignal,
   type RetentionReader
 } from "../../packages/market-core/src/index";
 
@@ -27,10 +28,14 @@ class FakeProvider implements HistoricalProvider {
     readonly id: ProviderId,
     private readonly handler: (request: CandleRangeRequest) => HistoricalFetchOutcome | Promise<HistoricalFetchOutcome>,
     readonly capabilities?: { expired?: boolean },
-    private readonly eligibility?: { eligible: boolean; reason?: string }
+    private readonly eligibility?: { eligible: boolean; reason?: string },
+    private readonly signal?: ProviderRoutingSignal
   ) {}
   getEligibility() {
     return this.eligibility ?? { eligible: true };
+  }
+  getRoutingSignal() {
+    return this.signal ?? {};
   }
   async fetchCandles(request: CandleRangeRequest): Promise<HistoricalFetchOutcome> {
     this.calls.push(request);
@@ -101,6 +106,40 @@ describe("routing modes (P1)", () => {
     const h = harness([upstox, fyers]);
     const result = await h.service.fetchOnDemand(request());
     expect(fyers.calls.length).toBe(0);
+    expect(result.providersTried).toEqual(["UPSTOX"]);
+  });
+
+  test("AUTO prefers a provider with a fresher success signal over the stable ID order", async () => {
+    // FYERS sorts first by ID, but Upstox reports the more recent success.
+    const fyers = new FakeProvider("FYERS", () => ({ candles: [candle(FROM, "FYERS")] }), undefined, undefined, { lastSuccessAtMs: 1_000 });
+    const upstox = new FakeProvider("UPSTOX", () => ({ candles: [candle(FROM, "UPSTOX")] }), undefined, undefined, { lastSuccessAtMs: 2_000 });
+    const h = harness([fyers, upstox]);
+    const result = await h.service.fetchOnDemand(request());
+    expect(result.providersTried).toEqual(["UPSTOX"]);
+    expect(fyers.calls.length).toBe(0);
+  });
+
+  test("AUTO tie on every signal falls back to the stable provider ID", async () => {
+    const fyers = new FakeProvider("FYERS", () => ({ candles: [candle(FROM, "FYERS")] }), undefined, undefined, { lastSuccessAtMs: 2_000 });
+    const upstox = new FakeProvider("UPSTOX", () => ({ candles: [candle(FROM, "UPSTOX")] }), undefined, undefined, { lastSuccessAtMs: 2_000 });
+    const h = harness([upstox, fyers]); // registration order must not matter
+    const result = await h.service.fetchOnDemand(request());
+    expect(result.providersTried).toEqual(["FYERS"]);
+  });
+
+  test("AUTO orders by remaining quota when freshness ties", async () => {
+    const fyers = new FakeProvider("FYERS", () => ({ candles: [candle(FROM, "FYERS")] }), undefined, undefined, { lastSuccessAtMs: 2_000, remainingQuota: 9 });
+    const upstox = new FakeProvider("UPSTOX", () => ({ candles: [candle(FROM, "UPSTOX")] }), undefined, undefined, { lastSuccessAtMs: 2_000, remainingQuota: 1 });
+    const h = harness([upstox, fyers]);
+    const result = await h.service.fetchOnDemand(request());
+    expect(result.providersTried).toEqual(["FYERS"]);
+  });
+
+  test("AUTO prefers fewer requests for the operation over quota and ID", async () => {
+    const fyers = new FakeProvider("FYERS", () => ({ candles: [candle(FROM, "FYERS")] }), undefined, undefined, { requestsForOperation: 3, remainingQuota: 100 });
+    const upstox = new FakeProvider("UPSTOX", () => ({ candles: [candle(FROM, "UPSTOX")] }), undefined, undefined, { requestsForOperation: 1, remainingQuota: 1 });
+    const h = harness([fyers, upstox]);
+    const result = await h.service.fetchOnDemand(request());
     expect(result.providersTried).toEqual(["UPSTOX"]);
   });
 

@@ -1,6 +1,7 @@
 import type {
   CatalogWriteGuard,
   CredentialStore,
+  ProviderId,
   ProviderSettings
 } from "@markethub/contracts";
 import {
@@ -75,6 +76,11 @@ export interface LiveRestProviderOptions {
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   now?: () => number;
+  /**
+   * Optional read-only remaining daily quota probe (durable rate gate) wired
+   * into the providers' AUTO ordering signals. Never used to admit/refuse.
+   */
+  remainingQuotaFor?: (provider: ProviderId) => number | null;
 }
 
 /**
@@ -98,7 +104,7 @@ export function createRestProviderRegistration(
   if (request.mode === "locked") {
     return { historical: [], optionChain: [] };
   }
-  const { mode: _mode, credentials, settings, fetchImpl, timeoutMs, now } = request;
+  const { mode: _mode, credentials, settings, fetchImpl, timeoutMs, now, remainingQuotaFor } = request;
   void _mode; // intentionally discarded: only the wrapper options are forwarded
   const enabled: RestProviderAllowlist = request.mode === "live"
     ? {
@@ -118,12 +124,14 @@ export function createRestProviderRegistration(
   const cooldown = (enabled.fyersHistorical || enabled.fyersOptionChain)
     ? createFyersRestCooldown()
     : undefined;
+  const quotaFor = (provider: ProviderId): { remainingQuota?: () => number | null } =>
+    remainingQuotaFor ? { remainingQuota: () => remainingQuotaFor(provider) } : {};
   const historical: HistoricalProvider[] = [];
   if (enabled.upstoxHistorical) {
-    historical.push(new UpstoxHistoricalProvider({ credentials, ...common }));
+    historical.push(new UpstoxHistoricalProvider({ credentials, ...common, ...quotaFor("UPSTOX") }));
   }
   if (enabled.fyersHistorical) {
-    historical.push(new FyersHistoricalProvider({ credentials, settings, cooldown: cooldown!, ...common }));
+    historical.push(new FyersHistoricalProvider({ credentials, settings, cooldown: cooldown!, ...common, ...quotaFor("FYERS") }));
   }
   const optionChain: OptionChainProvider[] = [];
   if (enabled.upstoxOptionChain) {

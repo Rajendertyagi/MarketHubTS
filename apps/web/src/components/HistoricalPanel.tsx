@@ -253,13 +253,15 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
   };
 
   // The scheduler switch is an enqueue gate only (default OFF): toggling it
-  // never cancels already-queued scheduled jobs.
+  // never cancels already-queued scheduled jobs. The session-scheduler flag is
+  // deliberately not echoed here: it has its own cutover gate and its own
+  // toggle, so changing the enqueue gate must never be refused because of it.
   const toggleScheduler = async () => {
     if (!schedulerStatus || schedulerBusy) return;
     setSchedulerBusy(true);
     setSchedulerError(null);
     try {
-      await saveSchedulerSettings(!schedulerStatus.enabled, schedulerStatus.sessionSchedulerEnabled);
+      await saveSchedulerSettings(!schedulerStatus.enabled);
       await loadScheduler(); // settle before clearing busy: no stale-enabled toggle
       loadJobs();
     } catch (cause) {
@@ -269,7 +271,10 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
     }
   };
 
-  // P1 cutover: OFF keeps the legacy interval policy running.
+  // P1 cutover: OFF keeps the legacy interval policy running. Enabling is
+  // refused by the API (409) until Phase 2 acceptance and an owner-approved
+  // cutover mechanism exist; the button stays visible so the refusal is
+  // explained instead of silently hidden. Disabling is always allowed.
   const toggleSessionScheduler = async () => {
     if (!schedulerStatus || schedulerBusy) return;
     setSchedulerBusy(true);
@@ -811,6 +816,12 @@ export function HistoricalPanel({ focus }: { focus?: HistoricalFocus | null }) {
             <p className="mt-1 text-xs text-slate-300">
               Session-calendar scheduler: {schedulerStatus.sessionSchedulerEnabled ? "ON" : "OFF (legacy interval policy)"}
             </p>
+            {!schedulerStatus.sessionSchedulerEnabled && (
+              <p className="mt-1 text-xs text-slate-400">
+                Enabling requires Phase 2 acceptance and owner cutover approval; the API refuses
+                the switch (409) until that cutover mechanism exists. Disabling is always allowed.
+              </p>
+            )}
             <p className="mt-1 text-xs text-slate-300">
               Routing mode: {schedulerStatus.routing.mode}
               {schedulerStatus.routing.provider ? ` · explicit ${schedulerStatus.routing.provider}` : ""}

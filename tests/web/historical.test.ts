@@ -959,6 +959,8 @@ describe("WP5P-3 — scheduler client and panel section", () => {
     expect(source).toContain("Routing mode");
     expect(source).toContain("MANUAL routing requires an explicit provider");
     expect(source).toContain("Enable session scheduler");
+    // The toggle stays visible but the refusal is explained (P1-05).
+    expect(source).toContain("Phase 2 acceptance");
   });
 
   test("panel renders the scheduler section with the enqueue-gate copy in source", () => {

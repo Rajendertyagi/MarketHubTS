@@ -713,6 +713,24 @@ describe("Phase 3 backfill job routes", () => {
     } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
   });
 
+  test("session scheduler cannot be enabled before Phase 2 acceptance; disabling is allowed", async () => {
+    const h = makeApp();
+    try {
+      const put = (body: unknown) => h.app.request("/api/historical/scheduler", {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+      }, localEnv);
+      const refused = await put({ enabled: true, sessionSchedulerEnabled: true });
+      expect(refused.status).toBe(409);
+      expect((await json(refused)).message).toContain("Phase 2 acceptance");
+      // Rejected atomically: neither the enqueue gate nor the session flag changed.
+      const after = await json(await h.app.request("/api/historical/scheduler", {}, localEnv));
+      expect(after.enabled).toBe(false);
+      expect(after.sessionSchedulerEnabled).toBe(false);
+      // Disabling (the default) is always allowed.
+      expect((await put({ enabled: false, sessionSchedulerEnabled: false })).status).toBe(200);
+    } finally { closeDatabaseHandle(h.db); removeTempDir(h.dir); }
+  });
+
   test("routing mode round-trips through the strict contract and is local-owner only", async () => {
     const h = makeApp();
     try {
