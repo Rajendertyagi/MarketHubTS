@@ -469,4 +469,30 @@ describe("HistoricalSyncJobRepository session identity (P1)", () => {
       await removeTempDirAsync(dir);
     }
   });
+
+  test("hasJobForSession keys on the enqueue occurrence identity, not the config", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mh-jobs-occurrence-"));
+    const handle = openDatabase({ dbPath: join(dir, "jobs.sqlite"), migrate: true });
+    try {
+      const repo = new HistoricalSyncJobRepository(handle.db, handle.sqlite);
+      repo.enqueue(job({
+        configId: "cfg-1", kind: "SCHEDULED_INCREMENTAL", scheduledForMs: 5000,
+        sessionDate: "2026-01-05", taskKind: "EOD"
+      }));
+      const occurrence = {
+        canonicalId: "v1|NSE|EQ|EQ|CODE:SBIN", interval: "1D",
+        kind: "SCHEDULED_INCREMENTAL" as const, sessionDate: "2026-01-05", taskKind: "EOD" as string | null
+      };
+      expect(repo.hasJobForSession(occurrence)).toBe(true);
+      // Same config and session but different work is NOT skipped.
+      expect(repo.hasJobForSession({ ...occurrence, interval: "5m" })).toBe(false);
+      expect(repo.hasJobForSession({ ...occurrence, taskKind: null })).toBe(false);
+      expect(repo.hasJobForSession({ ...occurrence, kind: "BACKFILL" })).toBe(false);
+      expect(repo.hasJobForSession({ ...occurrence, sessionDate: "2026-01-06" })).toBe(false);
+      expect(repo.hasJobForSession({ ...occurrence, canonicalId: "v1|NSE|EQ|EQ|CODE:OTHER" })).toBe(false);
+    } finally {
+      closeDatabaseHandle(handle);
+      await removeTempDirAsync(dir);
+    }
+  });
 });

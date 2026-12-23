@@ -96,7 +96,7 @@ describe("quota-aware gated fetch", () => {
       await runWithRequestContext("SCHEDULED", () => gated("https://api.upstox.com/v3/historical-candle/x/minutes/1/2026-01-05/2026-01-01"));
       expect(calls.length).toBe(1);
 
-      // Interactive is never refused by the ceiling.
+      // Interactive keeps its reserved share: the history ceiling does not govern it.
       await runWithRequestContext("INTERACTIVE", () => gated(fyersUrl));
       expect(calls.length).toBe(2);
 

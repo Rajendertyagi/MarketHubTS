@@ -15,6 +15,7 @@ import {
   type HistoricalFetchOutcome,
   type HistoricalProvider,
   type RunnerCalendarSource,
+  type RunnerCatalogSource,
   type RunnerEnqueueInput,
   type RunnerJob,
   type RunnerJobStore
@@ -30,7 +31,10 @@ const CANON = "cat:v1|NSE|FO|INDEX_OPTION|cat:v1|NSE|INDEX|INDEX|CODE:NIFTY|2026
 class MemoryJobStore implements RunnerJobStore {
   rows: RunnerJob[] = [];
   heartbeats: string[] = [];
+  /** Counts enqueue calls, including ones the store dedupes to an existing row. */
+  enqueueAttempts = 0;
   enqueue(input: RunnerEnqueueInput): { job: RunnerJob; created: boolean } {
+    this.enqueueAttempts++;
     const existing = this.rows.find((r) =>
       r.configId === input.configId && r.scheduledForMs === input.scheduledForMs && input.scheduledForMs !== null);
     if (existing) return { job: existing, created: false };
@@ -96,6 +100,14 @@ class MemoryJobStore implements RunnerJobStore {
   get(runId: string): RunnerJob | null {
     return this.rows.find((r) => r.runId === runId) ?? null;
   }
+  hasJobForSession(occurrence: { canonicalId: string; interval: string; kind: string; sessionDate: string; taskKind?: string | null }): boolean {
+    return this.rows.some((r) =>
+      r.canonicalId === occurrence.canonicalId &&
+      r.interval === occurrence.interval &&
+      r.kind === occurrence.kind &&
+      r.sessionDate === occurrence.sessionDate &&
+      (r.taskKind ?? null) === (occurrence.taskKind ?? null));
+  }
 }
 
 function config(over: Partial<HistoricalSyncConfig> = {}): HistoricalSyncConfig {
@@ -108,11 +120,14 @@ function config(over: Partial<HistoricalSyncConfig> = {}): HistoricalSyncConfig 
 
 interface DayDecision { state: "OPEN" | "CLOSED" | "UNKNOWN"; openMinutes?: number; endMinutes?: number }
 
-function fakeCalendar(days: Record<string, DayDecision>): RunnerCalendarSource & { refreshes: string[] } {
+function fakeCalendar(days: Record<string, DayDecision>): RunnerCalendarSource & { refreshes: string[]; sessionCalls: string[] } {
   const refreshes: string[] = [];
+  const sessionCalls: string[] = [];
   return {
     refreshes,
+    sessionCalls,
     getSession: ({ sessionDate }) => {
+      sessionCalls.push(sessionDate);
       const day = days[sessionDate];
       if (!day) return { state: "CLOSED", openMinutes: null, endMinutes: null, special: false, source: "fake-closed" };
       return {
@@ -147,6 +162,10 @@ function harness(opts: {
   chunkSpacingMs?: () => number;
   sleep?: (ms: number) => Promise<void>;
   configOver?: Partial<HistoricalSyncConfig>;
+  configs?: HistoricalSyncConfig[];
+  /** Omit the calendar entirely (legacy heuristic session profile). */
+  noCalendar?: boolean;
+  catalog?: RunnerCatalogSource;
   requestedRouting?: () => { mode: RoutingMode; provider: ProviderId | null };
   providers?: HistoricalProvider[];
 } = {}) {
@@ -182,7 +201,7 @@ function harness(opts: {
     : null;
   const runner = new HistoricalScheduleRunner({
     jobs,
-    configs: { listSyncConfigs: () => [config(opts.configOver)] },
+    configs: { listSyncConfigs: () => opts.configs ?? [config(opts.configOver)] },
     candles: candleStore,
     service: {
       async fetchChunk(request, options) {
@@ -191,10 +210,10 @@ function harness(opts: {
         return opts.service ? opts.service(request) : chunk();
       }
     },
-    catalog: {
+    catalog: opts.catalog ?? {
       getInstrumentByCanonicalId: async () => ({ segment: "FO", instrumentCategory: "INDEX_OPTION" })
     },
-    calendar,
+    ...(opts.noCalendar ? {} : { calendar }),
     sessionSchedulerEnabled: () => true,
     maxChunksPerTick: opts.maxChunksPerTick ?? 100,
     ...(opts.maxJobsPerTick !== undefined ? { maxJobsPerTick: opts.maxJobsPerTick } : {}),
@@ -349,6 +368,97 @@ describe("session-calendar scheduler (P1)", () => {
     const h = harness({ stored: [storedTs] });
     await h.runner.runOnce(h.clock.now);
     expect(h.jobs.rows.length).toBe(0);
+  });
+
+  test("newer data beyond a session does not hide an older missing session", async () => {
+    const TUE = "2026-01-06";
+    const open = { state: "OPEN" as const, openMinutes: 555, endMinutes: 945 };
+    const h = harness({
+      days: { [TUE]: open, [WED]: open },
+      // Only Wednesday has data. Tuesday's session is empty, and the global
+      // latest candle lies beyond Tuesday's window: it must not be treated
+      // as Tuesday coverage, or the catch-up session would never enqueue.
+      stored: [istDayStart(WED) + 600 * MIN]
+    });
+    await h.runner.runOnce(h.clock.now);
+    const tuesday = h.jobs.rows.find((r) => r.sessionDate === TUE);
+    expect(tuesday).toBeDefined();
+    expect(tuesday!.requestedFromMs).toBe(istDayStart(TUE) + 555 * MIN);
+    expect(tuesday!.requestedToMs).toBe(istDayStart(TUE) + 945 * MIN - 1);
+    // Wednesday itself still resumes after its stored candle.
+    const wednesday = h.jobs.rows.find((r) => r.sessionDate === WED);
+    expect(wednesday!.requestedFromMs).toBe(istDayStart(WED) + 605 * MIN);
+  });
+
+  test("due-session scan is memoized per exchange/segment within a tick", async () => {
+    const h = harness({
+      configs: [config({ id: "cfg-a" }), config({ id: "cfg-b" }), config({ id: "cfg-c" })]
+    });
+    await h.runner.runOnce(h.clock.now);
+    // The 21-day scan asks the calendar once per date for the shared NSE|FO
+    // scope, not once per config (three identical configs here).
+    expect(h.calendar.sessionCalls.filter((d) => d === "2025-12-31").length).toBe(1);
+  });
+
+  test("session enqueue reads the indexed latest candle instead of the full session array", async () => {
+    const h = harness({ stored: [istDayStart(WED) + 600 * MIN] });
+    let getCandlesCalls = 0;
+    h.runner["opts"].candles.getCandles = () => { getCandlesCalls++; return []; };
+    await h.runner.runOnce(h.clock.now);
+    expect(getCandlesCalls).toBe(0); // indexed getLatestCandleTs path
+    expect(h.jobs.rows[0]!.requestedFromMs).toBe(istDayStart(WED) + 605 * MIN); // 5m resume
+  });
+
+  test("a session occurrence that already has a job is not re-planned", async () => {
+    const h = harness();
+    h.jobs.enqueue({
+      runId: "run-existing", configId: "cfg-1", canonicalId: CANON, interval: "5m", kind: "SCHEDULED_INCREMENTAL",
+      requestedFromMs: istDayStart(WED) + 555 * MIN, requestedToMs: istDayStart(WED) + 945 * MIN - 1,
+      scheduledForMs: istDayStart(WED) + (945 + 15) * MIN, sessionDate: WED, taskKind: "EOD",
+      configSnapshotJson: JSON.stringify(config()), now: new Date(WED_1605)
+    });
+    expect(h.jobs.enqueueAttempts).toBe(1);
+    await h.runner.runOnce(h.clock.now);
+    expect(h.jobs.enqueueAttempts).toBe(1); // the occurrence already owns its work (any status)
+  });
+
+  test("session-mode enqueue does not require a legacy interval schedule", async () => {
+    const h = harness({ configOver: { scheduleJson: null } });
+    await h.runner.runOnce(h.clock.now);
+    expect(h.jobs.rows.length).toBe(1);
+    expect(h.jobs.rows[0]!.sessionDate).toBe(WED);
+  });
+
+  test("a startup refresh before 08:30 does not suppress the 08:30 premarket refresh", async () => {
+    const early = Date.parse("2026-01-07T07:00:00+05:30");
+    const h = harness({ clock: early });
+    await h.runner.runOnce(h.clock.now);
+    expect(h.calendar.refreshes).toEqual([WED]); // startup refresh only
+    h.clock.now = Date.parse("2026-01-07T08:31:00+05:30");
+    await h.runner.runOnce(h.clock.now);
+    expect(h.calendar.refreshes).toEqual([WED, WED]); // real premarket refresh still ran
+  });
+
+  test("next-day catch-up of an expiry session uses the expiry day's close", async () => {
+    const h = harness({
+      noCalendar: true,
+      clock: Date.parse("2026-01-08T10:00:00+05:30"), // day AFTER the expiry
+      configOver: { enabled: false },
+      catalog: {
+        getInstrumentByCanonicalId: async () => ({
+          segment: "FO", instrumentCategory: "INDEX_OPTION", derivative: { expiryDate: WED }
+        })
+      }
+    });
+    h.jobs.enqueue({
+      runId: "run-expiry-catchup", configId: null, canonicalId: CANON, interval: "5m", kind: "SCHEDULED_INCREMENTAL",
+      requestedFromMs: istDayStart(WED) + 555 * MIN, requestedToMs: istDayStart(WED) + 945 * MIN - 1,
+      configSnapshotJson: JSON.stringify(config({ enabled: false })),
+      sessionDate: WED, taskKind: "EOD", now: new Date(h.clock.now)
+    });
+    await h.runner.runOnce(h.clock.now);
+    // The expiry session closed at 15:30 (930), not the 15:45 (945) F&O close.
+    expect(h.calls[0]!.sessionEndMinutes).toBe(930);
   });
 });
 

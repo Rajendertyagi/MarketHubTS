@@ -87,6 +87,15 @@ export interface RunnerChunkOutcome {
   refreshed: number;
 }
 
+/** Session-occurrence identity, shared with the enqueue uniqueness rule. */
+export interface SessionJobIdentity {
+  canonicalId: string;
+  interval: string;
+  kind: RunnerJob["kind"];
+  sessionDate: string;
+  taskKind?: string | null;
+}
+
 export interface RunnerJobStore {
   enqueue(input: RunnerEnqueueInput): { job: RunnerJob; created: boolean };
   claimDue(input: { owner: string; now: Date; leaseTtlMs?: number }): RunnerJob | null;
@@ -107,6 +116,13 @@ export interface RunnerJobStore {
   recoverStale(now: Date): number;
   latestForConfig(configId: string): RunnerJob | null;
   latestFloorFor(configId: string): number | null;
+  /**
+   * True when a job (any status) already exists for this session occurrence,
+   * keyed by the same identity as enqueue uniqueness (canonical, interval,
+   * kind, session, task). The runner then skips re-planning work that is
+   * already owned. Optional for simple stores.
+   */
+  hasJobForSession?(occurrence: SessionJobIdentity): boolean;
   /** Extend the lease for the current owner (optional seam for simple stores). */
   heartbeat?(runId: string, owner: string, now: Date): boolean;
   /** Re-read a job (used to observe a durable cancel request mid-flight). */
@@ -232,8 +248,14 @@ export class HistoricalScheduleRunner {
   private currentRun: Promise<void> | null = null;
   private activeController: AbortController | null = null;
   private stopping = false;
-  /** Premarket calendar refresh runs at most once per IST date per process. */
+  /** Premarket (08:30 IST) calendar refresh runs at most once per IST date per process. */
   private lastPremarketRefreshDate: string | null = null;
+  /**
+   * The one startup refresh is tracked separately: running it before 08:30
+   * must NOT mark the date as premarket-refreshed, or the real 08:30 refresh
+   * would never run that day.
+   */
+  private startupRefreshDone = false;
   /** Refreshes left in this tick for UNKNOWN dates scanned by dueSessionDates. */
   private calendarRefreshBudgetLeft = 0;
 
@@ -387,32 +409,57 @@ export class HistoricalScheduleRunner {
     const nowMs = now.getTime();
     const today = istDateString(nowMs);
     // Premarket refresh at 08:30 IST (daily) plus one startup refresh even
-    // before 08:30, once per IST date per process. A failure is fail-closed:
+    // before 08:30. The startup refresh is tracked separately so it never
+    // masks the real 08:30 refresh of the same day. A failure is fail-closed:
     // the last verified schedule is used and no retry storm follows.
-    if (this.lastPremarketRefreshDate !== today) {
-      const premarketMs = parseIstDateOnly(today) + PREMARKET_REFRESH_MINUTES * 60_000;
-      const startupRefresh = this.lastPremarketRefreshDate === null;
-      if ((nowMs >= premarketMs || startupRefresh) && calendar.refreshForDate) {
+    const premarketMs = parseIstDateOnly(today) + PREMARKET_REFRESH_MINUTES * 60_000;
+    if (calendar.refreshForDate) {
+      if (nowMs >= premarketMs && this.lastPremarketRefreshDate !== today) {
         this.lastPremarketRefreshDate = today;
         try {
           await calendar.refreshForDate({ sessionDate: today, nowMs });
         } catch {
           // Fail closed; do not clear the marker (no retry storm within a day).
         }
+      } else if (nowMs < premarketMs && !this.startupRefreshDone) {
+        this.startupRefreshDone = true;
+        try {
+          await calendar.refreshForDate({ sessionDate: today, nowMs });
+        } catch {
+          // Fail closed as above.
+        }
       }
     }
     const maxSessions = this.opts.maxCatchUpSessions ?? 5;
+    // The due-session scan only depends on (exchange, segment), so it runs at
+    // most once per scope per tick instead of once per config.
+    const dueDatesByScope = new Map<string, Promise<string[] | null>>();
     for (const config of this.opts.configs.listSyncConfigs()) {
       if (!config.enabled) continue;
-      const parsed = parseHistoricalSchedule(config.scheduleJson);
-      if (!parsed.ok || parsed.schedule === null) continue;
       const scope = await this.sessionScopeFor(config.canonicalId);
+      const scopeKey = `${scope.exchange}|${scope.segment}`;
+      let dueDates = dueDatesByScope.get(scopeKey);
+      if (!dueDates) {
+        dueDates = this.dueSessionDates({ scope, today, maxSessions, nowMs });
+        dueDatesByScope.set(scopeKey, dueDates);
+      }
+      const due = await dueDates;
+      if (due === null) continue; // nothing verified for any scanned date: fail closed, enqueue nothing
       const interval = config.interval as CandleInterval;
-      const dueDates = await this.dueSessionDates({ scope, today, maxSessions, nowMs });
-      if (dueDates === null) continue; // nothing verified for any scanned date: fail closed, enqueue nothing
       const routing = this.requestedRoutingFor(config);
       // Oldest first, bounded: older sessions become explicit backfill work.
-      for (const sessionDate of [...dueDates].reverse()) {
+      for (const sessionDate of [...due].reverse()) {
+        // An existing job for this exact session occurrence (any status)
+        // already owns the work: enqueue is idempotent on that identity, so
+        // re-planning it is pure waste. A FAILED terminal job is not retried
+        // through itself; only an explicit resume or backfill re-runs it.
+        if (this.opts.jobs.hasJobForSession?.({
+          canonicalId: config.canonicalId,
+          interval: config.interval,
+          kind: "SCHEDULED_INCREMENTAL",
+          sessionDate,
+          taskKind: "EOD"
+        })) continue;
         const decision = calendar.getSession({ ...scope, sessionDate });
         if (decision.state !== "OPEN" || decision.openMinutes === null || decision.endMinutes === null) continue;
         const dayStart = parseIstDateOnly(sessionDate);
@@ -423,13 +470,32 @@ export class HistoricalScheduleRunner {
         const dueMs = dayStart + (decision.endMinutes + EOD_DUE_DELAY_MINUTES) * 60_000;
         if (dueMs > nowMs) continue; // EOD not due yet
         // Only missing ranges: resume after the latest stored candle instead of
-        // re-fetching stored data, and skip a fully covered session.
-        const stored = this.opts.candles.getCandles(config.canonicalId, interval, fromMs, toMs);
+        // re-fetching stored data, and skip a fully covered session. The
+        // indexed latest-candle query is global, so it is only trusted when it
+        // lies inside this session window; a newer candle beyond the window
+        // says nothing about an older missing session, so that case falls back
+        // to the bounded range read and the session is still enqueued.
         const step = intervalStepMs(interval);
-        if (stored.length > 0) {
-          const latest = Math.max(...stored.map((s) => s.tsMs));
-          if (step === null || latest + step > toMs) continue; // covered
-          fromMs = latest + step;
+        if (this.opts.candles.getLatestCandleTs) {
+          const latest = this.opts.candles.getLatestCandleTs(config.canonicalId, interval);
+          if (latest !== null && latest >= fromMs && latest <= toMs) {
+            if (step === null || latest + step > toMs) continue; // covered
+            fromMs = latest + step;
+          } else if (latest !== null && latest > toMs) {
+            const stored = this.opts.candles.getCandles(config.canonicalId, interval, fromMs, toMs);
+            if (stored.length > 0) {
+              const boundedLatest = Math.max(...stored.map((s) => s.tsMs));
+              if (step === null || boundedLatest + step > toMs) continue; // covered
+              fromMs = boundedLatest + step;
+            }
+          }
+        } else {
+          const stored = this.opts.candles.getCandles(config.canonicalId, interval, fromMs, toMs);
+          if (stored.length > 0) {
+            const latest = Math.max(...stored.map((s) => s.tsMs));
+            if (step === null || latest + step > toMs) continue; // covered
+            fromMs = latest + step;
+          }
         }
         this.opts.jobs.enqueue({
           runId: crypto.randomUUID(),
@@ -884,8 +950,11 @@ export class HistoricalScheduleRunner {
     // Only EXPIRING INDEX derivatives keep the 15:30 close; other derivatives
     // (incl. stock derivatives) follow the 15:45 F&O session.
     const isIndexDerivative = instrument.instrumentCategory?.startsWith("INDEX") ?? false;
-    const expiringToday = instrument.derivative?.expiryDate === istDateString(nowMs);
-    return expiringToday && isIndexDerivative ? EXPIRING_INDEX_DERIVATIVE_SESSION : FNO_SESSION;
+    // The expiring-session exception belongs to the SESSION being fetched
+    // (next-day catch-up must still use the expiry day's 15:30 close), not to
+    // the wall-clock date of the tick.
+    const expiringSession = instrument.derivative?.expiryDate === (sessionDate ?? istDateString(nowMs));
+    return expiringSession && isIndexDerivative ? EXPIRING_INDEX_DERIVATIVE_SESSION : FNO_SESSION;
   }
 
   private latestStoredMs(canonicalId: string, interval: CandleInterval): number | null {

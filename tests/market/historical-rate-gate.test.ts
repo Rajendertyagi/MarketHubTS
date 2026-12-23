@@ -29,7 +29,7 @@ describe("rate gate accounting (pure)", () => {
     expect(interactive.waitMs).toBe(1000); // spacing still protects the account
   });
 
-  test("scheduled day ceiling refuses while interactive is only counted, never refused", () => {
+  test("scheduled day ceiling refuses while interactive keeps its reserved share", () => {
     let state = emptyRateGateState(IST_DATE);
     for (let i = 0; i < FYERS_RATE_GATE_LIMITS.maxDayRequests!; i++) {
       state = recordRateGateRequest(state, { context: "SCHEDULED", bucket: "data", nowMs: NOW + i * 1300 });
@@ -123,6 +123,37 @@ describe("rate gate accounting (pure)", () => {
       .toEqual({ admit: false, reason: "WINDOW_CAP" });
     const afterWindow = pruneRateGateWindows(state, NOW + 62_000, FYERS_RATE_GATE_LIMITS.windowMs!);
     expect(assessRateGate(afterWindow, { context: "SCHEDULED", bucket: "data", nowMs: NOW + 62_000, istDate: IST_DATE, limits: FYERS_RATE_GATE_LIMITS }).admit).toBe(true);
+  });
+
+  test("the rolling window refuses interactive traffic too (no lane bypass)", () => {
+    let state = emptyRateGateState(IST_DATE);
+    for (let i = 0; i < FYERS_RATE_GATE_LIMITS.maxRequestsPerWindow!; i++) {
+      state = recordRateGateRequest(state, { context: "INTERACTIVE", bucket: "data", nowMs: NOW + i * 1300 });
+    }
+    // Pre-fix INTERACTIVE returned before the window check and was admitted.
+    expect(assessRateGate(state, { context: "INTERACTIVE", bucket: "data", nowMs: NOW + 40 * 1300, istDate: IST_DATE, limits: FYERS_RATE_GATE_LIMITS }))
+      .toEqual({ admit: false, reason: "WINDOW_CAP" });
+    // Upstox's 600/30 min window applies to interactive as well.
+    let upstox = emptyRateGateState(IST_DATE);
+    for (let i = 0; i < UPSTOX_RATE_GATE_LIMITS.maxRequestsPerWindow!; i++) {
+      upstox = recordRateGateRequest(upstox, { context: "INTERACTIVE", bucket: "quotes", nowMs: NOW + i * 1000 });
+    }
+    expect(assessRateGate(upstox, { context: "INTERACTIVE", bucket: "quotes", nowMs: NOW + 600 * 1000, istDate: IST_DATE, limits: UPSTOX_RATE_GATE_LIMITS }))
+      .toEqual({ admit: false, reason: "WINDOW_CAP" });
+  });
+
+  test("FYERS normal mode caps all lanes at 750/day with a 500 history reserve", () => {
+    expect(FYERS_RATE_GATE_LIMITS.maxAppDayRequests).toBe(750);
+    expect(FYERS_RATE_GATE_LIMITS.reservedDayRequests).toBe(500);
+    // The 250-request interactive share is exhaustible in normal mode.
+    let state = emptyRateGateState(IST_DATE);
+    for (let i = 0; i < 250; i++) {
+      state = recordRateGateRequest(state, { context: "INTERACTIVE", bucket: "data", nowMs: NOW - 31 * MIN });
+    }
+    expect(assessRateGate(state, { context: "INTERACTIVE", bucket: "data", nowMs: NOW, istDate: IST_DATE, limits: FYERS_RATE_GATE_LIMITS }))
+      .toEqual({ admit: false, reason: "APP_DAILY_CAP" });
+    // The history reserve is untouched by interactive traffic.
+    expect(assessRateGate(state, { context: "SCHEDULED", bucket: "data", nowMs: NOW, istDate: IST_DATE, limits: FYERS_RATE_GATE_LIMITS }).admit).toBe(true);
   });
 
   test("FYERS emergency mode is explicit and splits 950 EOD + 250 interactive", () => {

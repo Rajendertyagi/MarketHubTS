@@ -248,7 +248,7 @@ describe("gated fetch", () => {
     expect(calls.length).toBe(0);
   });
 
-  test("interactive request is never refused; busy-permit counts flush on a later call", async () => {
+  test("interactive request keeps its reserved share; busy-permit counts flush on a later call", async () => {
     const store = memoryStore(atCapState());
     store.busy = true;
     const calls: string[] = [];
@@ -271,5 +271,35 @@ describe("gated fetch", () => {
     await expect(runWithRequestContext("SCHEDULED", () => fetch("http://x")))
       .rejects.toMatchObject({ code: "RATE_GATE_DEFERRED" });
     expect(calls.length).toBe(0);
+  });
+
+  test("a stalled HTTP call releases the bucket lock before its round-trip", async () => {
+    const store = memoryStore(emptyRateGateState(IST_DATE));
+    const clock = { now: NOW };
+    const calls: string[] = [];
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve; });
+    const fetch = createRateGatedFetch({
+      baseFetch: async (url) => {
+        calls.push(String(url));
+        if (String(url) === "http://slow") await slowGate;
+        return new Response("{}", { status: 200 });
+      },
+      provider: "FYERS", bucket: "data", store,
+      now: () => clock.now, istDate: () => IST_DATE, sleep: async () => {}
+    });
+    const slow = fetch("http://slow");
+    await Promise.resolve(); // let the slow call pass admission and dispatch
+    clock.now = NOW + FYERS_RATE_GATE_LIMITS.minSpacingMs; // spacing already served by the slow call
+    const fast = fetch("http://fast");
+    try {
+      await Promise.resolve(); // the second call is assessed and dispatched
+      // Pre-fix the bucket stayed locked for the whole slow round-trip, so the
+      // second call could not even be assessed until the first settled.
+      expect(calls).toContain("http://fast");
+    } finally {
+      releaseSlow();
+      await Promise.all([slow, fast]);
+    }
   });
 });

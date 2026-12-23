@@ -438,6 +438,29 @@ export class HistoricalSyncJobRepository {
     return row ? rowFromSqlite(row) : null;
   }
 
+  /**
+   * True when a job (any status) already exists for one session occurrence,
+   * keyed by the same identity as enqueue uniqueness (canonical, interval,
+   * kind, session, task) so a different interval or task for the same config
+   * and session is never mistaken for this one. The scheduler uses it to skip
+   * re-planning work that is already owned. A FAILED terminal job is not
+   * retried through itself; only an explicit resume or backfill re-runs it.
+   */
+  hasJobForSession(input: {
+    canonicalId: string;
+    interval: string;
+    kind: HistoricalJobKind;
+    sessionDate: string;
+    taskKind?: string | null;
+  }): boolean {
+    const row = this.sqlite.query(
+      `SELECT 1 AS present FROM historical_sync_jobs
+       WHERE canonical_id = ? AND interval = ? AND kind = ? AND session_date = ? AND task_kind IS ?
+       LIMIT 1`
+    ).get(input.canonicalId, input.interval, input.kind, input.sessionDate, input.taskKind ?? null) as { present: number } | null;
+    return row !== null;
+  }
+
   /** Row counts grouped by status (bounded, cheap). */
   countsByStatus(): Record<string, number> {
     const rows = this.sqlite.query("SELECT status, COUNT(*) AS n FROM historical_sync_jobs GROUP BY status").all() as Array<{ status: string; n: number }>;

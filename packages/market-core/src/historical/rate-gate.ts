@@ -7,10 +7,10 @@ import type { ProviderId } from "@markethub/contracts";
  * request-context propagation (AsyncLocalStorage) and the wrapped `FetchLike`
  * live in the composition layer.
  *
- * Lanes: INTERACTIVE requests are never refused by the scheduler ceilings
- * (they are still counted, and minimum spacing still protects the account);
- * SCHEDULED and BACKFILL requests are subject to the ceilings, and BACKFILL
- * additionally to its own stricter daily cap (owner Q6).
+ * Lanes: INTERACTIVE requests skip the history-lane daily ceilings (they are
+ * still counted, and minimum spacing plus the rolling window still protect
+ * the account); SCHEDULED and BACKFILL requests are subject to the ceilings,
+ * and BACKFILL additionally to its own stricter daily cap (owner Q6).
  *
  * P1 caps (DATA_LAYER_UPGRADE_PLAN §8):
  * - Upstox: 600/rolling 30 min (30% of the official 2,000/30 min), 2,000/day
@@ -20,9 +20,13 @@ import type { ProviderId } from "@markethub/contracts";
  *   borrowing the reserve. Unused reserve is deferred, never borrowed.
  * - FYERS: 1,300 ms spacing PLUS an explicit rolling 40/min window (spacing
  *   alone cannot prove the documented >3-minute-limit account block is not
- *   approached), 500/day normal historical cap, and an explicit emergency
- *   failover limit set (1,200/day all-lane: 950 EOD + 250 interactive) used
- *   only while Upstox is unavailable.
+ *   approached), a 750/day normal all-lane cap with a 500 history reserve
+ *   (interactive sees 250), and an explicit emergency failover limit set
+ *   (1,200/day all-lane: 950 EOD + 250 interactive) used only while Upstox is
+ *   unavailable.
+ *
+ * The rolling window is enforced for every lane: interactive traffic is not
+ * exempt from a provider's per-window quota.
  */
 
 export type RequestContext = "INTERACTIVE" | "SCHEDULED" | "BACKFILL";
@@ -61,13 +65,19 @@ export const UPSTOX_RATE_GATE_LIMITS: RateGateLimits = {
   reservedDayRequests: 1200 // history reserve; interactive/reference see 800
 };
 
-/** FYERS normal ceilings (non-emergency): existing 500/day plus the explicit 40/min window. */
+/**
+ * FYERS normal ceilings (non-emergency): 500/day history plus the explicit
+ * 40/min window, and a 750/day all-lane cap split as 500 history + 250
+ * interactive. Every lane counts toward the rolling window.
+ */
 export const FYERS_RATE_GATE_LIMITS: RateGateLimits = {
   minSpacingMs: 1300,
   maxRequestsPerWindow: 40,
   windowMs: 60_000,
   maxDayRequests: 500,
-  maxBackfillDayRequests: 100
+  maxBackfillDayRequests: 100,
+  maxAppDayRequests: 750, // all lanes
+  reservedDayRequests: 500 // history reserve; interactive/reference see 250
 };
 
 /**
@@ -220,6 +230,13 @@ export function assessRateGate(state: RateGateState, input: RateGateDecisionInpu
   if (input.limits.maxAppDayRequests !== undefined && rolled.day.requests >= input.limits.maxAppDayRequests) {
     return { admit: false, reason: "APP_DAILY_CAP" };
   }
+  // Rolling-window cap applies to every lane, interactive included: spacing
+  // alone cannot prove a per-window provider quota is respected.
+  if (input.limits.maxRequestsPerWindow !== undefined && input.limits.windowMs !== undefined) {
+    const cutoff = input.nowMs - input.limits.windowMs;
+    const inWindow = (bucket?.timestamps ?? []).filter((t) => t > cutoff).length;
+    if (inWindow >= input.limits.maxRequestsPerWindow) return { admit: false, reason: "WINDOW_CAP" };
+  }
   if (input.context === "INTERACTIVE") {
     // Reserved history share: interactive/reference lanes never consume it.
     if (input.limits.maxAppDayRequests !== undefined && input.limits.reservedDayRequests !== undefined &&
@@ -234,11 +251,6 @@ export function assessRateGate(state: RateGateState, input: RateGateDecisionInpu
   if (input.context === "BACKFILL" && input.limits.maxBackfillDayRequests !== undefined &&
       rolled.day.backfillAttempts >= input.limits.maxBackfillDayRequests) {
     return { admit: false, reason: "BACKFILL_DAILY_CAP" };
-  }
-  if (input.limits.maxRequestsPerWindow !== undefined && input.limits.windowMs !== undefined) {
-    const cutoff = input.nowMs - input.limits.windowMs;
-    const inWindow = (bucket?.timestamps ?? []).filter((t) => t > cutoff).length;
-    if (inWindow >= input.limits.maxRequestsPerWindow) return { admit: false, reason: "WINDOW_CAP" };
   }
   return { admit: true, waitMs };
 }

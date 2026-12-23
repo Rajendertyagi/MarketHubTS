@@ -197,6 +197,12 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
     const key = options.bucket;
     const signal = init?.signal ?? undefined;
     await acquire(key, context, signal);
+    let released = false;
+    const releaseOnce = (): void => {
+      if (released) return;
+      released = true;
+      release(key);
+    };
     try {
       flushPending();
       const decision = assessRateGate(currentState(), {
@@ -219,9 +225,13 @@ export function createRateGatedFetch(options: RateGatedFetchOptions): RateGatedF
       } else {
         shadow = null;
       }
+      // Release the admission lock BEFORE the HTTP round-trip: accounting is
+      // already recorded and spacing is enforced by lastRequestAtMs, so one
+      // stalled call must not freeze the bucket for every other caller.
+      releaseOnce();
       return await options.baseFetch(url, init, timeoutMs);
     } finally {
-      release(key);
+      releaseOnce(); // no-op when the pre-fetch release already happened
     }
   };
   return Object.assign(gated, { flushPending });
